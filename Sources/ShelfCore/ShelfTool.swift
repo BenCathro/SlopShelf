@@ -1,0 +1,219 @@
+import AppKit
+import SwiftUI
+
+/// Visual status shown on the closed notch bar or floating mini-pill.
+public enum ShelfBadge: Equatable, Sendable {
+    case progress(Double?)  // nil = indeterminate
+    case ready              // something waiting for user action
+    case done
+    case failed
+    case live(String)       // ambient live text (e.g., track title / timer)
+
+    public var priority: Int {
+        switch self {
+        case .failed: return 5
+        case .progress: return 4
+        case .ready: return 3
+        case .done: return 2
+        case .live: return 1
+        }
+    }
+}
+
+/// Standardized tool panel width classes. Tools should stay `.standard` unless they genuinely need another width.
+public enum ShelfSizeClass: String, Codable, Sendable {
+    case compact   // 380pt
+    case standard  // 460pt (default)
+    case wide      // 560pt
+
+    public var width: CGFloat {
+        switch self {
+        case .compact: return 380
+        case .standard: return 460
+        case .wide: return 560
+        }
+    }
+}
+
+public enum ShelfCategory: String, Codable, CaseIterable, Sendable {
+    case media = "Media"
+    case files = "Files"
+    case automation = "Automation"
+    case utilities = "Utilities"
+    case community = "Community"
+}
+
+/// Semantic accent colour for a tool's header icon and status pill.
+public enum ShelfAccent: String, Codable, Sendable {
+    case blue, red, green, orange, purple, pink, teal, indigo, monochrome
+
+    public var color: Color {
+        switch self {
+        case .blue: return .blue
+        case .red: return Color(red: 1, green: 0.14, blue: 0.25)
+        case .green: return .green
+        case .orange: return .orange
+        case .purple: return .purple
+        case .pink: return .pink
+        case .teal: return .teal
+        case .indigo: return .indigo
+        case .monochrome: return .white
+        }
+    }
+}
+
+/// Metadata describing a tool (both built-in Swift tools and GitHub drop-in tools).
+public struct ShelfToolManifest: Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let tagline: String
+    public let symbol: String
+    public let category: ShelfCategory
+    public let accent: ShelfAccent
+    public let preferredSize: ShelfSizeClass
+    public let inPicker: Bool
+    public let defaultEnabled: Bool
+    public let defaultPinned: Bool
+    public let isDropIn: Bool
+    public let version: String?
+
+    public init(
+        id: String,
+        name: String,
+        tagline: String,
+        symbol: String,
+        category: ShelfCategory = .utilities,
+        accent: ShelfAccent = .blue,
+        preferredSize: ShelfSizeClass = .standard,
+        inPicker: Bool = true,
+        defaultEnabled: Bool = true,
+        defaultPinned: Bool = true,
+        isDropIn: Bool = false,
+        version: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.tagline = tagline
+        self.symbol = symbol
+        self.category = category
+        self.accent = accent
+        self.preferredSize = preferredSize
+        self.inPicker = inPicker
+        self.defaultEnabled = defaultEnabled
+        self.defaultPinned = defaultPinned
+        self.isDropIn = isDropIn
+        self.version = version
+    }
+}
+
+/// Unified payload for drag-and-drop and clipboard smart auto-switching.
+public enum ShelfInput: Equatable, Sendable {
+    case webURL(URL)
+    case files([URL])
+    case text(String)
+}
+
+/// Confidence score returned by a tool for smart auto-switching.
+public enum ShelfInputMatch: Comparable, Sendable {
+    case none
+    case fallback(label: String)
+    case preferred(label: String)
+    case exact(label: String)
+
+    private var rank: Int {
+        switch self {
+        case .none: return 0
+        case .fallback: return 1
+        case .preferred: return 2
+        case .exact: return 3
+        }
+    }
+
+    public var dropLabel: String? {
+        switch self {
+        case .none: return nil
+        case .fallback(let l), .preferred(let l), .exact(let l): return l
+        }
+    }
+
+    public static func < (lhs: ShelfInputMatch, rhs: ShelfInputMatch) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+/// Host capabilities exposed to every `ShelfTool` without coupling tools to `AppDelegate`.
+@MainActor
+public protocol ShelfHostContext: AnyObject {
+    var isShelfOpen: Bool { get }
+    var activePanelWindow: NSWindow? { get }
+    var activeHostScreen: NSScreen? { get }
+    var soundEnabled: Bool { get }
+
+    func setHold(_ held: Bool)
+    func releaseHold(for seconds: Double)
+    func closeShelfNow()
+    func openTool(id: String, byHand: Bool)
+    func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String)
+    func showFeedback(prefillTitle: String?, prefillDetails: String?)
+    func updateMenuBarSummary()
+    func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
+    func alertModal(title: String, message: String)
+}
+
+/// Base class for all Slop Shelf tools (both compiled native tools and drop-in GitHub tools).
+@MainActor
+open class ShelfTool: ObservableObject, Identifiable {
+    public let manifest: ShelfToolManifest
+    public nonisolated var id: String { manifest.id }
+
+    /// Published status badge observed automatically by `NotchController`.
+    @Published public var badge: ShelfBadge?
+    /// Optional concise menu bar status text (e.g., "42%" or "2 active").
+    @Published public var menuBarTitle: String?
+
+    public weak var host: ShelfHostContext?
+
+    public init(manifest: ShelfToolManifest) {
+        self.manifest = manifest
+    }
+
+    /// The tool's SwiftUI content.
+    open func makeView() -> AnyView { AnyView(EmptyView()) }
+
+    /// Optional custom header glyph (defaults to `manifest.symbol`).
+    open func makeIconView(size: CGFloat) -> AnyView {
+        AnyView(
+            Image(systemName: manifest.symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundColor(manifest.accent.color)
+        )
+    }
+
+    /// Called when this tool becomes visible inside the open shelf.
+    open func opened(byHand: Bool) {}
+
+    /// Called when the shelf closes while this tool was active.
+    open func closed() {}
+
+    /// True when moving the pointer away should not auto-close the shelf (only clicking outside / Esc).
+    open var keepsOpen: Bool { false }
+
+    /// True while background work (downloads, encodes, uploads) is actively running.
+    open var hasActiveWork: Bool { false }
+
+    /// Called when the user confirms quitting while active work is running.
+    open func cancelAllWork() {}
+
+    /// Smart auto-switch evaluation for dropped inputs or newly copied clipboard content.
+    open func canHandle(_ input: ShelfInput) -> ShelfInputMatch { .none }
+
+    /// Handles a dropped or auto-routed input. Return true if accepted.
+    open func handle(_ input: ShelfInput) -> Bool { false }
+
+    /// Called when the user clicks a closed-shelf notification pill for this tool.
+    /// Return true if handled directly (e.g. Reveal in Finder); return false to open the shelf to this tool.
+    open func badgeClicked() -> Bool { false }
+
+    /// Optional tool-specific items appended to the menu bar dropdown.
+    open func menuBarItems() -> [NSMenuItem] { [] }
+}

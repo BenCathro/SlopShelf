@@ -1,0 +1,23 @@
+{
+  "id": "word-counter",
+  "name": "Quick Text Stats",
+  "version": "1.0.0",
+  "tagline": "Count words, lines, and characters from dropped text or files",
+  "symbol": "text.word.spacing",
+  "category": "Utilities",
+  "accent": "teal",
+  "kind": "script",
+  "entrypoint": "run.py",
+  "interpreter": "/usr/bin/env",
+  "interpreterArgs": ["python3"],
+  "accepts": ["text", "files"],
+  "fields": [
+    {
+      "id": "input_text",
+      "label": "Text",
+      "type": "text",
+      "placeholder": "Or drop a text file onto the notch…"
+    }
+  ],
+  "actionTitle": "Count"
+}

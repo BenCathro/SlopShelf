@@ -1,0 +1,975 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Layout Constants -------------------------------------------------------
+
+public enum ShelfMetrics {
+    public static let notchFlare: CGFloat = 10
+    public static let panelMargin: CGFloat = 14        // breathing room for spring overshoot on notched displays
+    public static let notchLip: CGFloat = 6            // closed progress bar overhang below physical notch
+    public static let floatingGapBelowMenuBar: CGFloat = 10
+    public static let floatingShadowTop: CGFloat = 18
+    public static let floatingShadowSide: CGFloat = 40
+    public static let floatingShadowBottom: CGFloat = 50
+    public static let floatingPillShadowTop: CGFloat = 12
+    public static let floatingPillShadowSide: CGFloat = 24
+    public static let floatingPillShadowBottom: CGFloat = 28
+    public static let floatingPillSize = CGSize(width: 176, height: 28)
+    public static let edgeTriggerSize = CGSize(width: 200, height: 4)
+    public static let closeDelay: Double = 0.48
+    public static let typingHold: Double = 10.0
+    public static let openAnim: Double = 0.34
+    public static let nudgeDuration: Double = 4.0
+    public static let bounceEvery: Double = 20.0
+}
+
+// MARK: - Per-Display Panel State ------------------------------------------------
+
+@MainActor
+public final class PanelState: ObservableObject {
+    public var isOpen = false
+    @Published public var expanded = false
+    @Published public var showContent = false
+    @Published public var dragging = false
+    @Published public var dragLabel = "Drop into Slop Shelf"
+    @Published public var bouncing = false
+    @Published public var bodyHeight: CGFloat = 140
+    @Published public var openWidth: CGFloat = ShelfSizeClass.standard.width
+
+    public var heights: [String: CGFloat] = [:]
+    public var maxBody: CGFloat = 700
+    public let hasNotch: Bool
+    public let notchSize: CGSize
+    public let menuBarHeight: CGFloat
+
+    public init(hasNotch: Bool, notchSize: CGSize, menuBarHeight: CGFloat = 0) {
+        self.hasNotch = hasNotch
+        self.notchSize = notchSize
+        self.menuBarHeight = menuBarHeight
+    }
+
+    /// Distance from top of screen to visual top of the floating island on non-notch screens.
+    /// Guarantees room for both the menu bar and an unclipped top elevation shadow.
+    public var floatingTopInset: CGFloat {
+        max(ShelfMetrics.floatingShadowTop, menuBarHeight + ShelfMetrics.floatingGapBelowMenuBar)
+    }
+
+    public var headerHeight: CGFloat {
+        hasNotch ? max(notchSize.height, 34) : 36
+    }
+
+    public var openVisualSize: CGSize {
+        let extra = hasNotch ? ShelfMetrics.notchFlare * 2 : 0
+        return CGSize(width: openWidth + extra, height: headerHeight + bodyHeight)
+    }
+
+    public func openWindowSize(body: CGFloat, width: CGFloat) -> CGSize {
+        if hasNotch {
+            let extra = ShelfMetrics.notchFlare * 2
+            return CGSize(
+                width: width + extra + ShelfMetrics.floatingShadowSide * 2,
+                height: headerHeight + body + ShelfMetrics.floatingShadowBottom
+            )
+        }
+        return CGSize(
+            width: width + ShelfMetrics.floatingShadowSide * 2,
+            height: floatingTopInset + headerHeight + body + ShelfMetrics.floatingShadowBottom
+        )
+    }
+
+    public func closedWindowSize(badge: ShelfBadge?, showNonNotchPill: Bool) -> CGSize {
+        let visual = closedVisualSize(badge: badge, showNonNotchPill: showNonNotchPill)
+        let isFloatingVisible = !hasNotch && (dragging || (badge != nil && showNonNotchPill))
+        guard isFloatingVisible else { return visual }
+        return CGSize(
+            width: visual.width + ShelfMetrics.floatingPillShadowSide * 2,
+            height: visual.height + ShelfMetrics.floatingPillShadowTop + ShelfMetrics.floatingPillShadowBottom
+        )
+    }
+
+    public func closedVisualSize(badge: ShelfBadge?, showNonNotchPill: Bool) -> CGSize {
+        if dragging {
+            if hasNotch {
+                return CGSize(width: max(notchSize.width, 160) + 110, height: notchSize.height + 36)
+            }
+            return CGSize(width: 240, height: 36)
+        }
+        if hasNotch {
+            var s = notchSize
+            if badge != nil { s.height += ShelfMetrics.notchLip }
+            if bouncing { s.height += 6 }
+            return s
+        } else {
+            if badge != nil && showNonNotchPill {
+                var s = ShelfMetrics.floatingPillSize
+                if bouncing { s.height += 4; s.width += 8 }
+                return s
+            }
+            return ShelfMetrics.edgeTriggerSize
+        }
+    }
+}
+
+// MARK: - Geometry Shapes --------------------------------------------------------
+
+/// Seamless hardware notch silhouette (flat top with concave outward flares, rounded bottom).
+public struct NotchShape: Shape {
+    public var radius: CGFloat
+    public var flare: CGFloat
+
+    public init(radius: CGFloat, flare: CGFloat) {
+        self.radius = radius
+        self.flare = flare
+    }
+
+    public var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(radius, flare) }
+        set { radius = newValue.first; flare = newValue.second }
+    }
+
+    public func path(in r: CGRect) -> Path {
+        let f = max(0, min(flare, r.height / 2))
+        let l = r.minX + f
+        let x = r.maxX - f
+        let k = max(0, min(radius, (r.height - f) / 2, (x - l) / 2))
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: l, y: r.minY + f), control: CGPoint(x: l, y: r.minY))
+        p.addLine(to: CGPoint(x: l, y: r.maxY - k))
+        p.addArc(tangent1End: CGPoint(x: l, y: r.maxY), tangent2End: CGPoint(x: l + k, y: r.maxY), radius: k)
+        p.addLine(to: CGPoint(x: x - k, y: r.maxY))
+        p.addArc(tangent1End: CGPoint(x: x, y: r.maxY), tangent2End: CGPoint(x: x, y: r.maxY - k), radius: k)
+        p.addLine(to: CGPoint(x: x, y: r.minY + f))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: x, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+public struct HeightPreferenceKey: PreferenceKey {
+    public static var defaultValue: [String: CGFloat] = [:]
+    public static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+// MARK: - AppKit Hosting Panels --------------------------------------------------
+
+/// Borderless non-activating panel anchored either behind a hardware notch or floating cleanly below the menu bar.
+public final class NotchPanel: NSPanel {
+    public let state: PanelState
+    public let hostScreen: NSScreen
+    public var lastKey = Date.distantPast
+    public var onEscape: () -> Void = {}
+
+    public init(screen: NSScreen) {
+        hostScreen = screen
+        let notched = screen.safeAreaInsets.top > 0
+        var size = ShelfMetrics.edgeTriggerSize
+        if notched {
+            if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea, r.minX > l.maxX {
+                size = CGSize(width: r.minX - l.maxX, height: screen.safeAreaInsets.top)
+            } else {
+                // Safe fallback preserving physical notch height so the bar isn't buried inside the notch.
+                size = CGSize(width: 200, height: screen.safeAreaInsets.top)
+            }
+        }
+        let menuBar = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        state = PanelState(hasNotch: notched, notchSize: size, menuBarHeight: menuBar)
+        state.maxBody = max(240, screen.visibleFrame.height * 0.80 - state.headerHeight)
+
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        canHide = false
+        isMovable = false
+        appearance = NSAppearance(named: .darkAqua)
+        level = Self.overMenuBarLevel
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if notched {
+            collectionBehavior.insert(.fullScreenAuxiliary)
+        }
+    }
+
+    /// Above the menu bar (used for physical notched screens and the 4pt invisible idle top-edge trigger).
+    public static let overMenuBarLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+    /// Directly beneath the menu bar (used for open/active floating islands on non-notch screens so they glide under the glass menu bar!).
+    public static let underMenuBarLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
+
+    public override var canBecomeKey: Bool { state.isOpen }
+    public override var canBecomeMain: Bool { false }
+    public override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    public override func cancelOperation(_ sender: Any?) { onEscape() }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown { lastKey = Date() }
+        super.sendEvent(event)
+    }
+
+    /// Standard editing shortcuts (including ⌘⇧Z Redo and Caps Lock resilience) without stealing frontmost app focus.
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        lastKey = Date()
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if mods == .command {
+            let map = ["v": "paste:", "c": "copy:", "x": "cut:", "a": "selectAll:", "z": "undo:"]
+            if let sel = map[key], firstResponder?.tryToPerform(Selector(sel), with: nil) == true {
+                return true
+            }
+        } else if mods == [.command, .shift], key == "z" {
+            if firstResponder?.tryToPerform(Selector(("redo:")), with: nil) == true {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// Places the panel:
+    /// - Notched screens: flush with the top edge of `hostScreen.frame`.
+    /// - Non-notch screens:
+    ///   - `belowMenuBar == false`: invisible 4pt top-edge trigger strip at `hostScreen.frame.maxY`.
+    ///   - `belowMenuBar == true`: floating cleanly below `hostScreen.visibleFrame.maxY` (zero app menu overlap!).
+    public func place(_ size: CGSize, belowMenuBar: Bool) {
+        let f = hostScreen.frame
+        let topY: CGFloat
+        if state.hasNotch || !belowMenuBar {
+            topY = f.maxY
+        } else {
+            // Top of window sits flush with bottom of menu bar (zero menu overlap);
+            // floatingShadowTop inside the view positions the visual island cleanly below with an unclipped top shadow.
+            topY = hostScreen.visibleFrame.maxY
+        }
+        setFrame(
+            NSRect(
+                x: (f.midX - size.width / 2).rounded(),
+                y: (topY - size.height).rounded(),
+                width: size.width,
+                height: size.height
+            ),
+            display: true
+        )
+    }
+}
+
+/// First-click responsive SwiftUI host view.
+public final class FirstClickHost<V: View>: NSHostingView<V> {
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Handles hover, clicks, and rich drag-and-drop (files, URLs, text) on the closed notch or edge trigger.
+public final class NotchRootView: NSView {
+    public var isOpen: () -> Bool = { false }
+    public var openVisualHitRect: (NSRect) -> NSRect = { $0 }
+    public var onHover: (Bool) -> Void = { _ in }
+    public var onClick: () -> Void = {}
+    public var onDragEvaluate: (ShelfInput) -> String? = { _ in nil }
+    public var onDragActive: (Bool, String?) -> Void = { _, _ in }
+    public var onDropInput: (ShelfInput) -> Bool = { _ in false }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL, .URL, .string])
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        if isOpen() {
+            guard openVisualHitRect(bounds).contains(point) else { return nil }
+            return super.hitTest(point)
+        }
+        return bounds.contains(point) ? self : nil
+    }
+
+    public override func mouseEntered(with event: NSEvent) { onHover(true) }
+    public override func mouseMoved(with event: NSEvent) { onHover(true) }
+    public override func mouseExited(with event: NSEvent) { onHover(false) }
+    public override func mouseDown(with event: NSEvent) { if !isOpen() { onClick() } }
+
+    private func extractInput(from info: NSDraggingInfo) -> ShelfInput? {
+        let pb = info.draggingPasteboard
+
+        // 1. Local file URLs (supports multi-file drops!)
+        if let objs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !objs.isEmpty {
+            return .files(objs)
+        }
+
+        // 2. Web URLs
+        if let url = NSURL(from: pb) as URL?, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return .webURL(url)
+        }
+
+        // 3. String (URL or plain text)
+        if let raw = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            if !raw.contains(where: \.isWhitespace),
+               let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                return .webURL(url)
+            }
+            return .text(raw)
+        }
+        return nil
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let input = extractInput(from: sender),
+              let label = onDragEvaluate(input) else { return [] }
+        onDragActive(true, label)
+        return .copy
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let input = extractInput(from: sender),
+              onDragEvaluate(input) != nil else { return [] }
+        return .copy
+    }
+
+    public override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragActive(false, nil)
+    }
+
+    public override func draggingEnded(_ sender: NSDraggingInfo) {
+        onDragActive(false, nil)
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDragActive(false, nil)
+        guard let input = extractInput(from: sender) else { return false }
+        return onDropInput(input)
+    }
+}
+
+// MARK: - Transient Below-Menu-Bar Nudge Toast -----------------------------------
+
+@MainActor
+public final class NudgeState: ObservableObject {
+    @Published public var shown = false
+}
+
+public final class NudgePanel: NSPanel {
+    public let state = NudgeState()
+    public static let size = CGSize(width: 360, height: 60)
+
+    public init<Content: View>(on panel: NotchPanel, content: Content) {
+        let f = panel.hostScreen.frame
+        let menuBottom = panel.hostScreen.visibleFrame.maxY
+        let topY: CGFloat
+        if panel.state.hasNotch {
+            let notchBottom = f.maxY - max(f.maxY - menuBottom, panel.state.notchSize.height + ShelfMetrics.notchLip)
+            topY = notchBottom
+        } else {
+            topY = menuBottom
+        }
+        super.init(
+            contentRect: NSRect(
+                x: (f.midX - Self.size.width / 2).rounded(),
+                y: (topY - Self.size.height).rounded(),
+                width: Self.size.width,
+                height: Self.size.height
+            ),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isMovable = false
+        level = panel.level
+        collectionBehavior = panel.collectionBehavior
+        contentView = FirstClickHost(rootView: content)
+    }
+
+    public override var canBecomeKey: Bool { false }
+}
+
+// MARK: - Shelf Window Controller ------------------------------------------------
+
+/// Orchestrates all per-display panels, hover/click/drag triggers, two-finger swipes, auto-close, nudges, and reminders.
+@MainActor
+public final class NotchController: NSObject {
+    public let model: ShelfModel
+    public private(set) var panels: [NotchPanel] = []
+    public private(set) var openPanel: NotchPanel?
+
+    public var hold = false
+    public var onClose: () -> Void = {}
+
+    private let panelContentFactory: (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView
+    private let nudgeContentFactory: (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onClick: @escaping () -> Void) -> AnyView
+
+    private var menuOpen = false
+    private var entered = false
+    private var outsideSince: Date?
+    private var graceUntil = Date.distantPast
+    private var suppressHoverUntilExit = false
+    private var watchTimer: Timer?
+    private var hoverTimer: Timer?
+    private var reminderTimer: Timer?
+    private var swipeDelta: CGFloat = 0
+    private var didSwipe = false
+    private var monitors: [Any] = []
+    private var closingGeneration = 0
+    private var nudges: [NudgePanel] = []
+    private var nudgeGeneration = 0
+
+    public init(
+        model: ShelfModel,
+        panelContent: @escaping (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView,
+        nudgeContent: @escaping (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onClick: @escaping () -> Void) -> AnyView
+    ) {
+        self.model = model
+        self.panelContentFactory = panelContent
+        self.nudgeContentFactory = nudgeContent
+        super.init()
+
+        model.onDisplaysPreferenceChanged = { [weak self] in self?.rebuild() }
+        model.onBadgeChanged = { [weak self] in self?.badgeDidChange() }
+
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(rebuild), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        nc.addObserver(self, selector: #selector(menuBegan), name: NSMenu.didBeginTrackingNotification, object: nil)
+        nc.addObserver(self, selector: #selector(menuEnded), name: NSMenu.didEndTrackingNotification, object: nil)
+        nc.addObserver(self, selector: #selector(resignedKey(_:)), name: NSWindow.didResignKeyNotification, object: nil)
+
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        monitors = [
+            NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                MainActor.assumeIsolated { self?.handleScrollSwipe(e) == true } ? nil : e
+            },
+            NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clickedElsewhere() }
+            },
+            NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] e in
+                MainActor.assumeIsolated {
+                    if let self, let w = e.window, w !== self.openPanel, w.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
+                        self.clickedElsewhere()
+                    }
+                }
+                return e
+            }
+        ].compactMap { $0 }
+
+        rebuild()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        for m in monitors { NSEvent.removeMonitor(m) }
+    }
+
+    @objc private func menuBegan() { menuOpen = true }
+    @objc private func menuEnded() { menuOpen = false; graceUntil = Date().addingTimeInterval(1) }
+
+    // MARK: - Display Setup
+
+    @objc public func rebuild() {
+        closeNow()
+        hideNudges()
+        panels.forEach { $0.orderOut(nil) }
+
+        let all = NSScreen.screens
+        let notched = all.filter { $0.safeAreaInsets.top > 0 }
+        let targets = model.nonNotchEnabled || notched.isEmpty ? all : notched
+
+        panels = targets.map(makePanel)
+        for p in panels {
+            placeClosed(p)
+            p.orderFrontRegardless()
+        }
+    }
+
+    private func makePanel(_ screen: NSScreen) -> NotchPanel {
+        let p = NotchPanel(screen: screen)
+        let root = NotchRootView(frame: .zero)
+        let host = FirstClickHost(rootView: panelContentFactory(model, p.state, self))
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        root.addSubview(host)
+        p.contentView = root
+        p.onEscape = { [weak self] in self?.close() }
+
+        root.isOpen = { [weak p] in p?.state.isOpen ?? false }
+        root.openVisualHitRect = { [weak p] bounds in
+            guard let p else { return bounds }
+            let visual = p.state.openVisualSize
+            let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+            return NSRect(
+                x: (bounds.width - visual.width) / 2,
+                y: bounds.height - topInset - visual.height,
+                width: visual.width,
+                height: visual.height
+            )
+        }
+        root.onHover = { [weak self, weak p] inside in
+            if let p { self?.hovered(p, inside) }
+        }
+        root.onClick = { [weak self, weak p] in
+            if let p { self?.clicked(p) }
+        }
+        root.onDragEvaluate = { [weak self] input in
+            self?.model.bestTool(for: input)?.match.dropLabel
+        }
+        root.onDragActive = { [weak self, weak p] active, label in
+            guard let self, let p, !p.state.isOpen else { return }
+            if p.state.dragging == active && (label == nil || p.state.dragLabel == label) { return }
+            p.state.dragging = active
+            if let label { p.state.dragLabel = label }
+            self.placeClosed(p)
+        }
+        root.onDropInput = { [weak self, weak p] input in
+            guard let self, let p else { return false }
+            p.state.dragging = false
+            guard let routed = self.model.bestTool(for: input) else {
+                self.placeClosed(p)
+                return false
+            }
+            if routed.tool.handle(input) {
+                self.model.selectTool(id: routed.tool.id)
+                if !p.state.isOpen {
+                    self.open(on: p, toolID: routed.tool.id, byHand: false, notify: false)
+                } else {
+                    self.fit(p)
+                }
+                return true
+            }
+            self.placeClosed(p)
+            return false
+        }
+        return p
+    }
+
+    private func placeClosed(_ p: NotchPanel) {
+        let showPill = model.nonNotchActivePill && model.activeBadge != nil
+        let belowMenuBar = !p.state.hasNotch && (p.state.dragging || showPill)
+        if !p.state.hasNotch {
+            // 4pt idle edge trigger stays over the menu bar so bezel hover/drag always fires;
+            // visible floating pills sit cleanly underneath the menu bar level.
+            p.level = belowMenuBar ? NotchPanel.underMenuBarLevel : NotchPanel.overMenuBarLevel
+        }
+        let size = p.state.closedWindowSize(badge: model.activeBadge, showNonNotchPill: model.nonNotchActivePill)
+        p.place(size, belowMenuBar: belowMenuBar)
+    }
+
+    // MARK: - Badge & Reminder Bounce
+
+    private func badgeDidChange() {
+        for p in panels where !p.state.showContent {
+            placeClosed(p)
+        }
+        scheduleReminderIfNeeded()
+    }
+
+    private func scheduleReminderIfNeeded() {
+        reminderTimer?.invalidate()
+        reminderTimer = nil
+        switch model.activeBadge {
+        case .ready, .done, .failed:
+            break
+        default:
+            return
+        }
+        bounce()
+        reminderTimer = Timer.scheduledTimer(withTimeInterval: ShelfMetrics.bounceEvery, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.bounce() }
+        }
+    }
+
+    private func bounce() {
+        guard openPanel == nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for p in panels where !p.state.showContent && !p.state.dragging {
+            let showPill = model.nonNotchActivePill && model.activeBadge != nil
+            guard p.state.hasNotch || showPill else { continue }
+            let base = p.state.closedWindowSize(badge: model.activeBadge, showNonNotchPill: model.nonNotchActivePill)
+            p.place(
+                CGSize(width: base.width + 16 + (p.state.hasNotch ? ShelfMetrics.panelMargin * 2 : 0),
+                       height: base.height + 10 + (p.state.hasNotch ? ShelfMetrics.panelMargin : 0)),
+                belowMenuBar: !p.state.hasNotch
+            )
+            p.contentView?.layoutSubtreeIfNeeded()
+            DispatchQueue.main.async { [weak self, weak p] in
+                guard let self, let p, self.panels.contains(where: { $0 === p }), !p.state.showContent else { return }
+                withAnimation(.easeOut(duration: 0.14)) { p.state.bouncing = true }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self, weak p] in
+                guard let self, let p, self.panels.contains(where: { $0 === p }) else { return }
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.34)) { p.state.bouncing = false }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self, weak p] in
+                guard let self, let p, self.panels.contains(where: { $0 === p }), !p.state.showContent, !p.state.dragging else { return }
+                self.placeClosed(p)
+            }
+        }
+    }
+
+    // MARK: - Transient Nudges (Below Menu Bar)
+
+    public func nudge(toolID: String, badge: ShelfBadge, text: String) {
+        guard openPanel == nil else { return }
+        nudgeGeneration += 1
+        let gen = nudgeGeneration
+        nudges.forEach { $0.orderOut(nil) }
+
+        let tool = model.allTools.first { $0.id == toolID }
+        nudges = panels.filter { !$0.state.dragging }.map { p in
+            let state = NudgeState()
+            let content = nudgeContentFactory(tool, badge, text, state) { [weak self, weak p] in
+                if let p { self?.nudgeClicked(panel: p, toolID: toolID) }
+            }
+            let np = NudgePanel(on: p, content: content)
+            np.orderFrontRegardless()
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.72)) { state.shown = true }
+            }
+            return np
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + ShelfMetrics.nudgeDuration) { [weak self] in
+            if let self, self.nudgeGeneration == gen { self.hideNudges() }
+        }
+    }
+
+    private func hideNudges() {
+        let old = nudges
+        nudges = []
+        for n in old {
+            withAnimation(.easeIn(duration: 0.18)) { n.state.shown = false }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            old.forEach { $0.orderOut(nil) }
+        }
+    }
+
+    private func nudgeClicked(panel: NotchPanel, toolID: String) {
+        if let tool = model.allTools.first(where: { $0.id == toolID }) {
+            if tool.badgeClicked() {
+                hideNudges()
+                return
+            }
+            model.selectTool(id: tool.id)
+        }
+        open(on: panel, toolID: toolID, byHand: false)
+    }
+
+    // MARK: - Opening & Tool Switching
+
+    private func isMouseOverTrigger(_ p: NotchPanel) -> Bool {
+        let mouse = NSEvent.mouseLocation
+        return p.frame.insetBy(dx: -4, dy: -4).contains(mouse)
+    }
+
+    private func hovered(_ p: NotchPanel, _ inside: Bool) {
+        guard !p.state.isOpen, !p.state.dragging, openPanel == nil || openPanel === p else { return }
+        guard inside, isMouseOverTrigger(p) else {
+            suppressHoverUntilExit = false
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            return
+        }
+        guard model.openOnHover, !suppressHoverUntilExit, hoverTimer == nil, NSEvent.pressedMouseButtons == 0 else { return }
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: model.hoverDelay, repeats: false) { [weak self, weak p] _ in
+            MainActor.assumeIsolated {
+                guard let self, let p else { return }
+                self.hoverTimer = nil
+                if self.isMouseOverTrigger(p), NSEvent.pressedMouseButtons == 0 {
+                    self.open(on: p, byHand: false)
+                }
+            }
+        }
+    }
+
+    private func clicked(_ p: NotchPanel) {
+        suppressHoverUntilExit = false
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        open(on: p, byHand: false)
+    }
+
+    public func open(on panel: NotchPanel? = nil, toolID: String? = nil, systemPane: ShelfSystemPane? = nil, byHand: Bool, notify: Bool = true) {
+        if let pane = systemPane {
+            model.activeSystemPane = pane
+        } else if let toolID {
+            model.selectTool(id: toolID)
+        } else if openPanel == nil {
+            // Smart context switch: clipboard URL first, else tool with active badge
+            if let clipTool = model.checkClipboardAutoSwitch() {
+                model.selectTool(id: clipTool.id)
+            } else if let badgeToolID = model.activeBadgeToolID {
+                model.selectTool(id: badgeToolID)
+            }
+        }
+
+        let mouse = NSEvent.mouseLocation
+        guard let p = panel ?? openPanel ?? panels.first(where: { $0.hostScreen.frame.contains(mouse) }) ?? panels.first else {
+            return
+        }
+        if let other = openPanel, other !== p { closeNow() }
+
+        closingGeneration += 1
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        openPanel = p
+        hideNudges()
+        entered = !byHand
+        outsideSince = nil
+        graceUntil = Date().addingTimeInterval(1.0)
+
+        let targetWidth = model.currentWidth
+        p.state.openWidth = targetWidth
+
+        if !p.state.isOpen {
+            p.state.dragging = false
+            p.state.bodyHeight = min(p.state.heights[model.currentContentID] ?? 120, p.state.maxBody)
+            p.state.isOpen = true
+            p.state.showContent = true
+            if !p.state.hasNotch {
+                // Place under the menu bar, anchored to screen top so the island glides down underneath the glass menu bar!
+                p.level = NotchPanel.underMenuBarLevel
+            }
+            p.place(p.state.openWindowSize(body: p.state.bodyHeight, width: targetWidth), belowMenuBar: false)
+            afterLayout(p) {
+                withAnimation(.spring(response: ShelfMetrics.openAnim, dampingFraction: 0.82)) {
+                    p.state.expanded = true
+                }
+            }
+        } else {
+            fit(p)
+        }
+
+        p.orderFrontRegardless()
+        if byHand { p.makeKey() }
+        if notify, model.activeSystemPane == nil {
+            model.activeTool?.opened(byHand: byHand)
+        }
+
+        watchTimer?.invalidate()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watchTimer = t
+    }
+
+    public func selectTool(id: String) {
+        guard model.selectedToolID != id || model.activeSystemPane != nil else { return }
+        openPanel?.makeFirstResponder(nil)
+        withAnimation(.easeInOut(duration: 0.18)) {
+            model.selectTool(id: id)
+        }
+        model.activeTool?.opened(byHand: false)
+        if let p = openPanel { fit(p) }
+    }
+
+    public func toggleSystemPane(_ pane: ShelfSystemPane) {
+        openPanel?.makeFirstResponder(nil)
+        withAnimation(.easeInOut(duration: 0.18)) {
+            model.toggleSystemPane(pane)
+        }
+        if model.activeSystemPane == nil {
+            model.activeTool?.opened(byHand: false)
+        }
+        if let p = openPanel { fit(p) }
+    }
+
+    /// Animates panel frame to match the active tool's measured height & width class.
+    public func fit(_ p: NotchPanel) {
+        guard p === openPanel, p.state.isOpen else { return }
+        let wantWidth = model.currentWidth
+        let wantHeight = min(p.state.heights[model.currentContentID] ?? p.state.bodyHeight, p.state.maxBody)
+        let widthChanged = abs(wantWidth - p.state.openWidth) > 0.5
+        let heightChanged = abs(wantHeight - p.state.bodyHeight) > 0.5
+        guard widthChanged || heightChanged else { return }
+
+        let growing = wantHeight > p.state.bodyHeight || wantWidth > p.state.openWidth
+        if !growing, p.frame.contains(NSEvent.mouseLocation),
+           NSEvent.mouseLocation.y < p.frame.maxY - p.state.headerHeight - wantHeight {
+            graceUntil = Date().addingTimeInterval(2.0)
+        }
+
+        if growing {
+            p.place(p.state.openWindowSize(body: max(wantHeight, p.state.bodyHeight), width: max(wantWidth, p.state.openWidth)), belowMenuBar: false)
+        }
+
+        afterLayout(p) {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                p.state.openWidth = wantWidth
+                p.state.bodyHeight = wantHeight
+            }
+        }
+
+        if !growing {
+            let gen = closingGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self, weak p] in
+                guard let self, let p, self.closingGeneration == gen, p.state.isOpen else { return }
+                p.place(p.state.openWindowSize(body: p.state.bodyHeight, width: p.state.openWidth), belowMenuBar: false)
+            }
+        }
+    }
+
+    private func afterLayout(_ p: NotchPanel, _ block: @escaping () -> Void) {
+        p.contentView?.layoutSubtreeIfNeeded()
+        let gen = closingGeneration
+        DispatchQueue.main.async { [weak self] in
+            if self?.closingGeneration == gen { block() }
+        }
+    }
+
+    // MARK: - Closing Logic
+
+    private var isTyping: Bool {
+        guard let p = openPanel, p.isKeyWindow, p.firstResponder is NSTextView else { return false }
+        return Date().timeIntervalSince(p.lastKey) < ShelfMetrics.typingHold
+    }
+
+    private var isHeld: Bool {
+        hold || menuOpen || model.pinned || NSApp.modalWindow != nil || model.activeSystemPane == .feedback
+    }
+
+    private var activeToolKeepsOpen: Bool {
+        model.activeSystemPane == nil && (model.activeTool?.keepsOpen ?? false)
+    }
+
+    /// True while the pointer is inside the open island OR (on non-notch screens) in the corridor
+    /// between the top-edge trigger and the floating island below the menu bar.
+    private func isPointerKeepingOpen(_ p: NotchPanel) -> Bool {
+        let mouse = NSEvent.mouseLocation
+        let visualRect: NSRect
+        if p.state.hasNotch {
+            visualRect = NSRect(
+                x: p.frame.minX + ShelfMetrics.floatingShadowSide - 8,
+                y: p.frame.minY + ShelfMetrics.floatingShadowBottom - 8,
+                width: p.state.openVisualSize.width + 16,
+                height: p.state.openVisualSize.height + 16
+            )
+        } else {
+            visualRect = NSRect(
+                x: p.frame.minX + ShelfMetrics.floatingShadowSide - 10,
+                y: p.frame.minY + ShelfMetrics.floatingShadowBottom - 10,
+                width: p.state.openVisualSize.width + 20,
+                height: p.hostScreen.frame.maxY - (p.frame.minY + ShelfMetrics.floatingShadowBottom) + 14
+            )
+        }
+        return visualRect.contains(mouse)
+    }
+
+    private func watchTick() {
+        guard let p = openPanel else { return }
+        if isPointerKeepingOpen(p) {
+            entered = true
+            outsideSince = nil
+            return
+        }
+        guard entered, !isHeld, !isTyping, !activeToolKeepsOpen,
+              NSEvent.pressedMouseButtons == 0, Date() > graceUntil else {
+            outsideSince = nil
+            return
+        }
+        if outsideSince == nil { outsideSince = Date() }
+        if Date().timeIntervalSince(outsideSince!) >= ShelfMetrics.closeDelay {
+            close()
+        }
+    }
+
+    private func clickedElsewhere() {
+        guard openPanel != nil, !isHeld else { return }
+        close()
+    }
+
+    @objc private func resignedKey(_ n: Notification) {
+        guard let p = openPanel, n.object as? NSWindow === p else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.openPanel === p, !self.isHeld, !p.isKeyWindow,
+                  !self.activeToolKeepsOpen, Date() > self.graceUntil,
+                  !self.isPointerKeepingOpen(p) else { return }
+            self.close()
+        }
+    }
+
+    public func close() {
+        guard let p = openPanel else { return }
+        stopWatching()
+        closingGeneration += 1
+        let gen = closingGeneration
+        p.makeFirstResponder(nil)
+        p.state.isOpen = false
+        withAnimation(.spring(response: ShelfMetrics.openAnim, dampingFraction: 1.0)) {
+            p.state.expanded = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + ShelfMetrics.openAnim * 1.15) { [weak self, weak p] in
+            guard let self, let p, self.closingGeneration == gen else { return }
+            self.finishClose(p)
+        }
+    }
+
+    public func closeNow() {
+        guard let p = openPanel else { return }
+        stopWatching()
+        closingGeneration += 1
+        p.state.isOpen = false
+        p.state.expanded = false
+        finishClose(p)
+    }
+
+    public func releaseHold(for seconds: Double) {
+        hold = false
+        entered = true
+        graceUntil = Date().addingTimeInterval(seconds)
+    }
+
+    private func stopWatching() {
+        watchTimer?.invalidate()
+        watchTimer = nil
+        openPanel = nil
+        hold = false
+        model.activeSystemPane = nil
+        model.activeTool?.closed()
+        onClose()
+    }
+
+    private func finishClose(_ p: NotchPanel) {
+        p.state.showContent = false
+        placeClosed(p)
+        suppressHoverUntilExit = isMouseOverTrigger(p)
+        if p.isKeyWindow { p.orderOut(nil) }
+        p.orderFrontRegardless()
+    }
+
+    // MARK: - Two-Finger Horizontal Swipe Between Pinned Favorites
+
+    private func handleScrollSwipe(_ e: NSEvent) -> Bool {
+        let pinned = model.pinnedEnabledTools
+        guard let p = openPanel, e.window === p, model.activeSystemPane == nil,
+              pinned.count > 1,
+              let currentIdx = pinned.firstIndex(where: { $0.id == model.selectedToolID }) else {
+            return false
+        }
+        if e.phase == .began { swipeDelta = 0; didSwipe = false }
+        guard e.phase != [] || e.momentumPhase != [] else { return false }
+        if e.momentumPhase != [] { return didSwipe }
+        guard abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) || didSwipe else { return false }
+
+        swipeDelta += e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
+        if !didSwipe, abs(swipeDelta) > 50 {
+            didSwipe = true
+            let nextIdx = currentIdx + (swipeDelta < 0 ? 1 : -1)
+            if pinned.indices.contains(nextIdx) {
+                selectTool(id: pinned[nextIdx].id)
+            }
+        }
+        return true
+    }
+}

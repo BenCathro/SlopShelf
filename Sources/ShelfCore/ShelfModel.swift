@@ -1,0 +1,278 @@
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+
+/// Special built-in utility panels shown from the Shelf header (`+` Library, Settings, Feedback).
+public enum ShelfSystemPane: String, Equatable, Sendable {
+    case library
+    case settings
+    case feedback
+}
+
+/// Central observable state for the Shelf: tools, enable/pin preferences, automatic badge aggregation, and smart input routing.
+@MainActor
+public final class ShelfModel: ObservableObject {
+    @Published public private(set) var allTools: [ShelfTool] = []
+    @Published public var selectedToolID: String = ""
+    @Published public var activeSystemPane: ShelfSystemPane? = nil
+    @Published public var pinned = false
+
+    /// Automatically aggregated highest-priority badge across all enabled tools.
+    @Published public private(set) var activeBadge: ShelfBadge?
+    @Published public private(set) var activeBadgeToolID: String?
+
+    /// Prefill payload when opening the 1-click Feedback pane from an error state.
+    @Published public var feedbackPrefillTitle = ""
+    @Published public var feedbackPrefillDetails = ""
+
+    /// User preferences
+    @Published public var openOnHover: Bool {
+        didSet { UserDefaults.standard.set(openOnHover, forKey: "shelf.openOnHover") }
+    }
+    @Published public var hoverDelay: Double {
+        didSet { UserDefaults.standard.set(hoverDelay, forKey: "shelf.hoverDelay") }
+    }
+    @Published public var nonNotchEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(nonNotchEnabled, forKey: "shelf.nonNotchEnabled")
+            onDisplaysPreferenceChanged()
+        }
+    }
+    @Published public var nonNotchActivePill: Bool {
+        didSet {
+            UserDefaults.standard.set(nonNotchActivePill, forKey: "shelf.nonNotchActivePill")
+            onBadgeChanged()
+        }
+    }
+    @Published public var soundEnabled: Bool {
+        didSet { UserDefaults.standard.set(soundEnabled, forKey: "shelf.soundEnabled") }
+    }
+    @Published public var smartAutoSwitch: Bool {
+        didSet { UserDefaults.standard.set(smartAutoSwitch, forKey: "shelf.smartAutoSwitch") }
+    }
+
+    @Published public private(set) var disabledToolIDs: Set<String>
+    @Published public private(set) var pinnedToolIDs: [String]
+
+    public var onDisplaysPreferenceChanged: () -> Void = {}
+    public var onBadgeChanged: () -> Void = {}
+    public var onMenuBarNeedsRefresh: () -> Void = {}
+
+    private var toolCancellables: [AnyCancellable] = []
+    private var lastClipboardCount = -1
+
+    public init() {
+        let d = UserDefaults.standard
+        openOnHover = d.object(forKey: "shelf.openOnHover") as? Bool ?? true
+        hoverDelay = d.object(forKey: "shelf.hoverDelay") as? Double ?? 0.3
+        nonNotchEnabled = d.object(forKey: "shelf.nonNotchEnabled") as? Bool ?? true
+        nonNotchActivePill = d.object(forKey: "shelf.nonNotchActivePill") as? Bool ?? true
+        soundEnabled = d.object(forKey: "shelf.soundEnabled") as? Bool ?? true
+        smartAutoSwitch = d.object(forKey: "shelf.smartAutoSwitch") as? Bool ?? true
+        disabledToolIDs = Set(d.stringArray(forKey: "shelf.disabledTools") ?? [])
+        pinnedToolIDs = d.stringArray(forKey: "shelf.pinnedTools") ?? []
+    }
+
+    /// Replaces the active tool roster (built-in native tools + installed drop-in tools) and wires automatic badge observers.
+    public func setTools(_ tools: [ShelfTool], host: ShelfHostContext) {
+        allTools = tools
+        for t in tools { t.host = host }
+
+        // Ensure newly discovered tools with defaultPinned get added to pinnedToolIDs once
+        let knownKey = "shelf.knownTools"
+        var known = Set(UserDefaults.standard.stringArray(forKey: knownKey) ?? [])
+        var pinnedChanged = false
+        var disabledChanged = false
+
+        for t in tools where !known.contains(t.id) {
+            known.insert(t.id)
+            if !t.manifest.defaultEnabled {
+                disabledToolIDs.insert(t.id)
+                disabledChanged = true
+            }
+            if t.manifest.defaultPinned && !pinnedToolIDs.contains(t.id) {
+                pinnedToolIDs.append(t.id)
+                pinnedChanged = true
+            }
+        }
+        UserDefaults.standard.set(Array(known), forKey: knownKey)
+        if pinnedChanged { persistPinned() }
+        if disabledChanged { persistDisabled() }
+
+        // Ensure a valid selection exists
+        if enabledTools.first(where: { $0.id == selectedToolID }) == nil {
+            selectedToolID = pinnedEnabledTools.first?.id ?? enabledTools.first?.id ?? ""
+        }
+
+        // Observe every tool's badge & menuBarTitle automatically
+        toolCancellables.removeAll()
+        for t in tools {
+            t.$badge
+                .dropFirst()
+                .sink { [weak self] _ in self?.recomputeBadge() }
+                .store(in: &toolCancellables)
+            t.$menuBarTitle
+                .dropFirst()
+                .sink { [weak self] _ in self?.onMenuBarNeedsRefresh() }
+                .store(in: &toolCancellables)
+        }
+        recomputeBadge()
+    }
+
+    // MARK: - Filtered rosters
+
+    public var enabledTools: [ShelfTool] {
+        allTools.filter { $0.manifest.inPicker && !disabledToolIDs.contains($0.id) }
+    }
+
+    public var pinnedEnabledTools: [ShelfTool] {
+        let enabledByID = Dictionary(uniqueKeysWithValues: enabledTools.map { ($0.id, $0) })
+        let ordered = pinnedToolIDs.compactMap { enabledByID[$0] }
+        return ordered.isEmpty ? enabledTools : ordered
+    }
+
+    public var activeTool: ShelfTool? {
+        allTools.first { $0.id == selectedToolID }
+    }
+
+    public var currentWidth: CGFloat {
+        if activeSystemPane != nil { return ShelfSizeClass.standard.width }
+        return activeTool?.manifest.preferredSize.width ?? ShelfSizeClass.standard.width
+    }
+
+    public var currentContentID: String {
+        if let pane = activeSystemPane { return "system.\(pane.rawValue)" }
+        return selectedToolID
+    }
+
+    // MARK: - Enable / Pin management
+
+    public func isEnabled(_ id: String) -> Bool {
+        !disabledToolIDs.contains(id)
+    }
+
+    public func setEnabled(_ id: String, enabled: Bool) {
+        if enabled {
+            disabledToolIDs.remove(id)
+            if !pinnedToolIDs.contains(id) {
+                pinnedToolIDs.append(id)
+                persistPinned()
+            }
+        } else {
+            // Cancel any active work before disabling
+            allTools.first(where: { $0.id == id })?.cancelAllWork()
+            disabledToolIDs.insert(id)
+            if selectedToolID == id {
+                selectedToolID = pinnedEnabledTools.first?.id ?? enabledTools.first?.id ?? ""
+            }
+        }
+        persistDisabled()
+        recomputeBadge()
+        onMenuBarNeedsRefresh()
+    }
+
+    public func isPinned(_ id: String) -> Bool {
+        pinnedToolIDs.contains(id)
+    }
+
+    public func togglePinned(_ id: String) {
+        if let idx = pinnedToolIDs.firstIndex(of: id) {
+            pinnedToolIDs.remove(at: idx)
+        } else {
+            pinnedToolIDs.append(id)
+        }
+        persistPinned()
+    }
+
+    public func selectTool(id: String) {
+        guard allTools.contains(where: { $0.id == id }) else { return }
+        activeSystemPane = nil
+        selectedToolID = id
+    }
+
+    public func toggleSystemPane(_ pane: ShelfSystemPane) {
+        if activeSystemPane == pane {
+            activeSystemPane = nil
+        } else {
+            activeSystemPane = pane
+        }
+    }
+
+    private func persistDisabled() {
+        UserDefaults.standard.set(Array(disabledToolIDs), forKey: "shelf.disabledTools")
+    }
+
+    private func persistPinned() {
+        UserDefaults.standard.set(pinnedToolIDs, forKey: "shelf.pinnedTools")
+    }
+
+    // MARK: - Automatic badge aggregation
+
+    public func recomputeBadge() {
+        var bestTool: ShelfTool?
+        var bestBadge: ShelfBadge?
+
+        for t in enabledTools {
+            guard let b = t.badge else { continue }
+            if let existing = bestBadge {
+                if b.priority > existing.priority {
+                    bestTool = t
+                    bestBadge = b
+                }
+            } else {
+                bestTool = t
+                bestBadge = b
+            }
+        }
+
+        let changed = activeBadge != bestBadge || activeBadgeToolID != bestTool?.id
+        activeBadge = bestBadge
+        activeBadgeToolID = bestTool?.id
+        if changed {
+            onBadgeChanged()
+            onMenuBarNeedsRefresh()
+        }
+    }
+
+    // MARK: - Smart Input Routing (Drag & Clipboard Auto-Switching)
+
+    public func bestTool(for input: ShelfInput) -> (tool: ShelfTool, match: ShelfInputMatch)? {
+        var winner: (ShelfTool, ShelfInputMatch)?
+        for tool in enabledTools {
+            let match = tool.canHandle(input)
+            guard match > .none else { continue }
+            if let current = winner {
+                if match > current.1 { winner = (tool, match) }
+            } else {
+                winner = (tool, match)
+            }
+        }
+        return winner
+    }
+
+    /// Checks whether a new clipboard item should smart-auto-switch to a specific enabled tool on open.
+    public func checkClipboardAutoSwitch() -> ShelfTool? {
+        guard smartAutoSwitch else { return nil }
+        let pb = NSPasteboard.general
+        guard pb.changeCount != lastClipboardCount else { return nil }
+        lastClipboardCount = pb.changeCount
+
+        guard let raw = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+
+        let input: ShelfInput
+        if !raw.contains(where: \.isWhitespace),
+           let url = URL(string: raw),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            input = .webURL(url)
+        } else {
+            input = .text(raw)
+        }
+
+        // Only auto-switch on high-confidence matches (.preferred or .exact) so normal copied prose doesn't hijack the shelf.
+        guard let routed = bestTool(for: input), routed.match >= .preferred(label: "") else { return nil }
+        return routed.tool
+    }
+}
