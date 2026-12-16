@@ -19,10 +19,12 @@ public struct DropInManifest: Codable, Sendable, Equatable {
     public let name: String
     public let version: String
     public let tagline: String
+    public let details: String?
     public let symbol: String
     public let category: ShelfCategory?
     public let accent: ShelfAccent?
     public let preferredSize: ShelfSizeClass?
+    public let personal: Bool?
     public let kind: String          // "script" | "web"
     public let entrypoint: String
     public let interpreter: String?
@@ -178,6 +180,7 @@ public final class DropInTool: ShelfTool {
             id: definition.id,
             name: definition.name,
             tagline: definition.tagline,
+            details: definition.details ?? definition.tagline,
             symbol: definition.symbol,
             category: definition.category ?? .community,
             accent: definition.accent ?? .purple,
@@ -186,6 +189,7 @@ public final class DropInTool: ShelfTool {
             defaultEnabled: true,
             defaultPinned: true,
             isDropIn: true,
+            isPersonal: definition.personal ?? true,
             version: definition.version
         ))
         for f in definition.fields ?? [] {

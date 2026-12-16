@@ -62,46 +62,78 @@ public enum ShelfAccent: String, Codable, Sendable {
     }
 }
 
+/// Honest maturity label shown next to tool names in Slop Store / Shelf Slop and in Settings.
+public enum ShelfMaturity: String, Codable, Equatable, Sendable {
+    case alpha
+    case beta
+    case stable
+
+    public var label: String {
+        switch self {
+        case .alpha: return "Alpha (might work)"
+        case .beta: return "Beta (should work)"
+        case .stable: return "Stable"
+        }
+    }
+
+    public var helpText: String {
+        switch self {
+        case .alpha: return "Alpha — early build, might work"
+        case .beta: return "Beta — tested and should work"
+        case .stable: return "Stable release"
+        }
+    }
+}
+
 /// Metadata describing a tool (both built-in Swift tools and GitHub drop-in tools).
 public struct ShelfToolManifest: Equatable, Sendable {
     public let id: String
     public let name: String
     public let tagline: String
+    public let details: String
     public let symbol: String
     public let category: ShelfCategory
     public let accent: ShelfAccent
+    public let maturity: ShelfMaturity
     public let preferredSize: ShelfSizeClass
     public let inPicker: Bool
     public let defaultEnabled: Bool
     public let defaultPinned: Bool
     public let isDropIn: Bool
+    public let isPersonal: Bool
     public let version: String?
 
     public init(
         id: String,
         name: String,
         tagline: String,
+        details: String = "",
         symbol: String,
         category: ShelfCategory = .utilities,
         accent: ShelfAccent = .blue,
+        maturity: ShelfMaturity = .alpha,
         preferredSize: ShelfSizeClass = .standard,
         inPicker: Bool = true,
         defaultEnabled: Bool = true,
         defaultPinned: Bool = true,
         isDropIn: Bool = false,
+        isPersonal: Bool = false,
         version: String? = nil
     ) {
         self.id = id
         self.name = name
         self.tagline = tagline
+        self.details = details.isEmpty ? tagline : details
         self.symbol = symbol
         self.category = category
         self.accent = accent
+        self.maturity = maturity
         self.preferredSize = preferredSize
         self.inPicker = inPicker
         self.defaultEnabled = defaultEnabled
         self.defaultPinned = defaultPinned
         self.isDropIn = isDropIn
+        self.isPersonal = isPersonal
         self.version = version
     }
 }
@@ -155,6 +187,7 @@ public protocol ShelfHostContext: AnyObject {
     func openTool(id: String, byHand: Bool)
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String)
     func showFeedback(prefillTitle: String?, prefillDetails: String?)
+    func reloadDropInTools()
     func updateMenuBarSummary()
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
     func alertModal(title: String, message: String)
@@ -180,6 +213,9 @@ open class ShelfTool: ObservableObject, Identifiable {
     /// The tool's SwiftUI content.
     open func makeView() -> AnyView { AnyView(EmptyView()) }
 
+    /// Optional tool-specific settings shown at the top of the Settings pane when this tool is active.
+    open func makeSettingsView() -> AnyView? { nil }
+
     /// Optional custom header glyph (defaults to `manifest.symbol`).
     open func makeIconView(size: CGFloat) -> AnyView {
         AnyView(
@@ -194,6 +230,12 @@ open class ShelfTool: ObservableObject, Identifiable {
 
     /// Called when the shelf closes while this tool was active.
     open func closed() {}
+
+    /// Called when the user enables this tool (or at launch if enabled).
+    open func didEnable() {}
+
+    /// Called when the user disables this tool. Stop background timers/polling here.
+    open func didDisable() {}
 
     /// True when moving the pointer away should not auto-close the shelf (only clicking outside / Esc).
     open var keepsOpen: Bool { false }

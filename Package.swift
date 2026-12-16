@@ -10,6 +10,11 @@ let package = Package(
         .library(name: "ShelfCore", targets: ["ShelfCore"]),
         .library(name: "ShelfUI", targets: ["ShelfUI"]),
         .library(name: "VidRippaTool", targets: ["VidRippaTool"]),
+        .library(name: "DropZoneTool", targets: ["DropZoneTool"]),
+        .library(name: "ShortcutsPickerTool", targets: ["ShortcutsPickerTool"]),
+        .library(name: "YTMusicTool", targets: ["YTMusicTool"]),
+        .library(name: "AppCleanseTool", targets: ["AppCleanseTool"]),
+        .library(name: "SlopperTool", targets: ["SlopperTool"]),
         .executable(name: "SlopShelf", targets: ["SlopShelfApp"])
     ],
     targets: [
@@ -27,14 +32,56 @@ let package = Package(
             dependencies: ["ShelfCore", "ShelfUI"],
             path: "Sources/Tools/VidRippa"
         ),
+        .target(
+            name: "DropZoneTool",
+            dependencies: ["ShelfCore", "ShelfUI"],
+            path: "Sources/Tools/DropZone"
+        ),
+        .target(
+            name: "ShortcutsPickerTool",
+            dependencies: ["ShelfCore", "ShelfUI"],
+            path: "Sources/Tools/ShortcutsPicker"
+        ),
+        .target(
+            name: "YTMusicTool",
+            dependencies: ["ShelfCore", "ShelfUI"],
+            path: "Sources/Tools/YTMusic"
+        ),
+        .target(
+            name: "AppCleanseTool",
+            dependencies: ["ShelfCore", "ShelfUI"],
+            path: "Sources/Tools/AppCleanse"
+        ),
+        .target(
+            name: "SlopperTool",
+            dependencies: ["ShelfCore", "ShelfUI"],
+            path: "Sources/Tools/Slopper"
+        ),
         .executableTarget(
             name: "SlopShelfApp",
-            dependencies: ["ShelfCore", "ShelfUI", "VidRippaTool"],
+            dependencies: [
+                "ShelfCore",
+                "ShelfUI",
+                "VidRippaTool",
+                "DropZoneTool",
+                "ShortcutsPickerTool",
+                "YTMusicTool",
+                "AppCleanseTool",
+                "SlopperTool"
+            ],
             path: "Sources/SlopShelfApp"
         ),
         .testTarget(
             name: "SlopShelfTests",
-            dependencies: ["ShelfCore", "VidRippaTool"],
+            dependencies: [
+                "ShelfCore",
+                "VidRippaTool",
+                "DropZoneTool",
+                "ShortcutsPickerTool",
+                "YTMusicTool",
+                "AppCleanseTool",
+                "SlopperTool"
+            ],
             path: "Tests/SlopShelfTests"
         )
     ]

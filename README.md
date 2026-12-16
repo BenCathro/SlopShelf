@@ -1,18 +1,29 @@
 # Slop Shelf
 
+![Status: Beta (should work)](https://img.shields.io/badge/Slop_Shelf-Beta_(should_work)-2F8BFF?style=flat-square)
+![Platform: macOS 13+ Apple Silicon](https://img.shields.io/badge/macOS-13%2B_Apple_Silicon-black?style=flat-square)
+
 A native macOS Dynamic Island–style utility shelf for vibe-coded tools, designed for Apple Silicon Macs (macOS 13+).
 
 - **Notched MacBooks:** Blends seamlessly behind the physical camera notch.
-- **Non-Notch Displays (Studio Display, external monitors, Mac Studio):** Zero clutter when idle (invisible top-edge trigger), floating rounded island cleanly **below** the menu bar when open, and an optional floating mini-pill below the menu bar while tasks are active — never covers app menus.
+- **Non-Notch Displays (Studio Display, external monitors, Mac Studio):** Zero clutter when idle (invisible top-edge trigger), floating rounded island sliding smoothly underneath the menu bar when open, and an optional floating mini-pill below the menu bar while tasks are active — never covers app menus.
 - **Hybrid Tool Architecture:**
-  - **Built-in Native Swift Tools** (toggled individually via **`+`**, pinned favorites + two-finger horizontal swipe + smart clipboard/drag auto-switching).
-  - **Drop-In GitHub Tools** (`tool.json` + script or themed WebView) installable in 1 click from a GitHub registry with zero rebuilds.
+  - **Built-in Native Swift Tools** (installed individually via **Slop Manager (`+`)**, two-finger horizontal swipe between tools, drag-handle reordering, and smart clipboard/drag auto-switching).
+  - **Drop-In GitHub & Personal Tools** (`tool.json` + script or themed WebView) installable in 1 click or vibe-coded directly via **Sloppr** into **My Slop**.
 - **Built for Sharing:** In-app GitHub Releases updater (no re-quarantine on updates!) and 1-click **Report Issue → GitHub Issues** with redacted diagnostics.
 
-## Included Tools
-1. **VidRippa** — Downloads best-quality video ready for DaVinci Resolve, Final Cut Pro, or Premiere Pro, avoiding re-encoding whenever your Mac decodes in hardware.
+## Included Tools (via Slop Store)
 
-*(Planned next: File Drop Zone, Apple Shortcuts Picker, YT Music Media Player, VidSend.)*
+| Tool | Status | What it does |
+|---|---|---|
+| **VidRippr** | **Beta (should work)** | Downloads best-quality video ready for DaVinci Resolve, Final Cut Pro, or Premiere Pro, avoiding re-encoding whenever your Mac decodes in hardware. |
+| **Droppr** | **Alpha (might work)** | Reference-only file & folder staging tray with real AppKit multi-file drag-out ("Drag All"), QuickLook thumbnails, AirDrop/Share picker, and optional keep-after-drag mode. |
+| **Deletr** | **Alpha (might work)** | Deep macOS app uninstaller scanning 28+ user & system Library paths (Containers, Group Containers, LaunchDaemons, PrivilegedHelperTools, caches) with reversible Trash + batched Touch ID / Admin removal. |
+| **Sloppr** | **Alpha (might work)** | Personal vibe-coding studio inside your shelf: auto-detects local AI coding agents (Claude Code, Gemini CLI, Codex CLI, OpenCode, Goose, Aider), offers hardware-aware Cloud & Free Local Gemini setup guides, and builds tools straight into **My Slop**. |
+| **Shortcuts** | **Alpha (might work)** | Searchable, pinnable Apple Shortcuts picker with folder filters, drag-and-drop file/text inputs (`-i`), live cancel, interactive fallback, and copyable text output. |
+| **YT Music** | **Alpha (might work)** | Built-in WebKit YouTube Music player with native MacBook media keys (`MPRemoteCommandCenter`), independent volume control, swipeable Quick Picks / Playlists / Albums carousel, and 1-click Clear Cookies & Sign Out. |
+
+*(Planned next: VidSend.)*
 
 ## Building & Testing
 

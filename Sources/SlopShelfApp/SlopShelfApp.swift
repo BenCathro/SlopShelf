@@ -1,9 +1,14 @@
+import AppCleanseTool
 import AppKit
+import DropZoneTool
 import ServiceManagement
 import ShelfCore
 import ShelfUI
+import ShortcutsPickerTool
+import SlopperTool
 import SwiftUI
 import VidRippaTool
+import YTMusicTool
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfHostContext {
@@ -12,7 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     let updater = AppUpdater()
 
     let vidRippa = VidRippaTool()
-    var builtInTools: [ShelfTool] { [vidRippa] }
+    let dropZone = DropZoneTool()
+    let shortcutsPicker = ShortcutsPickerTool()
+    let ytMusic = YTMusicTool()
+    let appCleanse = AppCleanseTool()
+    let slopper = SlopperTool()
+    var builtInTools: [ShelfTool] { [vidRippa, dropZone, shortcutsPicker, ytMusic, appCleanse, slopper] }
 
     var notch: NotchController!
     var statusItem: NSStatusItem!
@@ -41,8 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
                     onOpenToolsFolder: { [weak self] in self?.openToolsFolder() }
                 ))
             },
-            nudgeContent: { tool, badge, text, state, onClick in
-                AnyView(ShelfNudgeView(tool: tool, badge: badge, text: text, state: state, onClick: onClick))
+            nudgeContent: { tool, badge, text, state, onHover, onClick in
+                AnyView(ShelfNudgeView(tool: tool, badge: badge, text: text, state: state, onHover: onHover, onClick: onClick))
             }
         )
 
@@ -166,6 +176,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         notch?.open(systemPane: .feedback, byHand: true)
     }
 
+    func reloadDropInTools() {
+        reloadTools()
+    }
+
     func updateMenuBarSummary() {
         guard let button = statusItem?.button else { return }
         if button.image == nil { button.image = makeShelfMenuBarIcon() }
@@ -198,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         addItem(menu, "Open Slop Shelf", #selector(openShelf), "s")
-        addItem(menu, "Tools & GitHub Library…", #selector(openLibrary))
+        addItem(menu, "Slop Store & My Shelf…", #selector(openLibrary))
 
         for tool in model.enabledTools {
             let toolItems = tool.menuBarItems()

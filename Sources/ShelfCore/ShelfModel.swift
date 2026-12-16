@@ -16,7 +16,12 @@ public final class ShelfModel: ObservableObject {
     @Published public private(set) var allTools: [ShelfTool] = []
     @Published public var selectedToolID: String = ""
     @Published public var activeSystemPane: ShelfSystemPane? = nil
+    @Published public var toolPickerOpen = false
     @Published public var pinned = false
+    /// Direction of the last tool-settings swipe (+1 forward / -1 backward) for horizontal card transitions.
+    @Published public var settingsSwipeDirection: Int = 1
+    /// True while the pointer is hovering over the top Tool Settings card so two-finger swipes only scroll that box.
+    public var hoveringToolSettings = false
 
     /// Automatically aggregated highest-priority badge across all enabled tools.
     @Published public private(set) var activeBadge: ShelfBadge?
@@ -105,6 +110,15 @@ public final class ShelfModel: ObservableObject {
             selectedToolID = pinnedEnabledTools.first?.id ?? enabledTools.first?.id ?? ""
         }
 
+        // Notify tools of their initial enabled/disabled state so disabled tools do zero background work
+        for t in tools {
+            if disabledToolIDs.contains(t.id) {
+                t.didDisable()
+            } else {
+                t.didEnable()
+            }
+        }
+
         // Observe every tool's badge & menuBarTitle automatically
         toolCancellables.removeAll()
         for t in tools {
@@ -159,9 +173,13 @@ public final class ShelfModel: ObservableObject {
                 pinnedToolIDs.append(id)
                 persistPinned()
             }
+            allTools.first(where: { $0.id == id })?.didEnable()
         } else {
-            // Cancel any active work before disabling
-            allTools.first(where: { $0.id == id })?.cancelAllWork()
+            // Cancel any active work and stop background timers before disabling
+            if let tool = allTools.first(where: { $0.id == id }) {
+                tool.cancelAllWork()
+                tool.didDisable()
+            }
             disabledToolIDs.insert(id)
             if selectedToolID == id {
                 selectedToolID = pinnedEnabledTools.first?.id ?? enabledTools.first?.id ?? ""
@@ -174,6 +192,31 @@ public final class ShelfModel: ObservableObject {
 
     public func isPinned(_ id: String) -> Bool {
         pinnedToolIDs.contains(id)
+    }
+
+    public func moveEnabledTool(fromID sourceID: String, toID destinationID: String) {
+        guard sourceID != destinationID else { return }
+        var order = pinnedEnabledTools.map(\.id)
+        guard let fromIdx = order.firstIndex(of: sourceID),
+              let toIdx = order.firstIndex(of: destinationID) else { return }
+        let moved = order.remove(at: fromIdx)
+        order.insert(moved, at: toIdx)
+        // Preserve any currently-disabled IDs at the end while storing the new swipe order
+        let remaining = pinnedToolIDs.filter { !order.contains($0) }
+        pinnedToolIDs = order + remaining
+        persistPinned()
+    }
+
+    public func moveEnabledTool(id: String, by offset: Int) {
+        var order = pinnedEnabledTools.map(\.id)
+        guard let idx = order.firstIndex(of: id) else { return }
+        let target = idx + offset
+        guard order.indices.contains(target) else { return }
+        let moved = order.remove(at: idx)
+        order.insert(moved, at: target)
+        let remaining = pinnedToolIDs.filter { !order.contains($0) }
+        pinnedToolIDs = order + remaining
+        persistPinned()
     }
 
     public func togglePinned(_ id: String) {
@@ -191,7 +234,16 @@ public final class ShelfModel: ObservableObject {
         selectedToolID = id
     }
 
+    /// Switches which tool's settings are displayed inside the swipeable Tool Settings card without leaving `.settings`.
+    public func selectToolInSettings(id: String, direction: Int = 1) {
+        guard allTools.contains(where: { $0.id == id }) else { return }
+        settingsSwipeDirection = direction >= 0 ? 1 : -1
+        selectedToolID = id
+    }
+
     public func toggleSystemPane(_ pane: ShelfSystemPane) {
+        toolPickerOpen = false
+        hoveringToolSettings = false
         if activeSystemPane == pane {
             activeSystemPane = nil
         } else {

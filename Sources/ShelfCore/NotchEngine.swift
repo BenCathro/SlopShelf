@@ -19,7 +19,7 @@ public enum ShelfMetrics {
     public static let closeDelay: Double = 0.48
     public static let typingHold: Double = 10.0
     public static let openAnim: Double = 0.34
-    public static let nudgeDuration: Double = 4.0
+    public static let nudgeDuration: Double = 5.0
     public static let bounceEvery: Double = 20.0
 }
 
@@ -34,6 +34,7 @@ public final class PanelState: ObservableObject {
     @Published public var dragLabel = "Drop into Slop Shelf"
     @Published public var bouncing = false
     @Published public var bodyHeight: CGFloat = 140
+    @Published public var retainedExtraHeight: CGFloat = 0
     @Published public var openWidth: CGFloat = ShelfSizeClass.standard.width
 
     public var heights: [String: CGFloat] = [:]
@@ -242,12 +243,15 @@ public final class NotchPanel: NSPanel {
             // floatingShadowTop inside the view positions the visual island cleanly below with an unclipped top shadow.
             topY = hostScreen.visibleFrame.maxY
         }
+        // Round dimensions up to whole points first so `y + height == topY` identically with zero subpixel top-edge shift.
+        let w = size.width.rounded(.up)
+        let h = size.height.rounded(.up)
         setFrame(
             NSRect(
-                x: (f.midX - size.width / 2).rounded(),
-                y: (topY - size.height).rounded(),
-                width: size.width,
-                height: size.height
+                x: (f.midX - w / 2).rounded(),
+                y: (topY - h).rounded(),
+                width: w,
+                height: h
             ),
             display: true
         )
@@ -263,6 +267,8 @@ public final class FirstClickHost<V: View>: NSHostingView<V> {
 public final class NotchRootView: NSView {
     public var isOpen: () -> Bool = { false }
     public var openVisualHitRect: (NSRect) -> NSRect = { $0 }
+    public var openRetainedSwipeRect: (NSRect) -> NSRect = { _ in .zero }
+    public var onOutsideVisualClick: () -> Void = {}
     public var onHover: (Bool) -> Void = { _ in }
     public var onClick: () -> Void = {}
     public var onDragEvaluate: (ShelfInput) -> String? = { _ in nil }
@@ -285,8 +291,14 @@ public final class NotchRootView: NSView {
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     public override func hitTest(_ point: NSPoint) -> NSView? {
         if isOpen() {
-            guard openVisualHitRect(bounds).contains(point) else { return nil }
-            return super.hitTest(point)
+            if openVisualHitRect(bounds).contains(point) {
+                return super.hitTest(point)
+            }
+            // Keep scroll-swipe events active in the transparent retained height below a newly shrunk tool
+            if openRetainedSwipeRect(bounds).contains(point) {
+                return self
+            }
+            return nil
         }
         return bounds.contains(point) ? self : nil
     }
@@ -294,7 +306,13 @@ public final class NotchRootView: NSView {
     public override func mouseEntered(with event: NSEvent) { onHover(true) }
     public override func mouseMoved(with event: NSEvent) { onHover(true) }
     public override func mouseExited(with event: NSEvent) { onHover(false) }
-    public override func mouseDown(with event: NSEvent) { if !isOpen() { onClick() } }
+    public override func mouseDown(with event: NSEvent) {
+        if isOpen() {
+            onOutsideVisualClick()
+        } else {
+            onClick()
+        }
+    }
 
     private func extractInput(from info: NSDraggingInfo) -> ShelfInput? {
         let pb = info.draggingPasteboard
@@ -359,10 +377,11 @@ public final class NudgeState: ObservableObject {
 }
 
 public final class NudgePanel: NSPanel {
-    public let state = NudgeState()
+    public let state: NudgeState
     public static let size = CGSize(width: 360, height: 60)
 
-    public init<Content: View>(on panel: NotchPanel, content: Content) {
+    public init<Content: View>(on panel: NotchPanel, state: NudgeState, content: Content) {
+        self.state = state
         let f = panel.hostScreen.frame
         let menuBottom = panel.hostScreen.visibleFrame.maxY
         let topY: CGFloat
@@ -410,13 +429,15 @@ public final class NotchController: NSObject {
     public var onClose: () -> Void = {}
 
     private let panelContentFactory: (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView
-    private let nudgeContentFactory: (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onClick: @escaping () -> Void) -> AnyView
+    private let nudgeContentFactory: (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void) -> AnyView
 
     private var menuOpen = false
     private var entered = false
     private var outsideSince: Date?
     private var graceUntil = Date.distantPast
     private var suppressHoverUntilExit = false
+    private var retainedBodyHeight: CGFloat = 0
+    private var targetBodyHeight: CGFloat = 0
     private var watchTimer: Timer?
     private var hoverTimer: Timer?
     private var reminderTimer: Timer?
@@ -424,13 +445,15 @@ public final class NotchController: NSObject {
     private var didSwipe = false
     private var monitors: [Any] = []
     private var closingGeneration = 0
+    private var fitGeneration = 0
     private var nudges: [NudgePanel] = []
     private var nudgeGeneration = 0
+    private var nudgeHoverTimer: Timer?
 
     public init(
         model: ShelfModel,
         panelContent: @escaping (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView,
-        nudgeContent: @escaping (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onClick: @escaping () -> Void) -> AnyView
+        nudgeContent: @escaping (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void) -> AnyView
     ) {
         self.model = model
         self.panelContentFactory = panelContent
@@ -450,6 +473,10 @@ public final class NotchController: NSObject {
         monitors = [
             NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
                 MainActor.assumeIsolated { self?.handleScrollSwipe(e) == true } ? nil : e
+            },
+            NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] e in
+                MainActor.assumeIsolated { self?.handleLocalMouseUp(e) }
+                return e
             },
             NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
                 MainActor.assumeIsolated { self?.clickedElsewhere() }
@@ -514,6 +541,21 @@ public final class NotchController: NSObject {
                 width: visual.width,
                 height: visual.height
             )
+        }
+        root.openRetainedSwipeRect = { [weak self, weak p] bounds in
+            guard let self, let p, self.retainedBodyHeight > p.state.bodyHeight + 1 else { return .zero }
+            let visual = p.state.openVisualSize
+            let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+            let retainedTotal = p.state.headerHeight + self.retainedBodyHeight
+            return NSRect(
+                x: (bounds.width - visual.width) / 2,
+                y: max(0, bounds.height - topInset - retainedTotal),
+                width: visual.width,
+                height: retainedTotal
+            )
+        }
+        root.onOutsideVisualClick = { [weak self] in
+            self?.clickedElsewhere()
         }
         root.onHover = { [weak self, weak p] inside in
             if let p { self?.hovered(p, inside) }
@@ -627,10 +669,19 @@ public final class NotchController: NSObject {
         let tool = model.allTools.first { $0.id == toolID }
         nudges = panels.filter { !$0.state.dragging }.map { p in
             let state = NudgeState()
-            let content = nudgeContentFactory(tool, badge, text, state) { [weak self, weak p] in
-                if let p { self?.nudgeClicked(panel: p, toolID: toolID) }
-            }
-            let np = NudgePanel(on: p, content: content)
+            let content = nudgeContentFactory(
+                tool,
+                badge,
+                text,
+                state,
+                { [weak self, weak p] hovering in
+                    if let p { self?.nudgeHovered(panel: p, toolID: toolID, hovering: hovering) }
+                },
+                { [weak self, weak p] in
+                    if let p { self?.nudgeClicked(panel: p, toolID: toolID) }
+                }
+            )
+            let np = NudgePanel(on: p, state: state, content: content)
             np.orderFrontRegardless()
             DispatchQueue.main.async {
                 withAnimation(.spring(response: 0.40, dampingFraction: 0.72)) { state.shown = true }
@@ -644,6 +695,8 @@ public final class NotchController: NSObject {
     }
 
     private func hideNudges() {
+        nudgeHoverTimer?.invalidate()
+        nudgeHoverTimer = nil
         let old = nudges
         nudges = []
         for n in old {
@@ -654,14 +707,31 @@ public final class NotchController: NSObject {
         }
     }
 
-    private func nudgeClicked(panel: NotchPanel, toolID: String) {
-        if let tool = model.allTools.first(where: { $0.id == toolID }) {
-            if tool.badgeClicked() {
-                hideNudges()
-                return
+    private func nudgeHovered(panel: NotchPanel, toolID: String, hovering: Bool) {
+        nudgeHoverTimer?.invalidate()
+        nudgeHoverTimer = nil
+        if hovering {
+            // Cancel auto-dismiss immediately so the pill never disappears as the user reaches for it!
+            nudgeGeneration += 1
+            nudgeHoverTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self, weak panel] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let panel else { return }
+                    self.nudgeHoverTimer = nil
+                    self.open(on: panel, toolID: toolID, byHand: false)
+                }
             }
-            model.selectTool(id: tool.id)
+        } else {
+            // Pointer left without opening — dismiss cleanly after a short grace period
+            let gen = nudgeGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                if let self, self.nudgeGeneration == gen { self.hideNudges() }
+            }
         }
+    }
+
+    private func nudgeClicked(panel: NotchPanel, toolID: String) {
+        nudgeHoverTimer?.invalidate()
+        nudgeHoverTimer = nil
         open(on: panel, toolID: toolID, byHand: false)
     }
 
@@ -720,6 +790,7 @@ public final class NotchController: NSObject {
         if let other = openPanel, other !== p { closeNow() }
 
         closingGeneration += 1
+        fitGeneration += 1
         hoverTimer?.invalidate()
         hoverTimer = nil
         openPanel = p
@@ -734,13 +805,22 @@ public final class NotchController: NSObject {
         if !p.state.isOpen {
             p.state.dragging = false
             p.state.bodyHeight = min(p.state.heights[model.currentContentID] ?? 120, p.state.maxBody)
+            targetBodyHeight = p.state.bodyHeight
+            retainedBodyHeight = p.state.bodyHeight
+            p.state.retainedExtraHeight = 0
             p.state.isOpen = true
             p.state.showContent = true
             if !p.state.hasNotch {
                 // Place under the menu bar, anchored to screen top so the island glides down underneath the glass menu bar!
                 p.level = NotchPanel.underMenuBarLevel
             }
-            p.place(p.state.openWindowSize(body: p.state.bodyHeight, width: targetWidth), belowMenuBar: false)
+            // Keep the open transparent canvas at full maxBody height & wide width while open so switching between
+            // Settings, Slop Manager, and tools NEVER calls setFrame() — zero vertical jump and zero clipping!
+            let canvasSize = p.state.openWindowSize(
+                body: p.state.maxBody,
+                width: max(ShelfSizeClass.wide.width, targetWidth)
+            )
+            p.place(canvasSize, belowMenuBar: false)
             afterLayout(p) {
                 withAnimation(.spring(response: ShelfMetrics.openAnim, dampingFraction: 0.82)) {
                     p.state.expanded = true
@@ -764,13 +844,30 @@ public final class NotchController: NSObject {
         watchTimer = t
     }
 
-    public func selectTool(id: String) {
-        guard model.selectedToolID != id || model.activeSystemPane != nil else { return }
+    public func selectTool(id: String, collapsePicker: Bool = true) {
+        let changed = model.selectedToolID != id || model.activeSystemPane != nil
+        if collapsePicker && model.toolPickerOpen {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                model.toolPickerOpen = false
+            }
+        }
+        guard changed else { return }
         openPanel?.makeFirstResponder(nil)
         withAnimation(.easeInOut(duration: 0.18)) {
             model.selectTool(id: id)
         }
         model.activeTool?.opened(byHand: false)
+        if let p = openPanel { fit(p) }
+    }
+
+    public func toggleToolPicker() {
+        guard model.pinnedEnabledTools.count > 1 || model.activeSystemPane != nil else { return }
+        if model.activeSystemPane != nil {
+            model.activeSystemPane = nil
+        }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+            model.toolPickerOpen.toggle()
+        }
         if let p = openPanel { fit(p) }
     }
 
@@ -785,37 +882,78 @@ public final class NotchController: NSObject {
         if let p = openPanel { fit(p) }
     }
 
+    /// Opens the Settings pane with a specific tool focused in the swipeable Tool Settings box.
+    public func openToolSettings(id: String) {
+        openPanel?.makeFirstResponder(nil)
+        if !model.isEnabled(id) {
+            model.setEnabled(id, enabled: true)
+        }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            model.toolPickerOpen = false
+            model.selectedToolID = id
+            model.activeSystemPane = .settings
+        }
+        if let p = openPanel { fit(p) }
+    }
+
+    /// Switches the active tool inside the Settings Tool-Settings box with a directional horizontal slide.
+    public func selectToolInSettings(id: String, direction: Int = 1) {
+        guard model.selectedToolID != id else { return }
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+            model.selectToolInSettings(id: id, direction: direction)
+        }
+        if let p = openPanel { fit(p) }
+    }
+
     /// Animates panel frame to match the active tool's measured height & width class.
+    /// When shrinking to a shorter tool while the cursor is lower down, preserves `retainedBodyHeight`
+    /// so the shelf stays open and two-finger swipes keep working without the cursor falling outside.
     public func fit(_ p: NotchPanel) {
         guard p === openPanel, p.state.isOpen else { return }
         let wantWidth = model.currentWidth
         let wantHeight = min(p.state.heights[model.currentContentID] ?? p.state.bodyHeight, p.state.maxBody)
         let widthChanged = abs(wantWidth - p.state.openWidth) > 0.5
-        let heightChanged = abs(wantHeight - p.state.bodyHeight) > 0.5
-        guard widthChanged || heightChanged else { return }
+        let heightChanged = abs(wantHeight - p.state.bodyHeight) > 0.5 || abs(wantHeight - targetBodyHeight) > 0.5
+        let minNeededSize = p.state.openWindowSize(body: max(wantHeight, retainedBodyHeight), width: max(wantWidth, p.state.openWidth))
+        let windowTooSmall = p.frame.height < minNeededSize.height - 0.5 || p.frame.width < minNeededSize.width - 0.5
+        guard widthChanged || heightChanged || windowTooSmall else { return }
 
-        let growing = wantHeight > p.state.bodyHeight || wantWidth > p.state.openWidth
-        if !growing, p.frame.contains(NSEvent.mouseLocation),
-           NSEvent.mouseLocation.y < p.frame.maxY - p.state.headerHeight - wantHeight {
-            graceUntil = Date().addingTimeInterval(2.0)
+        fitGeneration += 1
+        let myFitGen = fitGeneration
+        let growing = wantHeight > p.state.bodyHeight || wantWidth > p.state.openWidth || windowTooSmall
+        targetBodyHeight = wantHeight
+        let mouse = NSEvent.mouseLocation
+        let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+        let newVisualBottom = p.frame.maxY - topInset - p.state.headerHeight - wantHeight
+
+        if !growing && isPointerKeepingOpen(p) && mouse.y < newVisualBottom {
+            // Cursor is in the lower region of the previous taller tool — retain that active footprint!
+            retainedBodyHeight = max(retainedBodyHeight, p.state.bodyHeight)
+            graceUntil = Date().addingTimeInterval(0.6)
+        } else if growing {
+            retainedBodyHeight = max(retainedBodyHeight, wantHeight)
+        } else {
+            retainedBodyHeight = wantHeight
+        }
+        p.state.retainedExtraHeight = max(0, retainedBodyHeight - wantHeight)
+
+        let targetWindowBody = max(wantHeight, retainedBodyHeight)
+        let requiredSize = p.state.openWindowSize(body: targetWindowBody, width: max(wantWidth, p.state.openWidth))
+        if p.frame.height < requiredSize.height - 0.5 || p.frame.width < requiredSize.width - 0.5 {
+            p.place(
+                p.state.openWindowSize(
+                    body: max(p.state.maxBody, targetWindowBody),
+                    width: max(ShelfSizeClass.wide.width, max(wantWidth, p.state.openWidth))
+                ),
+                belowMenuBar: false
+            )
         }
 
-        if growing {
-            p.place(p.state.openWindowSize(body: max(wantHeight, p.state.bodyHeight), width: max(wantWidth, p.state.openWidth)), belowMenuBar: false)
-        }
-
-        afterLayout(p) {
+        afterLayout(p) { [weak self] in
+            guard let self, self.fitGeneration == myFitGen else { return }
             withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                 p.state.openWidth = wantWidth
                 p.state.bodyHeight = wantHeight
-            }
-        }
-
-        if !growing {
-            let gen = closingGeneration
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self, weak p] in
-                guard let self, let p, self.closingGeneration == gen, p.state.isOpen else { return }
-                p.place(p.state.openWindowSize(body: p.state.bodyHeight, width: p.state.openWidth), belowMenuBar: false)
             }
         }
     }
@@ -843,31 +981,62 @@ public final class NotchController: NSObject {
         model.activeSystemPane == nil && (model.activeTool?.keepsOpen ?? false)
     }
 
-    /// True while the pointer is inside the open island OR (on non-notch screens) in the corridor
-    /// between the top-edge trigger and the floating island below the menu bar.
+    /// True if pointer is inside the currently visible island bounds (plus top bezel corridor on non-notch screens).
+    private func isPointerInsideCurrentVisual(_ p: NotchPanel) -> Bool {
+        let mouse = NSEvent.mouseLocation
+        let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+        let visualTop = p.frame.maxY - topInset
+        let visualBottom = visualTop - p.state.openVisualSize.height
+        let minX = p.frame.midX - p.state.openVisualSize.width / 2 - 10
+        let maxX = p.frame.midX + p.state.openVisualSize.width / 2 + 10
+        let topLimit = p.state.hasNotch ? visualTop + 4 : p.hostScreen.frame.maxY + 4
+        return mouse.x >= minX && mouse.x <= maxX && mouse.y >= visualBottom - 10 && mouse.y <= topLimit
+    }
+
+    /// True while the pointer is inside the visible island OR inside the retained footprint of the last taller tool.
     private func isPointerKeepingOpen(_ p: NotchPanel) -> Bool {
         let mouse = NSEvent.mouseLocation
-        let visualRect: NSRect
-        if p.state.hasNotch {
-            visualRect = NSRect(
-                x: p.frame.minX + ShelfMetrics.floatingShadowSide - 8,
-                y: p.frame.minY + ShelfMetrics.floatingShadowBottom - 8,
-                width: p.state.openVisualSize.width + 16,
-                height: p.state.openVisualSize.height + 16
-            )
-        } else {
-            visualRect = NSRect(
-                x: p.frame.minX + ShelfMetrics.floatingShadowSide - 10,
-                y: p.frame.minY + ShelfMetrics.floatingShadowBottom - 10,
-                width: p.state.openVisualSize.width + 20,
-                height: p.hostScreen.frame.maxY - (p.frame.minY + ShelfMetrics.floatingShadowBottom) + 14
-            )
+        let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+        let visualTop = p.frame.maxY - topInset
+        let effectiveBody = max(p.state.bodyHeight, retainedBodyHeight)
+        let effectiveBottom = visualTop - (p.state.headerHeight + effectiveBody)
+        let minX = p.frame.midX - p.state.openVisualSize.width / 2 - 10
+        let maxX = p.frame.midX + p.state.openVisualSize.width / 2 + 10
+        let topLimit = p.state.hasNotch ? visualTop + 4 : p.hostScreen.frame.maxY + 4
+        return mouse.x >= minX && mouse.x <= maxX && mouse.y >= effectiveBottom - 10 && mouse.y <= topLimit
+    }
+
+    /// Collapses the expanded top tool picker AFTER the user finishes clicking a control inside the tool body
+    /// (on mouseUp so buttons never shift upward under the pointer mid-click!).
+    private func handleLocalMouseUp(_ e: NSEvent) {
+        guard model.toolPickerOpen, let p = openPanel, e.window === p else { return }
+        let topInset = p.state.hasNotch ? 0 : p.state.floatingTopInset
+        let pickerBottomInWindow = p.frame.height - topInset - p.state.headerHeight - 66
+        if e.locationInWindow.y < pickerBottomInWindow {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.model.toolPickerOpen else { return }
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    self.model.toolPickerOpen = false
+                }
+                if let p = self.openPanel { self.fit(p) }
+            }
         }
-        return visualRect.contains(mouse)
     }
 
     private func watchTick() {
         guard let p = openPanel else { return }
+        if isPointerInsideCurrentVisual(p) {
+            entered = true
+            outsideSince = nil
+            // Only release retained extra height once any active grow/shrink fit() has settled
+            // (never shrink the NSWindow while bodyHeight is still animating up toward targetBodyHeight!).
+            let settled = abs(p.state.bodyHeight - targetBodyHeight) < 1
+            if settled && retainedBodyHeight > targetBodyHeight + 1 {
+                retainedBodyHeight = targetBodyHeight
+                p.state.retainedExtraHeight = 0
+            }
+            return
+        }
         if isPointerKeepingOpen(p) {
             entered = true
             outsideSince = nil
@@ -933,9 +1102,15 @@ public final class NotchController: NSObject {
     private func stopWatching() {
         watchTimer?.invalidate()
         watchTimer = nil
+        openPanel?.state.retainedExtraHeight = 0
         openPanel = nil
         hold = false
+        retainedBodyHeight = 0
+        targetBodyHeight = 0
+        fitGeneration += 1
+        model.toolPickerOpen = false
         model.activeSystemPane = nil
+        model.hoveringToolSettings = false
         model.activeTool?.closed()
         onClose()
     }
@@ -950,14 +1125,37 @@ public final class NotchController: NSObject {
 
     // MARK: - Two-Finger Horizontal Swipe Between Pinned Favorites
 
+    /// Returns true if the pointer is currently over an actively scrollable horizontal ScrollView
+    /// (such as YT Music's album/playlist carousel), so horizontal scrolling scrolls the carousel instead of switching tools.
+    private func isOverHorizontalScroller(in panel: NotchPanel, at windowPoint: NSPoint) -> Bool {
+        var view = panel.contentView?.hitTest(windowPoint)
+        while let v = view {
+            if let sv = v as? NSScrollView, let doc = sv.documentView {
+                if doc.bounds.width > sv.contentView.bounds.width + 4 {
+                    return true
+                }
+            }
+            view = v.superview
+        }
+        return false
+    }
+
     private func handleScrollSwipe(_ e: NSEvent) -> Bool {
         let pinned = model.pinnedEnabledTools
-        guard let p = openPanel, e.window === p, model.activeSystemPane == nil,
+        let inToolSettings = model.activeSystemPane == .settings && model.hoveringToolSettings
+        guard let p = openPanel, e.window === p,
+              (model.activeSystemPane == nil || inToolSettings),
               pinned.count > 1,
               let currentIdx = pinned.firstIndex(where: { $0.id == model.selectedToolID }) else {
             return false
         }
-        if e.phase == .began { swipeDelta = 0; didSwipe = false }
+        if e.phase == .began {
+            swipeDelta = 0
+            didSwipe = false
+        }
+        if !inToolSettings && isOverHorizontalScroller(in: p, at: e.locationInWindow) {
+            return false
+        }
         guard e.phase != [] || e.momentumPhase != [] else { return false }
         if e.momentumPhase != [] { return didSwipe }
         guard abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) || didSwipe else { return false }
@@ -965,9 +1163,14 @@ public final class NotchController: NSObject {
         swipeDelta += e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
         if !didSwipe, abs(swipeDelta) > 50 {
             didSwipe = true
-            let nextIdx = currentIdx + (swipeDelta < 0 ? 1 : -1)
+            let step = swipeDelta < 0 ? 1 : -1
+            let nextIdx = currentIdx + step
             if pinned.indices.contains(nextIdx) {
-                selectTool(id: pinned[nextIdx].id)
+                if inToolSettings {
+                    selectToolInSettings(id: pinned[nextIdx].id, direction: step)
+                } else {
+                    selectTool(id: pinned[nextIdx].id, collapsePicker: false)
+                }
             }
         }
         return true

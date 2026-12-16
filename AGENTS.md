@@ -64,9 +64,10 @@ Slop Shelf is a modular Swift Package (`arm64`, macOS 13.0+):
 
 ---
 
-## 4. Verification Before Shipping Any Change
+## 4. Verification & Shipping Any Change
 
 - `swift test` passes with zero failures.
 - `./scripts/build.sh` produces a clean `arm64` `dist/SlopShelf.app` and `dist/SlopShelf.zip`.
 - Test on both a **notched display** and a **non-notch display** (verify zero menu-bar overlap when idle and when an active pill is showing).
 - Verify **Cancel** and **Quit while active** leave zero orphaned child processes (`ps aux`).
+- **Always prompt the user to run `./scripts/release.sh <version> "<notes>"`** after completing a new tool build or release-ready update so friends and colleagues receive it automatically.

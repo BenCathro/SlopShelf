@@ -18,28 +18,55 @@ public enum ShelfTheme {
     public static let floatingFill = Color(red: 0.05, green: 0.05, blue: 0.06).opacity(0.95)
 }
 
-// MARK: - Slop Shelf Glyph -------------------------------------------------------
+// MARK: - Slop Shelf Menu Bar Template Icon --------------------------------------
 
-/// Minimal Dynamic Island / shelf glyph for the menu bar and empty states.
-public struct ShelfLogoShape: Shape {
-    public init() {}
-    public func path(in r: CGRect) -> Path {
-        var p = Path()
-        let topBar = CGRect(x: r.minX + r.width * 0.08, y: r.minY + r.height * 0.14,
-                            width: r.width * 0.84, height: r.height * 0.34)
-        p.addRoundedRect(in: topBar, cornerSize: CGSize(width: topBar.height / 2, height: topBar.height / 2))
-        let shelfBar = CGRect(x: r.minX + r.width * 0.20, y: r.minY + r.height * 0.64,
-                              width: r.width * 0.60, height: r.height * 0.20)
-        p.addRoundedRect(in: shelfBar, cornerSize: CGSize(width: shelfBar.height / 2, height: shelfBar.height / 2))
-        return p
-    }
-}
-
+/// Crisp 16×16pt monochrome template icon for the macOS menu bar:
+/// Unbroken Dynamic Island pill + S-curve Sloppr teardrop with true alpha punch-outs
+/// so the real macOS menu bar wallpaper shines straight through the 3 dots and `+`.
 public func makeShelfMenuBarIcon() -> NSImage {
     let img = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { r in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-        ctx.addPath(ShelfLogoShape().path(in: r.insetBy(dx: 0.5, dy: 0.5)).cgPath)
+        let s = min(r.width, r.height) / 16.0
+        let pillH: CGFloat = 5.6
+        let dropScale: CGFloat = ShelfBrand.shelfDripScale * 0.19
+        let gap: CGFloat = ShelfBrand.shelfDripGap * 0.19
+        let dropH: CGFloat = 84 * dropScale
+        let totalH = pillH + gap + dropH
+        let pillY = (16 - totalH) / 2
+        let dropX = 8 - 50 * dropScale
+        let dropY = pillY + pillH + gap - 8 * dropScale
+
+        ctx.setFillColor(NSColor.black.cgColor)
+        let pill = CGPath(
+            roundedRect: CGRect(x: 1 * s, y: pillY * s, width: 14 * s, height: pillH * s),
+            cornerWidth: 2.8 * s,
+            cornerHeight: 2.8 * s,
+            transform: nil
+        )
+        ctx.addPath(pill)
         ctx.fillPath()
+
+        var tDrop = CGAffineTransform(translationX: dropX * s, y: dropY * s).scaledBy(x: dropScale * s, y: dropScale * s)
+        if let dropCG = ShelfIconPaths.slopprTeardrop().cgPath.copy(using: &tDrop) {
+            ctx.addPath(dropCG)
+            ctx.fillPath()
+        }
+
+        // True transparent alpha cutouts (zero black fill, zero black outline)
+        ctx.setBlendMode(.clear)
+        let dotY = (pillY + pillH / 2) * s
+        let dotR = 1.05 * s
+        for cx in [4.4, 8.0, 11.6] as [CGFloat] {
+            ctx.fillEllipse(in: CGRect(x: cx * s - dotR, y: dotY - dotR, width: dotR * 2, height: dotR * 2))
+        }
+        var tPlus = CGAffineTransform(translationX: dropX * s, y: dropY * s).scaledBy(x: dropScale * s, y: dropScale * s)
+        if let plusCG = ShelfIconPaths.slopprPlus().cgPath.copy(using: &tPlus) {
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineWidth(11 * dropScale * s)
+            ctx.setLineCap(.round)
+            ctx.addPath(plusCG)
+            ctx.strokePath()
+        }
         return true
     }
     img.isTemplate = true
@@ -162,12 +189,14 @@ public struct ShelfCapsuleButton: View {
     public let title: String
     public var symbol: String?
     public var tint: Color?
+    public var minWidth: CGFloat?
     public let action: () -> Void
 
-    public init(_ title: String, symbol: String? = nil, tint: Color? = nil, action: @escaping () -> Void) {
+    public init(_ title: String, symbol: String? = nil, tint: Color? = nil, minWidth: CGFloat? = nil, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.tint = tint
+        self.minWidth = minWidth
         self.action = action
     }
 
@@ -181,12 +210,155 @@ public struct ShelfCapsuleButton: View {
             }
             .font(.system(size: 11.5, weight: .medium))
             .foregroundColor(.white)
-            .padding(.horizontal, 12)
-            .frame(height: 26)
+            .padding(.horizontal, minWidth == nil ? 12 : 8)
+            .frame(minWidth: minWidth, minHeight: 26, maxHeight: 26)
             .shelfGlass(Capsule(), tint: tint)
             .contentShape(Capsule())
         }
         .buttonStyle(ShelfPressStyle())
+    }
+}
+
+/// Uniform icon-only capsule button with tooltip and accessibility label (used in Settings rows & footer bars).
+public struct ShelfSymbolButton: View {
+    public let symbol: String
+    public let tooltip: String
+    public var tint: Color?
+    public var width: CGFloat
+    public var height: CGFloat
+    public var busy: Bool
+    public let action: () -> Void
+
+    public init(
+        symbol: String,
+        tooltip: String,
+        tint: Color? = nil,
+        width: CGFloat = 34,
+        height: CGFloat = 26,
+        busy: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.symbol = symbol
+        self.tooltip = tooltip
+        self.tint = tint
+        self.width = width
+        self.height = height
+        self.busy = busy
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Group {
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(width: width, height: height)
+            .shelfGlass(Capsule(), tint: tint)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ShelfPressStyle())
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+    }
+}
+
+/// Consistent red circle-with-slash remove button used across Slop Store, Shelf Slop, My Slop, and Tool Settings.
+public struct ShelfRemoveButton: View {
+    public let tooltip: String
+    public var width: CGFloat
+    public let action: () -> Void
+
+    public init(tooltip: String = "Remove Tool", width: CGFloat = 34, action: @escaping () -> Void) {
+        self.tooltip = tooltip
+        self.width = width
+        self.action = action
+    }
+
+    public var body: some View {
+        ShelfSymbolButton(
+            symbol: "nosign",
+            tooltip: tooltip,
+            tint: Color.red.opacity(0.72),
+            width: width,
+            height: 26,
+            action: action
+        )
+    }
+}
+
+/// Subtle capsule showing a tool's or Slop Shelf's maturity (`Beta (should work)` / `Alpha (might work)`).
+public struct ShelfMaturityBadge: View {
+    public let maturity: ShelfMaturity
+
+    public init(_ maturity: ShelfMaturity) {
+        self.maturity = maturity
+    }
+
+    private var fg: Color {
+        switch maturity {
+        case .beta: return ShelfTheme.highlightBlue
+        case .alpha: return .orange
+        case .stable: return .green
+        }
+    }
+
+    private var bg: Color {
+        switch maturity {
+        case .beta: return Color.blue.opacity(0.18)
+        case .alpha: return Color.orange.opacity(0.16)
+        case .stable: return Color.green.opacity(0.18)
+        }
+    }
+
+    public var body: some View {
+        Text(maturity.label)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundColor(fg)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(bg))
+            .help(maturity.helpText)
+    }
+}
+
+/// Clean Apple macOS Settings–style row: left-aligned label, right-aligned uniform control or symbol button.
+public struct ShelfSettingsRow<Control: View>: View {
+    public let label: String
+    public var detail: String?
+    @ViewBuilder public let control: () -> Control
+
+    public init(_ label: String, detail: String? = nil, @ViewBuilder control: @escaping () -> Control) {
+        self.label = label
+        self.detail = detail
+        self.control = control
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(minHeight: 26)
+        .accessibilityElement(children: .combine)
     }
 }
 

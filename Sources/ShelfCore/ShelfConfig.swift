@@ -4,6 +4,7 @@ import Foundation
 /// Update `githubRepo`, `toolsRegistryURL`, and `feedbackEndpoint` once your repos are created.
 public enum ShelfConfig {
     public static let appName = "Slop Shelf"
+    public static let appMaturity: ShelfMaturity = .beta
     public static let bundleIdentifier = "local.slopshelf.app"
 
     /// Main app repository for Releases (auto-updates) and Issues (1-click feedback).
@@ -20,19 +21,33 @@ public enum ShelfConfig {
         return URL(string: "https://raw.githubusercontent.com/BenCathro/SlopShelf/main/registry.json")!
     }
 
-    /// Optional Cloudflare Worker URL (see docs/feedback-worker.js) for zero-login 1-click GitHub Issue filing.
-    /// When nil, Slop Shelf opens a pre-filled GitHub Issue URL in the user's browser.
+    /// Cloudflare Worker URL for zero-login 1-click GitHub Issue filing (see infra/feedback-worker).
+    /// When nil, Slop Shelf falls back to opening a pre-filled GitHub Issue URL in the user's browser.
     public static var feedbackEndpoint: URL? {
         if let custom = UserDefaults.standard.string(forKey: "shelf.feedbackEndpoint"),
            !custom.isEmpty,
            let url = URL(string: custom) {
             return url
         }
-        return nil
+        return URL(string: "https://slopshelf-feedback.lop--helf.workers.dev")
     }
 
     public static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0-dev"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0-dev"
+    }
+
+    public static var buildNumber: String? {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              !build.isEmpty,
+              build != appVersion else { return nil }
+        return build
+    }
+
+    public static var displayVersion: String {
+        if let build = buildNumber {
+            return "\(appVersion) (\(build))"
+        }
+        return appVersion
     }
 }
 

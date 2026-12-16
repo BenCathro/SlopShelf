@@ -152,14 +152,16 @@ public final class VidRippaTool: ShelfTool {
     public init() {
         super.init(manifest: ShelfToolManifest(
             id: "vidrippa",
-            name: "VidRippa",
+            name: "VidRippr",
             tagline: "Download best-quality videos ready for Resolve, FCP & Premiere",
+            details: "Downloads the highest-quality video & audio streams and remuxes or hardware-encodes to 10-bit H.265 only when needed by your chosen editor and Apple Silicon decoders. Downloads yt-dlp, deno, and ffmpeg (~150 MB) on first use.",
             symbol: "arrow.down.circle",
             category: .media,
             accent: .red,
+            maturity: .beta,
             preferredSize: .standard,
             inPicker: true,
-            defaultEnabled: true,
+            defaultEnabled: false,
             defaultPinned: true
         ))
 
@@ -174,7 +176,7 @@ public final class VidRippaTool: ShelfTool {
     // MARK: ShelfTool Overrides
 
     public override func makeIconView(size: CGFloat) -> AnyView {
-        AnyView(VLogo().fill(VID_RED).frame(width: size, height: size))
+        AnyView(VidRipprIconView(size: size))
     }
 
     public override func makeView() -> AnyView {
@@ -193,6 +195,14 @@ public final class VidRippaTool: ShelfTool {
             onReportError: { [weak self] err in
                 self?.host?.showFeedback(prefillTitle: "VidRippa error", prefillDetails: "Error encountered:\n```\n\(err)\n```")
             }
+        ))
+    }
+
+    public override func makeSettingsView() -> AnyView? {
+        AnyView(VidRippaSettingsSection(
+            model: form,
+            onChooseFolder: { [weak self] in self?.chooseFolder {} },
+            onCheckTools: { [weak self] in self?.checkToolUpdates(manual: true) }
         ))
     }
 
@@ -217,10 +227,14 @@ public final class VidRippaTool: ShelfTool {
     public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
         switch input {
         case .webURL(let url):
-            if VidRippaFormat.isYouTube(url.absoluteString) {
-                return .exact(label: "Drop YouTube link for VidRippa")
+            let host = url.host?.lowercased() ?? ""
+            if host == "music.youtube.com" {
+                return .fallback(label: "Download audio/video with VidRippr")
             }
-            return .fallback(label: "Drop video link for VidRippa")
+            if VidRippaFormat.isYouTube(url.absoluteString) {
+                return .exact(label: "Drop YouTube link for VidRippr")
+            }
+            return .fallback(label: "Drop video link for VidRippr")
         default:
             return .none
         }

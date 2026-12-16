@@ -563,6 +563,42 @@ private struct JobRowView: View {
     }
 }
 
+// MARK: - VidRippa Tool-Specific Settings ----------------------------------------
+
+struct VidRippaSettingsSection: View {
+    @ObservedObject var model: VidRippaModel
+    var onChooseFolder: () -> Void
+    var onCheckTools: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ShelfSettingsRow("Default Editor") {
+                ShelfCapsuleMenu(title: model.editor.name, name: "Default Editor") {
+                    Picker("Default Editor", selection: $model.editor) {
+                        ForEach(VideoEditor.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            ShelfSettingsRow("Download Location") {
+                ShelfCapsuleButton(
+                    model.folder.isEmpty ? "Choose…" : model.folder,
+                    symbol: "folder",
+                    action: onChooseFolder
+                )
+                .help("Choose download folder")
+            }
+            ShelfSettingsRow("Check for Updates") {
+                ShelfSymbolButton(
+                    symbol: "arrow.triangle.2.circlepath",
+                    tooltip: "Check for yt-dlp & ffmpeg updates",
+                    action: onCheckTools
+                )
+            }
+        }
+    }
+}
+
 // MARK: - Tool Setup Progress Window ---------------------------------------------
 
 @MainActor
