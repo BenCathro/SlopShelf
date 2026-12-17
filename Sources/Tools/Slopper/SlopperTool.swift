@@ -13,28 +13,94 @@ public struct SlopperMessage: Identifiable, Equatable, Sendable {
     public var createdToolName: String?
 }
 
+public enum SlopperTab: Int, CaseIterable, Sendable {
+    case build = 0
+    case shipped = 1
+}
+
 @MainActor
 public final class SlopperModel: ObservableObject {
     private let store = ShelfStore(toolID: "slopper")
 
+    @Published public var selectedTab: SlopperTab = .build
+    @Published public var hardware = SlopperEngine.hardwareProfile()
+
+    // Desktop Agent Apps (Primary)
+    @Published public var detectedDesktopApps: [DetectedDesktopAgent] = []
+    @Published public var selectedDesktopAppID: String? {
+        didSet { store.set(selectedDesktopAppID, for: "selectedDesktopApp") }
+    }
+    @Published public var showAgentPicker = false
+
+    // CLI Backup Agents (Secondary)
+    @Published public var useCLIBackup = false {
+        didSet { store.set(useCLIBackup, for: "useCLIBackup") }
+    }
     @Published public var detectedAgents: [DetectedCodingAgent] = []
     @Published public var connectedAgentID: String? {
         didSet { store.set(connectedAgentID, for: "connectedAgent") }
     }
-    @Published public var hardware = SlopperEngine.hardwareProfile()
+
+    // Build Idea & Live Drafts ("Slop In Progress")
+    @Published public var ideaText = ""
+    @Published public var drafts: [SlopDraftItem] = []
+    @Published public var previewingDraftID: String? = nil
+    @Published public var previewTool: DropInTool? = nil
+
+    // Guided Handoff Pop-Up
+    @Published public var activeHandoff: HandoffSession? = nil
+
+    // Shipped Slop + GitHub Issues + Store PR Submission
+    @Published public var shippedTools: [ShippedSlopItem] = []
+    @Published public var issuesByToolID: [String: [ToolIssue]] = [:]
+    @Published public var loadingIssues = false
+    @Published public var submittingTarget: SubmissionTarget? = nil
+    @Published public var authorName: String {
+        didSet { store.set(authorName, for: "authorName") }
+    }
+    @Published public var submissionSummary = ""
+    @Published public var isSubmittingPR = false
+    @Published public var statusBanner = ""
+    @Published public var errorText = ""
+
+    // CLI Backup Chat State
     @Published public var messages: [SlopperMessage] = []
     @Published public var inputText = ""
     @Published public var isGenerating = false
     @Published public var liveLogLine = ""
-    @Published public var errorText = ""
+
+    public struct SubmissionTarget: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let folderURL: URL
+        public let check: ToolSubmissionCheck
+        public let isStoreUpdate: Bool
+        public let closesIssue: Int?
+        public let draftIDToClean: String?
+    }
 
     public init() {
+        selectedDesktopAppID = store.string("selectedDesktopApp")
         connectedAgentID = store.string("connectedAgent")
+        useCLIBackup = store.bool("useCLIBackup", default: false)
+        authorName = store.string("authorName") ?? NSFullUserName()
+    }
+
+    public var selectedDesktopApp: DetectedDesktopAgent? {
+        if let id = selectedDesktopAppID,
+           let match = detectedDesktopApps.first(where: { $0.id == id }) {
+            return match
+        }
+        return detectedDesktopApps.first
     }
 
     public var connectedAgent: DetectedCodingAgent? {
         guard let id = connectedAgentID else { return nil }
         return detectedAgents.first { $0.id == id }
+    }
+
+    public var totalOpenIssues: Int {
+        issuesByToolID.values.reduce(0) { $0 + $1.count }
     }
 }
 
@@ -42,13 +108,17 @@ public final class SlopperModel: ObservableObject {
 public final class SlopperTool: ShelfTool {
     public let model = SlopperModel()
     private var runTask: Task<Void, Never>?
+    private var draftsWatcher: ShelfDirectoryWatcher?
+    private var toolsWatcher: ShelfDirectoryWatcher?
+    private var issuesTask: Task<Void, Never>?
+    private var lastIssuesFetchAt = Date.distantPast
 
     public init() {
         super.init(manifest: ShelfToolManifest(
             id: "slopper",
             name: "Sloppr",
-            tagline: "Vibe-code your own personal tools straight onto your shelf",
-            details: "Chat to build personal tools using Slop Shelf's built-in guidelines and drop-in format. Auto-detects local AI coding agents (Claude Code, Gemini CLI, Codex CLI, OpenCode, Goose, Aider) or launches guided Cloud & Local setup prompts in Gemini.",
+            tagline: "Vibe-code personal tools with your desktop AI agent & ship to the Slop Store",
+            details: "Describe a rough tool idea, hand off a structured planning brief to Antigravity, Claude Desktop, Cursor, or Codex (or a CLI backup), watch live progress in Slop In Progress, test before publishing to My Slop, iterate with automatic rollback snapshots, and submit tools via GitHub PRs.",
             symbol: "wand.and.stars",
             category: .automation,
             accent: .purple,
@@ -66,23 +136,44 @@ public final class SlopperTool: ShelfTool {
     public override func makeView() -> AnyView {
         AnyView(SlopperView(
             model: model,
-            onRescan: { [weak self] in self?.scanAgents() },
-            onConnect: { [weak self] agent in self?.model.connectedAgentID = agent.id },
-            onSend: { [weak self] in self?.sendPrompt() },
-            onCancel: { [weak self] in self?.cancelAllWork() },
-            onOpenTool: { [weak self] toolID in
-                self?.host?.openTool(id: toolID, byHand: true)
+            onRescan: { [weak self] in self?.scanEnvironment() },
+            onSelectDesktopApp: { [weak self] app in
+                self?.model.selectedDesktopAppID = app.id
+                self?.model.useCLIBackup = false
+                self?.model.showAgentPicker = false
             },
+            onConnectCLI: { [weak self] agent in
+                self?.model.connectedAgentID = agent.id
+                self?.model.useCLIBackup = true
+                self?.model.showAgentPicker = false
+            },
+            onStartBuild: { [weak self] in self?.startDesktopBuild() },
+            onCancelHandoff: { [weak self] session in self?.cancelHandoff(session) },
+            onReopenHandoff: { [weak self] draft in self?.reopenHandoff(for: draft) },
+            onTestDraft: { [weak self] draft in self?.openDraftPreview(draft) },
+            onReloadPreview: { [weak self] in self?.reloadDraftPreview() },
+            onClosePreview: { [weak self] in
+                self?.model.previewingDraftID = nil
+                self?.model.previewTool = nil
+            },
+            onPublishDraft: { [weak self] draft in self?.publishDraft(draft) },
+            onDiscardDraft: { [weak self] draft in self?.discardDraft(draft) },
+            onOpenShippedTool: { [weak self] id in self?.host?.openTool(id: id, byHand: true) },
+            onEditTool: { [weak self] id, issue in self?.startEditSession(toolID: id, issue: issue) },
+            onRestoreSnapshot: { [weak self] id, snap in self?.restoreSnapshot(toolID: id, snapshot: snap) },
+            onBeginSubmitToStore: { [weak self] folder, isUpdate, closesIssue, draftID in
+                self?.beginStoreSubmission(folderURL: folder, isStoreUpdate: isUpdate, closesIssue: closesIssue, draftIDToClean: draftID)
+            },
+            onConfirmSubmitToStore: { [weak self] in self?.confirmStoreSubmission() },
+            onRefreshIssues: { [weak self] in self?.refreshOpenIssues(force: true) },
+            onSendCLI: { [weak self] in self?.sendCLIPrompt() },
+            onCancelCLI: { [weak self] in self?.cancelAllWork() },
             onCloudSetup: {
-                if let url = SlopperEngine.cloudSetupGuideURL() {
-                    NSWorkspace.shared.open(url)
-                }
+                if let url = SlopperEngine.cloudSetupGuideURL() { NSWorkspace.shared.open(url) }
             },
             onLocalSetup: { [weak self] in
                 let hw = self?.model.hardware ?? SlopperEngine.hardwareProfile()
-                if let url = SlopperEngine.localSetupGuideURL(hardware: hw) {
-                    NSWorkspace.shared.open(url)
-                }
+                if let url = SlopperEngine.localSetupGuideURL(hardware: hw) { NSWorkspace.shared.open(url) }
             }
         ))
     }
@@ -90,8 +181,12 @@ public final class SlopperTool: ShelfTool {
     public override func makeSettingsView() -> AnyView? {
         AnyView(SlopperSettingsView(
             model: model,
-            onRescan: { [weak self] in self?.scanAgents() },
-            onDisconnect: { [weak self] in self?.model.connectedAgentID = nil },
+            onRescan: { [weak self] in self?.scanEnvironment() },
+            onSwitchAgent: { [weak self] in
+                self?.model.showAgentPicker = true
+                self?.host?.openTool(id: "slopper", byHand: true)
+            },
+            onOpenDraftsFolder: { NSWorkspace.shared.open(ShelfPaths.draftTools) },
             onClearChat: { [weak self] in self?.model.messages = []; self?.model.errorText = "" },
             onCloudSetup: {
                 if let url = SlopperEngine.cloudSetupGuideURL() { NSWorkspace.shared.open(url) }
@@ -103,11 +198,32 @@ public final class SlopperTool: ShelfTool {
         ))
     }
 
-    public override var keepsOpen: Bool { !model.inputText.isEmpty || model.isGenerating }
+    public override var keepsOpen: Bool {
+        !model.ideaText.isEmpty
+            || !model.inputText.isEmpty
+            || model.isGenerating
+            || model.activeHandoff != nil
+            || model.previewingDraftID != nil
+            || model.submittingTarget != nil
+    }
+
     public override var hasActiveWork: Bool { model.isGenerating }
 
+    public override func didEnable() {
+        startWatchers()
+        refreshDraftsAndShipped()
+    }
+
+    public override func didDisable() {
+        stopWatchers()
+        cancelAllWork()
+    }
+
     public override func opened(byHand: Bool) {
-        scanAgents()
+        scanEnvironment()
+        startWatchers()
+        refreshDraftsAndShipped()
+        refreshOpenIssues(force: false)
     }
 
     public override func cancelAllWork() {
@@ -118,17 +234,440 @@ public final class SlopperTool: ShelfTool {
         badge = nil
     }
 
-    private func scanAgents() {
-        model.hardware = SlopperEngine.hardwareProfile()
-        model.detectedAgents = SlopperEngine.detectInstalledAgents()
-        // If previously saved agent was uninstalled, clear connection cleanly
-        if let saved = model.connectedAgentID,
-           !model.detectedAgents.contains(where: { $0.id == saved }) {
-            model.connectedAgentID = nil
+    public func clearError() {
+        model.errorText = ""
+        if badge == .failed { badge = nil }
+    }
+
+    public func disconnectAgent() {
+        cancelAllWork()
+        model.connectedAgentID = nil
+        model.useCLIBackup = false
+        model.errorText = ""
+    }
+
+    // MARK: External Entry Point (My Slop Card / Tool Settings → Edit in Sloppr)
+
+    public func beginEditFromExternal(toolID: String) {
+        scanEnvironment()
+        refreshDraftsAndShipped()
+        model.selectedTab = .shipped
+        startEditSession(toolID: toolID, issue: nil)
+    }
+
+    // MARK: Watchers & Environment Scanning
+
+    private func startWatchers() {
+        if draftsWatcher == nil {
+            draftsWatcher = ShelfDirectoryWatcher(rootURL: ShelfPaths.draftTools) { [weak self] in
+                self?.handleDraftsChanged()
+            }
+            draftsWatcher?.start()
+        }
+        if toolsWatcher == nil {
+            toolsWatcher = ShelfDirectoryWatcher(rootURL: ShelfPaths.dropInTools) { [weak self] in
+                self?.refreshShippedTools()
+                self?.host?.reloadDropInTools()
+            }
+            toolsWatcher?.start()
         }
     }
 
-    private func sendPrompt() {
+    private func stopWatchers() {
+        draftsWatcher?.stop()
+        draftsWatcher = nil
+        toolsWatcher?.stop()
+        toolsWatcher = nil
+    }
+
+    private func handleDraftsChanged() {
+        let prevReady = Set(model.drafts.filter(\.isReadyToTest).map(\.id))
+        model.drafts = SlopperEngine.loadAllDrafts()
+        updateDraftBadge()
+
+        // Live hot-reload if user is currently previewing a draft that changed on disk
+        if let previewID = model.previewingDraftID,
+           let updated = model.drafts.first(where: { $0.id == previewID }) {
+            if let existing = model.previewTool, existing.definition == updated.manifest {
+                existing.reloadWebView()
+            } else if let m = updated.manifest, updated.hasValidEntrypoint {
+                model.previewTool = DropInTool(definition: m, folderURL: updated.folderURL)
+            }
+        }
+
+        // Gentle nudge if a draft just transitioned into Ready to Test while shelf is closed
+        for d in model.drafts where d.isReadyToTest && !prevReady.contains(d.id) {
+            host?.notifyClosedShelf(toolID: id, badge: .ready, message: "\(d.displayName) ready to test")
+        }
+    }
+
+    private func updateDraftBadge() {
+        guard !model.isGenerating else { return }
+        if let ready = model.drafts.first(where: \.isReadyToTest) {
+            badge = .ready
+            menuBarTitle = ready.displayName
+        } else if let active = model.drafts.first(where: { $0.effectivePhase == .building }) {
+            badge = .progress(nil)
+            menuBarTitle = active.displayName
+        } else {
+            badge = nil
+            menuBarTitle = nil
+        }
+    }
+
+    private func scanEnvironment() {
+        model.hardware = SlopperEngine.hardwareProfile()
+        model.detectedDesktopApps = SlopperEngine.detectDesktopAgents()
+        model.detectedAgents = SlopperEngine.detectInstalledAgents()
+
+        if let savedDesktop = model.selectedDesktopAppID,
+           !model.detectedDesktopApps.contains(where: { $0.id == savedDesktop }) {
+            model.selectedDesktopAppID = model.detectedDesktopApps.first?.id
+        } else if model.selectedDesktopAppID == nil, let first = model.detectedDesktopApps.first {
+            model.selectedDesktopAppID = first.id
+        }
+
+        if let savedCLI = model.connectedAgentID,
+           !model.detectedAgents.contains(where: { $0.id == savedCLI }) {
+            model.connectedAgentID = model.detectedAgents.first?.id
+        }
+    }
+
+    private func refreshDraftsAndShipped() {
+        model.drafts = SlopperEngine.loadAllDrafts()
+        refreshShippedTools()
+        updateDraftBadge()
+    }
+
+    private func refreshShippedTools() {
+        let fm = FileManager.default
+        let storeIDs = host?.storeToolIDs ?? []
+        let authored = Set(DropInToolCreatorRegistry.authoredIDs)
+
+        guard let entries = try? fm.contentsOfDirectory(
+            at: ShelfPaths.dropInTools,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            model.shippedTools = []
+            return
+        }
+
+        var items: [ShippedSlopItem] = []
+        let decoder = JSONDecoder()
+        for dir in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let manifestURL = dir.appendingPathComponent("tool.json")
+            guard let data = try? Data(contentsOf: manifestURL),
+                  let manifest = try? decoder.decode(DropInManifest.self, from: data) else { continue }
+
+            let isStore = storeIDs.contains(manifest.id)
+            let isPersonal = manifest.personal ?? true
+            // Show all personal tools PLUS any Store-graduated tools this user created/authored
+            guard isPersonal || authored.contains(manifest.id) else { continue }
+            if isPersonal && !authored.contains(manifest.id) {
+                DropInToolCreatorRegistry.recordAuthored(manifest.id)
+            }
+
+            let snaps = DropInToolHistory.listSnapshots(toolID: manifest.id)
+            let hasIcon = fm.fileExists(atPath: dir.appendingPathComponent("icon.svg").path)
+            items.append(ShippedSlopItem(
+                id: manifest.id,
+                manifest: manifest,
+                folderURL: dir,
+                isInSlopStore: isStore,
+                snapshots: snaps,
+                hasCustomIcon: hasIcon
+            ))
+        }
+        model.shippedTools = items
+    }
+
+    // MARK: Desktop-First Build & Handoff
+
+    private func startDesktopBuild() {
+        let idea = model.ideaText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !idea.isEmpty else { return }
+        guard let app = model.selectedDesktopApp else {
+            model.errorText = "No desktop agent app detected. Install Antigravity, Claude Desktop, Cursor, or Codex — or switch to CLI Backup."
+            return
+        }
+
+        model.errorText = ""
+        model.statusBanner = ""
+        do {
+            let catalog = host?.catalogSummaries ?? []
+            let draft = try SlopperEngine.createDraft(roughIdea: idea, catalog: catalog, agentName: app.kind.displayName)
+            model.ideaText = ""
+            model.drafts = SlopperEngine.loadAllDrafts()
+            draftsWatcher?.start()
+
+            let prompt = SlopperEngine.handoffPrompt(
+                folderURL: draft.folderURL,
+                roughIdea: idea,
+                isEdit: false,
+                isStoreUpdate: false
+            )
+            SlopperEngine.launchDesktopAgent(app, folderURL: draft.folderURL, prompt: prompt)
+            model.activeHandoff = HandoffSession(
+                title: draft.displayName,
+                folderURL: draft.folderURL,
+                prompt: prompt,
+                agent: app,
+                kind: .newDraft
+            )
+        } catch {
+            model.errorText = "Couldn't create draft: \(error.localizedDescription)"
+        }
+    }
+
+    private func cancelHandoff(_ session: HandoffSession) {
+        switch session.kind {
+        case .newDraft, .updateStore:
+            let draftID = session.folderURL.lastPathComponent
+            try? FileManager.default.removeItem(at: session.folderURL)
+            if model.previewingDraftID == draftID {
+                model.previewingDraftID = nil
+                model.previewTool = nil
+            }
+            model.activeHandoff = nil
+            refreshDraftsAndShipped()
+        case .editPersonal:
+            model.activeHandoff = nil
+        }
+    }
+
+    private func reopenHandoff(for draft: SlopDraftItem) {
+        guard let app = model.selectedDesktopApp else {
+            model.errorText = "Select or install a desktop agent app first."
+            return
+        }
+        let issue: ToolIssue? = draft.status.issueNumber.flatMap { num in
+            model.issuesByToolID[draft.id]?.first(where: { $0.number == num })
+        }
+        let prompt = SlopperEngine.handoffPrompt(
+            folderURL: draft.folderURL,
+            roughIdea: draft.status.tagline ?? draft.displayName,
+            isEdit: draft.isStoreUpdate,
+            isStoreUpdate: draft.isStoreUpdate,
+            issue: issue
+        )
+        SlopperEngine.launchDesktopAgent(app, folderURL: draft.folderURL, prompt: prompt)
+        model.activeHandoff = HandoffSession(
+            title: draft.displayName,
+            folderURL: draft.folderURL,
+            prompt: prompt,
+            agent: app,
+            kind: draft.isStoreUpdate ? .updateStore(issue: issue) : .newDraft
+        )
+    }
+
+    // MARK: Inline Live Preview, Publish & Discard
+
+    private func openDraftPreview(_ draft: SlopDraftItem) {
+        guard let manifest = draft.manifest, draft.hasValidEntrypoint else {
+            model.errorText = "Waiting for valid tool.json and entrypoint in \(draft.folderURL.lastPathComponent)/."
+            return
+        }
+        model.errorText = ""
+        model.previewingDraftID = draft.id
+        model.previewTool = DropInTool(definition: manifest, folderURL: draft.folderURL)
+    }
+
+    private func reloadDraftPreview() {
+        model.drafts = SlopperEngine.loadAllDrafts()
+        guard let id = model.previewingDraftID,
+              let draft = model.drafts.first(where: { $0.id == id }),
+              let manifest = draft.manifest, draft.hasValidEntrypoint else { return }
+        model.previewTool = DropInTool(definition: manifest, folderURL: draft.folderURL)
+    }
+
+    private func publishDraft(_ draft: SlopDraftItem) {
+        model.errorText = ""
+        do {
+            let manifest = try SlopperEngine.publishDraft(draft)
+            if model.previewingDraftID == draft.id {
+                model.previewingDraftID = nil
+                model.previewTool = nil
+            }
+            host?.reloadDropInTools()
+            refreshDraftsAndShipped()
+            model.statusBanner = "Published “\(manifest.name)” to My Slop!"
+        } catch {
+            model.errorText = error.localizedDescription
+        }
+    }
+
+    private func discardDraft(_ draft: SlopDraftItem) {
+        let confirmed = host?.confirmModal(
+            title: "Discard “\(draft.displayName)”?",
+            message: "This permanently removes the staging draft folder from Drafts/.",
+            confirmTitle: "Discard Draft",
+            cancelTitle: "Keep"
+        ) ?? true
+        guard confirmed else { return }
+
+        try? FileManager.default.removeItem(at: draft.folderURL)
+        if model.previewingDraftID == draft.id {
+            model.previewingDraftID = nil
+            model.previewTool = nil
+        }
+        refreshDraftsAndShipped()
+    }
+
+    // MARK: Edit / Bug-Fix & Rollback Snapshots
+
+    private func startEditSession(toolID: String, issue: ToolIssue?) {
+        guard let app = model.selectedDesktopApp else {
+            model.errorText = "No desktop agent app detected. Install Antigravity, Claude Desktop, Cursor, or Codex."
+            return
+        }
+        let sourceFolder = ShelfPaths.dropInTools.appendingPathComponent(toolID, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: sourceFolder.path) else {
+            model.errorText = "Couldn't locate installed folder for '\(toolID)'."
+            return
+        }
+
+        let isStoreTool = (host?.storeToolIDs ?? []).contains(toolID)
+        model.errorText = ""
+        model.statusBanner = ""
+
+        do {
+            let catalog = host?.catalogSummaries ?? []
+            let res = try SlopperEngine.prepareEditSession(
+                toolID: toolID,
+                sourceFolder: sourceFolder,
+                isStoreTool: isStoreTool,
+                catalog: catalog,
+                agentName: app.kind.displayName,
+                issue: issue
+            )
+            refreshDraftsAndShipped()
+            draftsWatcher?.start()
+
+            let prompt = SlopperEngine.handoffPrompt(
+                folderURL: res.targetFolder,
+                roughIdea: "",
+                isEdit: true,
+                isStoreUpdate: isStoreTool,
+                issue: issue
+            )
+            SlopperEngine.launchDesktopAgent(app, folderURL: res.targetFolder, prompt: prompt)
+
+            let title = model.shippedTools.first(where: { $0.id == toolID })?.manifest.name ?? toolID
+            if isStoreTool {
+                model.selectedTab = .build
+            }
+            model.activeHandoff = HandoffSession(
+                title: title,
+                folderURL: res.targetFolder,
+                prompt: prompt,
+                agent: app,
+                kind: isStoreTool ? .updateStore(issue: issue) : .editPersonal(snapshot: res.snapshot)
+            )
+        } catch {
+            model.errorText = "Couldn't start edit session: \(error.localizedDescription)"
+        }
+    }
+
+    private func restoreSnapshot(toolID: String, snapshot: ToolSnapshot) {
+        let confirmed = host?.confirmModal(
+            title: "Restore previous build?",
+            message: "Replace “\(toolID)” with the snapshot from \(snapshot.displayDate) (v\(snapshot.version))?",
+            confirmTitle: "Restore Build",
+            cancelTitle: "Cancel"
+        ) ?? true
+        guard confirmed else { return }
+
+        let dst = ShelfPaths.dropInTools.appendingPathComponent(toolID, isDirectory: true)
+        do {
+            try DropInToolHistory.restore(snapshot: snapshot, to: dst)
+            host?.reloadDropInTools()
+            refreshShippedTools()
+            model.statusBanner = "Restored \(toolID) to build from \(snapshot.displayDate)."
+        } catch {
+            model.errorText = "Restore failed: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: GitHub User Issues & Slop Store PR Submission
+
+    private func refreshOpenIssues(force: Bool) {
+        let storeTools = model.shippedTools.filter(\.isInSlopStore)
+        guard !storeTools.isEmpty else { return }
+        if !force && Date().timeIntervalSince(lastIssuesFetchAt) < 120 { return }
+
+        issuesTask?.cancel()
+        model.loadingIssues = true
+        issuesTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.model.loadingIssues = false }
+            var updated: [String: [ToolIssue]] = [:]
+            for item in storeTools {
+                guard !Task.isCancelled else { return }
+                if let list = try? await DropInToolStoreService.fetchOpenIssues(toolID: item.id), !list.isEmpty {
+                    updated[item.id] = list
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.model.issuesByToolID = updated
+            self.lastIssuesFetchAt = Date()
+        }
+    }
+
+    private func beginStoreSubmission(folderURL: URL, isStoreUpdate: Bool, closesIssue: Int?, draftIDToClean: String?) {
+        let check = DropInToolStoreService.preflightCheck(folderURL: folderURL)
+        let name = check.manifest?.name ?? folderURL.lastPathComponent
+        model.submissionSummary = closesIssue.map { "Fixes #\($0)" } ?? ""
+        model.errorText = ""
+        model.submittingTarget = SlopperModel.SubmissionTarget(
+            id: check.manifest?.id ?? folderURL.lastPathComponent,
+            name: name,
+            folderURL: folderURL,
+            check: check,
+            isStoreUpdate: isStoreUpdate,
+            closesIssue: closesIssue,
+            draftIDToClean: draftIDToClean
+        )
+    }
+
+    private func confirmStoreSubmission() {
+        guard let target = model.submittingTarget, !model.isSubmittingPR else { return }
+        model.isSubmittingPR = true
+        model.errorText = ""
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.model.isSubmittingPR = false }
+            do {
+                let res = try await DropInToolStoreService.submitToolPR(
+                    folderURL: target.folderURL,
+                    authorName: self.model.authorName,
+                    summary: self.model.submissionSummary,
+                    closesIssue: target.closesIssue
+                )
+                if let draftID = target.draftIDToClean {
+                    try? FileManager.default.removeItem(at: ShelfPaths.draftTools.appendingPathComponent(draftID))
+                    if self.model.previewingDraftID == draftID {
+                        self.model.previewingDraftID = nil
+                        self.model.previewTool = nil
+                    }
+                    self.refreshDraftsAndShipped()
+                }
+                self.model.submittingTarget = nil
+                let prLabel = res.prNumber.map { "PR #\($0)" } ?? "Pull Request"
+                self.model.statusBanner = "Submitted “\(target.name)” to Slop Store (\(prLabel)) for review!"
+                if let url = res.prURL {
+                    NSWorkspace.shared.open(url)
+                }
+            } catch {
+                self.model.errorText = "Submission failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: CLI Backup Runner (Secondary Mode)
+
+    private func sendCLIPrompt() {
         let trimmed = model.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let agent = model.connectedAgent, !model.isGenerating else { return }
 
@@ -151,6 +690,7 @@ public final class SlopperTool: ShelfTool {
                 let output = try await ProcessRunner.run(
                     agent.executableURL,
                     agent.kind.buildArgs(prompt: fullPrompt),
+                    inheritLoginEnv: true,
                     workingDirectory: ShelfPaths.dropInTools,
                     logCategory: "Slopper",
                     onLine: { [weak self] line in
@@ -163,11 +703,12 @@ public final class SlopperTool: ShelfTool {
                 )
                 guard !Task.isCancelled else { return }
 
-                // Reload drop-in tools so newly created personal tool appears immediately in My Slop!
                 self.host?.reloadDropInTools()
                 let afterIDs = Set(self.existingDropInToolIDs())
                 let newID = afterIDs.subtracting(existingIDs).first
+                if let newID { DropInToolCreatorRegistry.recordAuthored(newID) }
                 let newName = newID.flatMap { self.readManifestName(id: $0) }
+                self.refreshShippedTools()
 
                 let reply = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 let compactReply = reply.isEmpty
@@ -186,7 +727,7 @@ public final class SlopperTool: ShelfTool {
                 self.host?.notifyClosedShelf(
                     toolID: self.id,
                     badge: .done,
-                    message: newName.map { "Built tool: \($0)" } ?? "Slopper finished building"
+                    message: newName.map { "Built tool: \($0)" } ?? "Sloppr finished building"
                 )
             } catch is CancellationError {
                 self.model.isGenerating = false

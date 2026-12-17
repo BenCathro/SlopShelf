@@ -173,6 +173,25 @@ public enum ShelfInputMatch: Comparable, Sendable {
     }
 }
 
+/// Compact summary of a Slop Store tool shared with Sloppr's planning brief so agents avoid duplicating existing tools.
+public struct ShelfToolSummary: Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let tagline: String
+    public let details: String
+    public let isNative: Bool
+    public let isInstalled: Bool
+
+    public init(id: String, name: String, tagline: String, details: String, isNative: Bool, isInstalled: Bool) {
+        self.id = id
+        self.name = name
+        self.tagline = tagline
+        self.details = details
+        self.isNative = isNative
+        self.isInstalled = isInstalled
+    }
+}
+
 /// Host capabilities exposed to every `ShelfTool` without coupling tools to `AppDelegate`.
 @MainActor
 public protocol ShelfHostContext: AnyObject {
@@ -180,17 +199,29 @@ public protocol ShelfHostContext: AnyObject {
     var activePanelWindow: NSWindow? { get }
     var activeHostScreen: NSScreen? { get }
     var soundEnabled: Bool { get }
+    var catalogSummaries: [ShelfToolSummary] { get }
+    var storeToolIDs: Set<String> { get }
 
     func setHold(_ held: Bool)
     func releaseHold(for seconds: Double)
     func closeShelfNow()
     func openTool(id: String, byHand: Bool)
+    func openSlopprToEdit(toolID: String)
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String)
-    func showFeedback(prefillTitle: String?, prefillDetails: String?)
+    func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?)
     func reloadDropInTools()
     func updateMenuBarSummary()
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
     func alertModal(title: String, message: String)
+}
+
+public extension ShelfHostContext {
+    var catalogSummaries: [ShelfToolSummary] { [] }
+    var storeToolIDs: Set<String> { [] }
+    func openSlopprToEdit(toolID: String) { openTool(id: "slopper", byHand: true) }
+    func showFeedback(prefillTitle: String?, prefillDetails: String?) {
+        showFeedback(prefillTitle: prefillTitle, prefillDetails: prefillDetails, toolID: nil)
+    }
 }
 
 /// Base class for all Slop Shelf tools (both compiled native tools and drop-in GitHub tools).
@@ -215,6 +246,10 @@ open class ShelfTool: ObservableObject, Identifiable {
 
     /// Optional tool-specific settings shown at the top of the Settings pane when this tool is active.
     open func makeSettingsView() -> AnyView? { nil }
+
+    /// macOS permissions this tool may require, each with a clear user-facing explanation.
+    /// Shown centrally in Slop Shelf Settings so users understand why Slop Shelf asks for access.
+    open var permissionRequirements: [ShelfPermissionRequirement] { [] }
 
     /// Optional custom header glyph (defaults to `manifest.symbol`).
     open func makeIconView(size: CGFloat) -> AnyView {

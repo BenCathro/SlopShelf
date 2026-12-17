@@ -222,7 +222,7 @@ struct YTMusicView: View {
                     .frame(width: 20)
             }
             .buttonStyle(.plain)
-            .help(model.isMuted ? "Unmute YT Music" : "Mute YT Music")
+            .help(model.isMuted ? "Unmute Playr (YT)" : "Mute Playr (YT)")
 
             Slider(
                 value: Binding(
@@ -389,10 +389,13 @@ struct YTMusicSettingsView: View {
                 }
             }
             if clearedNote {
-                Text("Cookies & session cleared. Open the window to sign in fresh.")
-                    .font(.system(size: 11))
-                    .foregroundColor(.green)
-                    .padding(.top, 2)
+                ShelfBanner(
+                    "Cookies & session cleared. Open the window to sign in fresh.",
+                    style: .success,
+                    dismissLabel: "Dismiss notice",
+                    onDismiss: { clearedNote = false }
+                )
+                .padding(.top, 2)
             }
         }
     }

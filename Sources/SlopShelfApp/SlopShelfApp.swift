@@ -51,8 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
                     onOpenToolsFolder: { [weak self] in self?.openToolsFolder() }
                 ))
             },
-            nudgeContent: { tool, badge, text, state, onHover, onClick in
-                AnyView(ShelfNudgeView(tool: tool, badge: badge, text: text, state: state, onHover: onHover, onClick: onClick))
+            nudgeContent: { tool, badge, text, state, onHover, onClick, onDismiss in
+                AnyView(ShelfNudgeView(tool: tool, badge: badge, text: text, state: state, onHover: onHover, onClick: onClick, onDismiss: onDismiss))
             }
         )
 
@@ -67,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         menuNeedsUpdate(menu)
         updateMenuBarSummary()
 
+        // Complete any post-move migration (re-registers Open at Login for /Applications/SlopShelf.app)
+        let reopenPermissions = ShelfPermissions.completePostMoveMigrationIfNeeded()
+
         // Launched at login → stay quiet; launched manually → open the shelf.
         let ev = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = ev?.eventID == kAEOpenApplication &&
@@ -76,10 +79,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             if model.isEnabled(vidRippa.id) {
                 _ = await vidRippa.prepareOnLaunch()
             }
-            if !atLogin {
+            if reopenPermissions {
+                model.activeSystemPane = .settings
+                notch.open(byHand: true)
+            } else if !atLogin {
                 notch.open(byHand: true)
             }
             await updater.checkForUpdates(silent: true)
+            await dropInManager.refreshCatalog()
         }
     }
 
@@ -116,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     private func reloadTools() {
-        let dropIns = dropInManager.loadInstalledTools()
+        let dropIns = dropInManager.loadInstalledTools(storeIDs: dropInManager.remoteCatalogIDs)
         model.setTools(builtInTools + dropIns, host: self)
         updateMenuBarSummary()
     }
@@ -147,12 +154,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     var activeHostScreen: NSScreen? { notch?.openPanel?.hostScreen }
     var soundEnabled: Bool { model.soundEnabled }
 
+    var storeToolIDs: Set<String> {
+        dropInManager.remoteCatalogIDs
+    }
+
+    var catalogSummaries: [ShelfToolSummary] {
+        var list: [ShelfToolSummary] = builtInTools
+            .filter { $0.id != "slopper" }
+            .map { tool in
+                ShelfToolSummary(
+                    id: tool.id,
+                    name: tool.manifest.name,
+                    tagline: tool.manifest.tagline,
+                    details: tool.manifest.details,
+                    isNative: true,
+                    isInstalled: model.isEnabled(tool.id)
+                )
+            }
+        let installedIDs = Set(model.allTools.map(\.id))
+        for entry in dropInManager.remoteCatalog {
+            list.append(ShelfToolSummary(
+                id: entry.id,
+                name: entry.name,
+                tagline: entry.tagline,
+                details: entry.tagline,
+                isNative: false,
+                isInstalled: installedIDs.contains(entry.id)
+            ))
+        }
+        return list
+    }
+
     func setHold(_ held: Bool) { notch?.hold = held }
     func releaseHold(for seconds: Double) { notch?.releaseHold(for: seconds) }
     func closeShelfNow() { notch?.closeNow() }
 
     func openTool(id: String, byHand: Bool) {
         notch?.open(toolID: id, byHand: byHand)
+    }
+
+    func openSlopprToEdit(toolID: String) {
+        model.setEnabled(slopper.id, enabled: true)
+        notch?.open(toolID: slopper.id, byHand: true)
+        slopper.beginEditFromExternal(toolID: toolID)
     }
 
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {
@@ -170,9 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         s?.play()
     }
 
-    func showFeedback(prefillTitle: String?, prefillDetails: String?) {
+    func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?) {
         model.feedbackPrefillTitle = prefillTitle ?? ""
         model.feedbackPrefillDetails = prefillDetails ?? ""
+        model.feedbackToolID = toolID
         notch?.open(systemPane: .feedback, byHand: true)
     }
 

@@ -8,17 +8,26 @@ struct AppCleanseView: View {
     @ObservedObject var model: AppCleanseModel
     var onPickApp: () -> Void
     var onInspectURL: (URL) -> Void
+    var onRescan: () -> Void
     var onCleanse: () -> Void
+    var onRecover: (RecentlyDeletedApp) -> Void
+    var onRefreshTrash: () -> Void
     var onClear: () -> Void
-    var onOpenFullDiskAccess: () -> Void
-    var onOpenAppManagement: () -> Void
+    var onDismissReport: () -> Void
+    var onDismissRecoverReport: () -> Void
+
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.scanning {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Deep-scanning Library, Containers, LaunchDaemons & Helpers…")
+                    Text("Deep-scanning Library, vendor folders, Containers, Helpers & CrashReporter…")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.secondary)
                 }
@@ -33,6 +42,10 @@ struct AppCleanseView: View {
                 }
             } else {
                 dropPromptView
+                recoverStatusBanners
+                if !model.recentlyDeleted.isEmpty {
+                    recentlyDeletedSection
+                }
             }
         }
         .padding(ShelfTheme.bodyInsets)
@@ -49,7 +62,7 @@ struct AppCleanseView: View {
             DeletrIconView(size: 28)
             Text(model.isDropTargeted ? "Release to deep-scan app" : "Drop an App here to delete cleanly")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Finds hidden helpers, plists, containers, caches & LaunchDaemons. Batches admin prompts into one clean Touch ID approval.")
+            Text("Finds hidden helpers, vendor folders, plists, containers, caches & older versions. Moves user files to the Bin so you can recover them anytime.")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -57,7 +70,7 @@ struct AppCleanseView: View {
             ShelfCapsuleButton("Choose App…", symbol: "plus", tint: .orange, action: onPickApp)
                 .padding(.top, 2)
         }
-        .padding(.vertical, 16)
+        .padding(.vertical, 14)
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity)
         .background(
@@ -73,6 +86,144 @@ struct AppCleanseView: View {
         )
     }
 
+    // MARK: Recently Deleted (Bin-tracked with 1-Click Recover)
+
+    @ViewBuilder
+    private var recoverStatusBanners: some View {
+        if let recRep = model.recoverReport {
+            if recRep.failedItems.isEmpty {
+                ShelfBanner(
+                    "Restored \(recRep.appName) (\(recRep.restoredCount) \(recRep.restoredCount == 1 ? "item" : "items") put back).",
+                    style: .success,
+                    dismissLabel: "Dismiss notice",
+                    onDismiss: onDismissRecoverReport
+                )
+            } else {
+                let permKind: ShelfPermissionKind? = recRep.needsFullDiskAccess
+                    ? .fullDiskAccess
+                    : (recRep.needsAppManagementPermission ? .appManagement : nil)
+                if let permKind {
+                    let why = permKind == .fullDiskAccess
+                        ? "Deletr needs Full Disk Access to read and move \(recRep.appName)'s files back out of your Bin."
+                        : "macOS blocked restoring \(recRep.appName) back into /Applications without App Management permission."
+                    ShelfPermissionCallout(
+                        kind: permKind,
+                        toolName: "Deletr",
+                        why: why,
+                        optional: false,
+                        style: .error,
+                        retryTitle: "Check Bin",
+                        onRetry: onRefreshTrash,
+                        onDismiss: onDismissRecoverReport
+                    )
+                } else {
+                    let firstReason = recRep.failedItems.first?.reason ?? "Some items could not be restored."
+                    ShelfBanner(
+                        "Restored \(recRep.restoredCount), \(recRep.failedItems.count) skipped: \(firstReason)",
+                        style: .warning,
+                        dismissLabel: "Dismiss notice",
+                        onDismiss: onDismissRecoverReport
+                    )
+                }
+            }
+        }
+    }
+
+    private var recentlyDeletedSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Text("Recently Deleted")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Text("(\(model.recentlyDeleted.count))")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("Until removed from Bin")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                Button(action: onRefreshTrash) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Re-check Bin for deleted items")
+                .accessibilityLabel("Re-check Bin")
+            }
+
+            if model.trashAccessBlocked && !model.dismissedTrashNotice && ShelfPermissions.status(for: .fullDiskAccess) != .userRefused {
+                ShelfPermissionCallout(
+                    kind: .fullDiskAccess,
+                    toolName: "Deletr",
+                    why: "Deletr couldn't check your Bin to see if these files were emptied, and needs Full Disk Access to move them back when you click Recover.",
+                    optional: true,
+                    style: .info,
+                    retryTitle: "Check Bin",
+                    onRetry: onRefreshTrash,
+                    onDismiss: { model.dismissedTrashNotice = true }
+                )
+            }
+
+            ScrollView(.vertical) {
+                VStack(spacing: 5) {
+                    ForEach(model.recentlyDeleted) { record in
+                        let isRecovering = model.recoveringID == record.id
+                        HStack(spacing: 9) {
+                            Group {
+                                if let icon = model.cachedIcons[record.id] {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .interpolation(.high)
+                                } else {
+                                    Image(systemName: "app.dashed")
+                                        .font(.system(size: 16))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .frame(width: 28, height: 28)
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(record.appName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    let countText = "\(record.trashedItems.count) \(record.trashedItems.count == 1 ? "item" : "items")"
+                                    let ago = Self.relativeDateFormatter.localizedString(for: record.deletedAt, relativeTo: Date())
+                                    Text("\(countText) · \(record.formattedSize) · \(ago)")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if isRecovering {
+                                ProgressView().controlSize(.small)
+                                    .frame(width: 72, height: 26)
+                            } else {
+                                ShelfCapsuleButton("Recover", symbol: "arrow.uturn.backward") {
+                                    onRecover(record)
+                                }
+                                .help("Put all \(record.trashedItems.count) items from Bin back to their original folders")
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShelfTheme.cardFill))
+                    }
+                }
+            }
+            .frame(maxHeight: 150)
+        }
+    }
+
     private func systemProtectedBanner(_ scan: AppScanResult) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "lock.shield.fill").font(.system(size: 22)).foregroundColor(.orange)
@@ -86,10 +237,13 @@ struct AppCleanseView: View {
         .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(ShelfTheme.cardFill))
     }
 
-    // MARK: Scan Results List
+    // MARK: Scan Results List (Direct + Possibly Related / Older Versions)
 
     private func scanResultsView(_ scan: AppScanResult) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let direct = model.directArtifacts
+        let related = model.relatedArtifacts
+
+        return VStack(alignment: .leading, spacing: 9) {
             // App header
             HStack(spacing: 10) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: scan.appURL.path))
@@ -118,87 +272,93 @@ struct AppCleanseView: View {
                 ShelfRoundButton(symbol: "xmark", name: "Clear", size: 30, action: onClear)
             }
 
-            // Guided Full Disk Access notice if macOS TCC hid any folders
-            if scan.blockedDirectoryCount > 0 {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield").foregroundColor(.orange)
-                    Text("\(scan.blockedDirectoryCount) protected Library folders skipped — grant Full Disk Access for a deeper scan.")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    ShelfCapsuleButton("Grant Access", action: onOpenFullDiskAccess)
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.14)))
+            // Guided centralized Full Disk Access callout if macOS TCC hid any Library folders
+            if scan.blockedDirectoryCount > 0 && !model.dismissedBlockedNotice {
+                ShelfPermissionCallout(
+                    kind: .fullDiskAccess,
+                    toolName: "Deletr",
+                    why: "macOS skipped \(scan.blockedDirectoryCount) protected Library \(scan.blockedDirectoryCount == 1 ? "folder" : "folders") during the scan. Granting Full Disk Access lets Deletr inspect those folders for leftover app files.",
+                    optional: true,
+                    style: .warning,
+                    retryTitle: "Re-scan",
+                    onRetry: onRescan,
+                    onDismiss: { model.dismissedBlockedNotice = true }
+                )
             }
 
-            // Guided partial-failure notice if some items remained blocked
+            // Guided centralized App Management callout if macOS blocked removing the .app bundle
             if let rep = model.report, !rep.failedItems.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(ShelfTheme.errorCoral)
-                    Text("\(rep.removedCount) removed, \(rep.failedItems.count) blocked by macOS permissions.")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(ShelfTheme.errorCoral)
-                    Spacer()
-                    if rep.needsAppManagementPermission {
-                        ShelfCapsuleButton("App Management", action: onOpenAppManagement)
-                    }
+                if rep.needsAppManagementPermission {
+                    ShelfPermissionCallout(
+                        kind: .appManagement,
+                        toolName: "Deletr",
+                        why: "\(rep.removedCount) \(rep.removedCount == 1 ? "item was" : "items were") removed, but macOS blocked deleting the app bundle in /Applications without App Management permission.",
+                        optional: false,
+                        style: .error,
+                        retryTitle: "Retry Delete",
+                        onRetry: onCleanse,
+                        onDismiss: onDismissReport
+                    )
+                } else {
+                    ShelfBanner(
+                        "\(rep.removedCount) removed, \(rep.failedItems.count) blocked by macOS permissions or SIP.",
+                        style: .error,
+                        symbol: "exclamationmark.triangle.fill",
+                        dismissLabel: "Dismiss error",
+                        onDismiss: onDismissReport
+                    )
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.14)))
             }
 
-            // Artifact list
+            // Artifact list (Direct matches first, then Possibly Related / Older Versions)
             ScrollView(.vertical) {
-                VStack(spacing: 5) {
-                    ForEach(model.artifacts) { item in
-                        HStack(spacing: 8) {
-                            Button { model.toggle(item.id) } label: {
-                                Image(systemName: item.selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(item.selected ? .orange : .secondary)
-                            }
-                            .buttonStyle(.plain)
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(item.url.lastPathComponent)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .lineLimit(1)
-                                    if item.requiresAdmin {
-                                        Image(systemName: "lock.fill")
-                                            .font(.system(size: 9))
-                                            .foregroundColor(.orange)
-                                            .help("Requires Touch ID / Admin approval")
-                                    }
-                                }
-                                Text("\(item.category.rawValue) · \(item.displayPath)")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 4)
-                            Text(item.formattedSize)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                            Button { NSWorkspace.shared.activateFileViewerSelecting([item.url]) } label: {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 10.5))
-                                    .foregroundColor(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Reveal in Finder")
+                VStack(alignment: .leading, spacing: 6) {
+                    if !direct.isEmpty {
+                        ForEach(direct) { item in
+                            artifactRow(item)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ShelfTheme.cardFill))
+                    }
+
+                    if !related.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "questionmark.folder.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.yellow)
+                                Text("Possibly Related or Older Versions (\(related.count))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.92))
+                                Spacer()
+                                Button(model.allRelatedSelected ? "Deselect" : "Select All") {
+                                    model.setRelatedSelected(!model.allRelatedSelected)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.orange)
+                            }
+                            Text("These files aren't directly tied to \(scan.appName), but look like an older version or shared vendor data. Check any you also want to remove.")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            ForEach(related) { item in
+                                artifactRow(item)
+                            }
+                        }
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.yellow.opacity(0.07))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.yellow.opacity(0.22), lineWidth: 0.75)
+                        )
+                        .padding(.top, 2)
                     }
                 }
             }
-            .frame(maxHeight: 200)
+            .frame(maxHeight: 230)
 
             // Action footer
             HStack(spacing: 8) {
@@ -226,22 +386,88 @@ struct AppCleanseView: View {
         }
     }
 
+    private func artifactRow(_ item: AppArtifact) -> some View {
+        HStack(spacing: 8) {
+            Button { model.toggle(item.id) } label: {
+                Image(systemName: item.selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14))
+                    .foregroundColor(item.selected ? .orange : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help(item.selected ? "Exclude from deletion" : "Include in deletion")
+            .accessibilityLabel(item.selected ? "Deselect \(item.url.lastPathComponent)" : "Select \(item.url.lastPathComponent)")
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 5) {
+                    Text(item.url.lastPathComponent)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                    if item.requiresAdmin {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9))
+                            .foregroundColor(.orange)
+                            .help("Requires Touch ID / Admin approval")
+                    }
+                }
+                Text("\(item.category.rawValue) · \(item.displayPath)")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let reason = item.matchReason {
+                    Text(reason)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.yellow.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(item.formattedSize)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+                .monospacedDigit()
+            Button { NSWorkspace.shared.activateFileViewerSelecting([item.url]) } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Reveal in Finder")
+            .accessibilityLabel("Reveal \(item.url.lastPathComponent) in Finder")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ShelfTheme.cardFill))
+    }
+
     private func doneSummaryView(_ rep: CleanseReport) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 26))
                 .foregroundColor(.green)
-            Text("Cleansed \(rep.removedCount) items")
+            Text("Cleansed \(rep.removedCount) \(rep.removedCount == 1 ? "item" : "items")")
                 .font(.system(size: 14, weight: .semibold))
-            Text("Freed \(ByteCountFormatter.string(fromByteCount: rep.freedBytes, countStyle: .file)). User files were moved to Trash so you can recover them if needed.")
+            Text(doneSummarySubtitle(rep))
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-            ShelfCapsuleButton("Cleanse Another App", tint: .orange, action: onClear)
+                .fixedSize(horizontal: false, vertical: true)
+            ShelfCapsuleButton("Done", tint: .orange, action: onClear)
         }
         .frame(maxWidth: .infinity)
         .padding(14)
         .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(ShelfTheme.cardFill))
+    }
+
+    private func doneSummarySubtitle(_ rep: CleanseReport) -> String {
+        let freed = ByteCountFormatter.string(fromByteCount: rep.freedBytes, countStyle: .file)
+        if !rep.trashedRecords.isEmpty && rep.permanentlyRemovedCount > 0 {
+            return "Freed \(freed). \(rep.trashedRecords.count) user \(rep.trashedRecords.count == 1 ? "item was" : "items were") moved to the Bin (recoverable in Recently Deleted); \(rep.permanentlyRemovedCount) system \(rep.permanentlyRemovedCount == 1 ? "item was" : "items were") permanently removed."
+        } else if !rep.trashedRecords.isEmpty {
+            return "Freed \(freed). All items were moved to the Bin — you can restore them from Recently Deleted until you empty the Bin."
+        } else {
+            return "Freed \(freed)."
+        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

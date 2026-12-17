@@ -14,7 +14,13 @@ public enum ShelfSystemPane: String, Equatable, Sendable {
 @MainActor
 public final class ShelfModel: ObservableObject {
     @Published public private(set) var allTools: [ShelfTool] = []
-    @Published public var selectedToolID: String = ""
+    @Published public var selectedToolID: String = "" {
+        didSet {
+            if !selectedToolID.isEmpty {
+                UserDefaults.standard.set(selectedToolID, forKey: "shelf.lastSelectedToolID")
+            }
+        }
+    }
     @Published public var activeSystemPane: ShelfSystemPane? = nil
     @Published public var toolPickerOpen = false
     @Published public var pinned = false
@@ -27,9 +33,10 @@ public final class ShelfModel: ObservableObject {
     @Published public private(set) var activeBadge: ShelfBadge?
     @Published public private(set) var activeBadgeToolID: String?
 
-    /// Prefill payload when opening the 1-click Feedback pane from an error state.
+    /// Prefill payload when opening the 1-click Feedback pane from an error state or a specific tool.
     @Published public var feedbackPrefillTitle = ""
     @Published public var feedbackPrefillDetails = ""
+    @Published public var feedbackToolID: String? = nil
 
     /// User preferences
     @Published public var openOnHover: Bool {
@@ -77,6 +84,7 @@ public final class ShelfModel: ObservableObject {
         smartAutoSwitch = d.object(forKey: "shelf.smartAutoSwitch") as? Bool ?? true
         disabledToolIDs = Set(d.stringArray(forKey: "shelf.disabledTools") ?? [])
         pinnedToolIDs = d.stringArray(forKey: "shelf.pinnedTools") ?? []
+        selectedToolID = d.string(forKey: "shelf.lastSelectedToolID") ?? ""
     }
 
     /// Replaces the active tool roster (built-in native tools + installed drop-in tools) and wires automatic badge observers.

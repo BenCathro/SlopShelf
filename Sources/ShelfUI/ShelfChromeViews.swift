@@ -129,16 +129,32 @@ public struct ShelfShellView: View {
     private var floatingBody: some View {
         let showMiniPill = !state.showContent && !state.dragging && model.nonNotchActivePill && model.activeBadge != nil
         let isInvisibleTrigger = !state.showContent && !state.dragging && !showMiniPill
-        let size = state.showContent
-            ? state.openVisualSize
-            : state.closedVisualSize(badge: model.activeBadge, showNonNotchPill: model.nonNotchActivePill)
-        let cornerRadius: CGFloat = state.showContent ? ShelfTheme.floatingIslandRadius : (state.dragging ? 18 : 14)
+        let isPillMorph = state.showContent && state.floatingPillTransition
+        let isExpandedVisual = state.showContent && (!isPillMorph || state.expanded)
+
+        let size: CGSize = if state.showContent {
+            (isPillMorph && !state.expanded) ? state.transitionPillSize : state.openVisualSize
+        } else {
+            state.closedVisualSize(badge: model.activeBadge, showNonNotchPill: model.nonNotchActivePill)
+        }
+        let cornerRadius: CGFloat = if state.showContent {
+            (isPillMorph && !state.expanded) ? state.transitionPillCornerRadius : ShelfTheme.floatingIslandRadius
+        } else {
+            state.dragging ? 18 : 14
+        }
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let topPad: CGFloat = isInvisibleTrigger ? 0 : (state.showContent ? state.floatingTopInset : ShelfMetrics.floatingPillShadowTop)
-        // Slide physically out from the top screen bezel underneath the translucent/Liquid Glass menu bar!
-        let slideOffset: CGFloat = (state.showContent && !state.expanded)
+        let topPad: CGFloat = isInvisibleTrigger
+            ? 0
+            : (state.showContent ? state.floatingTopInset : state.floatingPillTopPad)
+        // Slide physically out from the top screen bezel underneath the translucent/Liquid Glass menu bar
+        // only when transitioning from/to the invisible top-edge trigger; when a pill is visible, morph in place.
+        let slideOffset: CGFloat = (state.showContent && !state.expanded && !isPillMorph)
             ? -(state.floatingTopInset + size.height + 20)
             : 0
+        let livePillBadge: ShelfBadge? = (model.nonNotchActivePill ? model.activeBadge : nil) ?? state.transitionPillBadge
+        let livePillToolID: String? = (model.nonNotchActivePill && model.activeBadge != nil)
+            ? model.activeBadgeToolID
+            : state.transitionPillToolID
 
         return VStack(spacing: 0) {
             ZStack(alignment: .top) {
@@ -150,13 +166,34 @@ public struct ShelfShellView: View {
                     if state.showContent {
                         openChrome
                             .frame(width: state.openWidth)
+                            .scaleEffect(isExpandedVisual ? 1 : 0.72, anchor: .top)
+                            .blur(radius: isExpandedVisual ? 0 : 7)
+                            .opacity(isExpandedVisual ? 1 : 0)
+
+                        if isPillMorph && !state.expanded {
+                            if let dragLabel = state.transitionPillDragLabel {
+                                Label(dragLabel, systemImage: "arrow.down.circle.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(width: state.transitionPillSize.width, height: state.transitionPillSize.height)
+                                    .allowsHitTesting(false)
+                                    .transition(.opacity)
+                                    .zIndex(1)
+                            } else if let b = livePillBadge {
+                                floatingActivePill(badge: b, toolID: livePillToolID)
+                                    .frame(width: state.transitionPillSize.width, height: state.transitionPillSize.height)
+                                    .allowsHitTesting(false)
+                                    .transition(.opacity)
+                                    .zIndex(1)
+                            }
+                        }
                     } else if state.dragging {
                         Label(state.dragLabel, systemImage: "arrow.down.circle.fill")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let b = model.activeBadge {
-                        floatingActivePill(badge: b)
+                        floatingActivePill(badge: b, toolID: model.activeBadgeToolID)
                     }
                 }
             }
@@ -177,16 +214,16 @@ public struct ShelfShellView: View {
             )
             // Two-layer Apple Dark Mode floating elevation shadow (contact + ambient), unclipped on all 4 sides
             .shadow(
-                color: Color.black.opacity(isInvisibleTrigger ? 0 : (state.showContent ? 0.50 : 0.35)),
-                radius: state.showContent ? 4 : 2,
+                color: Color.black.opacity(isInvisibleTrigger ? 0 : (isExpandedVisual ? 0.50 : 0.35)),
+                radius: isExpandedVisual ? 4 : 2,
                 x: 0,
-                y: state.showContent ? 2 : 1
+                y: isExpandedVisual ? 2 : 1
             )
             .shadow(
-                color: Color.black.opacity(isInvisibleTrigger ? 0 : (state.showContent ? 0.65 : 0.45)),
-                radius: state.showContent ? 18 : 10,
+                color: Color.black.opacity(isInvisibleTrigger ? 0 : (isExpandedVisual ? 0.65 : 0.45)),
+                radius: isExpandedVisual ? 18 : 10,
                 x: 0,
-                y: state.showContent ? 10 : 5
+                y: isExpandedVisual ? 10 : 5
             )
             .offset(y: slideOffset)
 
@@ -201,8 +238,8 @@ public struct ShelfShellView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func floatingActivePill(badge: ShelfBadge) -> some View {
-        let badgeTool = model.allTools.first { $0.id == model.activeBadgeToolID }
+    private func floatingActivePill(badge: ShelfBadge, toolID: String?) -> some View {
+        let badgeTool = model.allTools.first { $0.id == toolID }
         return HStack(spacing: 8) {
             if let badgeTool {
                 badgeTool.makeIconView(size: 12)
@@ -473,6 +510,10 @@ public struct ShelfShellView: View {
                 onOpenFeedback: { controller?.toggleSystemPane(.feedback) },
                 onSelectToolInSettings: { id, dir in
                     controller?.selectToolInSettings(id: id, direction: dir)
+                },
+                onHoldChange: { held in
+                    if held { controller?.hold = true }
+                    else { controller?.releaseHold(for: 3) }
                 }
             )
         case .feedback:
@@ -547,6 +588,7 @@ public struct ShelfNudgeView: View {
     @ObservedObject public var state: NudgeState
     public let onHover: (Bool) -> Void
     public let onClick: () -> Void
+    public var onDismiss: (() -> Void)?
 
     public init(
         tool: ShelfTool?,
@@ -554,7 +596,8 @@ public struct ShelfNudgeView: View {
         text: String,
         state: NudgeState,
         onHover: @escaping (Bool) -> Void,
-        onClick: @escaping () -> Void
+        onClick: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.tool = tool
         self.badge = badge
@@ -562,31 +605,50 @@ public struct ShelfNudgeView: View {
         self.state = state
         self.onHover = onHover
         self.onClick = onClick
+        self.onDismiss = onDismiss
     }
 
     public var body: some View {
         HStack(spacing: 8) {
-            if let tool {
-                tool.makeIconView(size: 13)
-            } else {
-                ShelfLogoView(size: 14)
+            HStack(spacing: 8) {
+                if let tool {
+                    tool.makeIconView(size: 13)
+                } else {
+                    ShelfLogoView(size: 14)
+                }
+                Text(text)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                ShelfBadgeView(badge: badge)
             }
-            Text(text)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            ShelfBadgeView(badge: badge)
+            .contentShape(Rectangle())
+            .onHover(perform: onHover)
+            .onTapGesture(perform: onClick)
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.white.opacity(0.10)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(ShelfPressStyle())
+                .help("Dismiss notification")
+                .accessibilityLabel("Dismiss notification")
+            }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14)
+        .padding(.trailing, onDismiss == nil ? 14 : 8)
         .frame(height: 34)
         .background(Capsule().fill(ShelfTheme.floatingFill))
         .overlay(Capsule().stroke(ShelfTheme.borderStroke, lineWidth: 0.75))
         .shadow(color: .black.opacity(0.24), radius: 2, x: 0, y: 1)
         .shadow(color: .black.opacity(0.32), radius: 8, x: 0, y: 4)
         .contentShape(Capsule())
-        .onHover(perform: onHover)
-        .onTapGesture(perform: onClick)
         .scaleEffect(state.shown ? 1 : 0.65, anchor: .top)
         .offset(y: state.shown ? 0 : -8)
         .opacity(state.shown ? 1 : 0)
@@ -654,7 +716,7 @@ public struct ToolLibraryView: View {
             }
 
             if !installError.isEmpty {
-                ShelfErrorBanner(installError)
+                ShelfErrorBanner(installError, onDismiss: { installError = "" })
             }
         }
         .padding(ShelfTheme.bodyInsets)
@@ -667,7 +729,8 @@ public struct ToolLibraryView: View {
     }
 
     private var personalTools: [ShelfTool] {
-        model.allTools.filter { $0.manifest.isDropIn && $0.manifest.isPersonal }
+        let storeIDs = dropInManager.remoteCatalogIDs
+        return model.allTools.filter { $0.manifest.isDropIn && $0.manifest.isPersonal && !storeIDs.contains($0.id) }
     }
 
     private func tabButton(_ title: String, index: Int, tooltip: String) -> some View {
@@ -937,6 +1000,9 @@ public struct ToolLibraryView: View {
                         }
                         Spacer(minLength: 6)
 
+                        ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
+                            tool.host?.openSlopprToEdit(toolID: tool.id)
+                        }
                         ShelfSymbolButton(symbol: "gearshape", tooltip: "\(tool.manifest.name) Settings") {
                             onOpenToolSettings(tool.id)
                         }
@@ -1027,6 +1093,9 @@ public struct ToolLibraryView: View {
                                 onSelectTool(tool.id)
                             }
                         }
+                        ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
+                            tool.host?.openSlopprToEdit(toolID: tool.id)
+                        }
                         ShelfSymbolButton(symbol: "gearshape", tooltip: "\(tool.manifest.name) Settings") {
                             onOpenToolSettings(tool.id)
                         }
@@ -1082,8 +1151,10 @@ public struct ShelfSettingsView: View {
     public var onShowLog: () -> Void
     public var onOpenFeedback: () -> Void
     public var onSelectToolInSettings: (String, Int) -> Void
+    public var onHoldChange: ((Bool) -> Void)? = nil
 
     @State private var atLogin = SMAppService.mainApp.status == .enabled
+    @ObservedObject private var permissionsUI = ShelfPermissionsUIState.shared
 
     public var body: some View {
         let pinned = model.pinnedEnabledTools
@@ -1121,8 +1192,26 @@ public struct ShelfSettingsView: View {
                                 Text("\(tool.manifest.name) Settings")
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundColor(.white)
+                                Text("v\(tool.manifest.version ?? ShelfConfig.appVersion)")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                if !tool.permissionRequirements.isEmpty {
+                                    HStack(spacing: 4) {
+                                        ForEach(tool.permissionRequirements, id: \.kind) { req in
+                                            ShelfPermissionSymbolButton(
+                                                kind: req.kind,
+                                                status: permissionsUI.status(for: req.kind),
+                                                size: 11,
+                                                tooltipPlacement: .below
+                                            ) {
+                                                permissionsUI.toggleFocusToolReason(kind: req.kind, toolID: tool.id)
+                                            }
+                                        }
+                                    }
+                                }
                                 Spacer()
                             }
+                            .zIndex(50)
 
                             if let customSettings = tool.makeSettingsView() {
                                 customSettings
@@ -1170,17 +1259,17 @@ public struct ShelfSettingsView: View {
                 }
 
                 if let rel = updater.availableUpdate {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle.fill").foregroundColor(.blue)
-                        Text("Slop Shelf \(rel.version) available")
-                            .font(.system(size: 12, weight: .semibold))
-                        Spacer()
+                    ShelfBanner(
+                        "Slop Shelf \(rel.version) available",
+                        style: .info,
+                        symbol: "arrow.down.circle.fill",
+                        dismissLabel: "Dismiss update notice",
+                        onDismiss: updater.updating ? nil : { updater.dismissAvailableUpdate() }
+                    ) {
                         ShelfCapsuleButton(updater.updating ? "Updating…" : "Update & Relaunch", tint: .blue) {
                             Task { await updater.installAvailableUpdate() }
                         }
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.blue.opacity(0.18)))
                 }
 
                 row("Open when pointing at the notch / top edge") { Toggle("", isOn: $model.openOnHover) }
@@ -1206,10 +1295,15 @@ public struct ShelfSettingsView: View {
                     ))
                 }
 
-                if !updater.statusText.isEmpty {
-                    Text(updater.statusText)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+                ShelfPermissionsSettingsSection(tools: model.enabledTools, uiState: permissionsUI)
+
+                if !updater.statusText.isEmpty && (updater.availableUpdate == nil || updater.updating || updater.statusKind != .info) {
+                    ShelfBanner(
+                        updater.statusText,
+                        style: updaterBannerStyle(updater.statusKind),
+                        dismissLabel: "Dismiss status",
+                        onDismiss: updater.updating ? nil : { updater.clearStatus() }
+                    )
                 }
 
                 HStack(spacing: 10) {
@@ -1253,11 +1347,25 @@ public struct ShelfSettingsView: View {
         .padding(EdgeInsets(top: 8, leading: 22, bottom: 14, trailing: 22))
         .frame(width: ShelfSizeClass.standard.width)
         .onAppear {
-            // Always refresh in case the user changed Open at Login via menu bar or System Settings
+            // Always refresh in case the user changed Open at Login or macOS Permissions in System Settings
             atLogin = SMAppService.mainApp.status == .enabled
+            permissionsUI.onHoldChange = onHoldChange
+            permissionsUI.refresh()
         }
         .onDisappear {
             model.hoveringToolSettings = false
+            // Keep active System Settings Grant/Revoke prompts intact if the shelf closes while switching to System Settings;
+            // otherwise collapse cleanly back to default when leaving Settings.
+            permissionsUI.collapseIfIdle()
+        }
+    }
+
+    private func updaterBannerStyle(_ kind: AppUpdater.StatusKind) -> ShelfBannerStyle {
+        switch kind {
+        case .info: return .info
+        case .success: return .success
+        case .warning: return .warning
+        case .error: return .error
         }
     }
 
@@ -1292,10 +1400,35 @@ public struct ShelfFeedbackView: View {
             HStack {
                 Text("Report Issue to GitHub").font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button("Back", action: onDone)
+                Button("Back") {
+                    model.feedbackToolID = nil
+                    onDone()
+                }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
+            }
+
+            if let tid = model.feedbackToolID {
+                let toolName = model.allTools.first(where: { $0.id == tid })?.manifest.name ?? tid
+                HStack(spacing: 6) {
+                    Image(systemName: "tag.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.purple)
+                    Text("Tool: \(toolName) (routes back to creator in Sloppr)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button { model.feedbackToolID = nil } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove tool tag")
+                }
+                .padding(.horizontal, 9).frame(height: 24)
+                .background(Capsule().fill(Color.purple.opacity(0.16)))
             }
 
             HStack(spacing: 6) {
@@ -1339,10 +1472,15 @@ public struct ShelfFeedbackView: View {
                 .font(.system(size: 11.5, weight: .medium))
 
             if !statusMessage.isEmpty {
-                Text(statusMessage).font(.system(size: 11.5, weight: .medium)).foregroundColor(.green)
+                ShelfBanner(
+                    statusMessage,
+                    style: .success,
+                    dismissLabel: "Dismiss notice",
+                    onDismiss: { statusMessage = "" }
+                )
             }
             if !errorMessage.isEmpty {
-                ShelfErrorBanner(errorMessage)
+                ShelfErrorBanner(errorMessage, onDismiss: { errorMessage = "" })
             }
 
             HStack {
@@ -1385,13 +1523,15 @@ public struct ShelfFeedbackView: View {
                     title: title,
                     message: details,
                     includeDiagnostics: includeDiagnostics,
-                    enabledTools: enabled
+                    enabledTools: enabled,
+                    toolID: model.feedbackToolID
                 )
                 statusMessage = res.openedInBrowser
                     ? "Opened pre-filled issue on GitHub!"
                     : "Sent! Created GitHub issue."
                 title = ""
                 details = ""
+                model.feedbackToolID = nil
             } catch {
                 errorMessage = error.localizedDescription
             }

@@ -54,8 +54,28 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Sign with ad-hoc identity (swap to Developer ID Application when notarizing)
-SIGN_ID="${CODESIGN_IDENTITY:--}"
+# Prefer a stable signing identity so macOS TCC permissions (Full Disk Access, App Management, etc.)
+# survive rebuilds and auto-updates. Order: explicit CODESIGN_IDENTITY -> Developer ID Application ->
+# Apple Development -> ad-hoc ("-").
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  SIGN_ID="$CODESIGN_IDENTITY"
+  SIGN_LABEL="$CODESIGN_IDENTITY"
+else
+  IDENTITIES=$(security find-identity -v -p codesigning 2>/dev/null || true)
+  SIGN_LINE=$(printf '%s\n' "$IDENTITIES" | grep -m1 '"Developer ID Application:' || true)
+  if [[ -z "$SIGN_LINE" ]]; then
+    SIGN_LINE=$(printf '%s\n' "$IDENTITIES" | grep -m1 '"Apple Development:' || true)
+  fi
+  if [[ -n "$SIGN_LINE" ]]; then
+    SIGN_ID=$(printf '%s\n' "$SIGN_LINE" | awk '{print $2}')
+    SIGN_LABEL=$(printf '%s\n' "$SIGN_LINE" | sed -E 's/.*"([^"]+)".*/\1/')
+  else
+    SIGN_ID="-"
+    SIGN_LABEL="ad-hoc (-)"
+  fi
+fi
+
+echo "Signing with: $SIGN_LABEL"
 codesign --force --deep --sign "$SIGN_ID" "$APP"
 
 mkdir -p "$OUT"

@@ -179,7 +179,7 @@ public final class ShortcutsPickerTool: ShelfTool {
     public init() {
         super.init(manifest: ShelfToolManifest(
             id: "shortcuts",
-            name: "Shortcuts",
+            name: "Shortcuttr",
             tagline: "Search, pin, and run Apple Shortcuts with file or text input",
             details: "Search and filter Apple Shortcuts by folder, pin favorites to the top and menu bar, drop files or text directly as shortcut input, copy text outputs, cancel hung runs, or launch interactive shortcuts in the Shortcuts app.",
             symbol: "square.stack.3d.up.fill",
@@ -203,8 +203,10 @@ public final class ShortcutsPickerTool: ShelfTool {
             },
             onCancel: { [weak self] in self?.cancelAllWork() },
             onEdit: { name in ShortcutsCLI.openInEditor(name: name) },
+            onDismissOutput: { [weak self] in self?.clearOutput() },
+            onDismissError: { [weak self] in self?.clearError() },
             onReportError: { [weak self] err in
-                self?.host?.showFeedback(prefillTitle: "Shortcuts Picker error", prefillDetails: err)
+                self?.host?.showFeedback(prefillTitle: "Shortcuttr error", prefillDetails: err)
             }
         ))
     }
@@ -232,6 +234,16 @@ public final class ShortcutsPickerTool: ShelfTool {
         model.runningName = nil
         badge = nil
         menuBarTitle = nil
+    }
+
+    public func clearOutput() {
+        model.lastOutput = ""
+        if badge == .done { badge = nil }
+    }
+
+    public func clearError() {
+        model.lastError = ""
+        if badge == .failed { badge = nil }
     }
 
     public override func opened(byHand: Bool) {

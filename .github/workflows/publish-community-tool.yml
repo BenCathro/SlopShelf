@@ -1,0 +1,94 @@
+name: Publish Community Tool to Slop Store
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'community-tools/**'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package community tools & update registry.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-tools
+          TAG="community-tools"
+
+          # Ensure rolling release tag exists
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Slop Store Community Tools" --notes "Automated community drop-in tool archives."
+          fi
+
+          python3 - <<'PY'
+          import json, os, subprocess, zipfile
+
+          repo = os.environ["REPO"]
+          tag = "community-tools"
+          tools_root = "community-tools"
+          entries = []
+
+          if os.path.isdir(tools_root):
+              for slug in sorted(os.listdir(tools_root)):
+                  folder = os.path.join(tools_root, slug)
+                  manifest_path = os.path.join(folder, "tool.json")
+                  if not os.path.isdir(folder) or not os.path.isfile(manifest_path):
+                      continue
+                  with open(manifest_path, "r", encoding="utf-8") as f:
+                      m = json.load(f)
+
+                  tool_id = m["id"]
+                  version = m.get("version", "1.0.0")
+                  zip_name = f"{tool_id}-{version}.zip"
+                  zip_path = os.path.join("dist-tools", zip_name)
+
+                  with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                      for root, dirs, files in os.walk(folder):
+                          dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "node_modules")]
+                          for fn in sorted(files):
+                              if fn.startswith(".") or fn in ("build-status.json", "SLOP_BRIEF.md"):
+                                  continue
+                              full = os.path.join(root, fn)
+                              rel = os.path.join(tool_id, os.path.relpath(full, folder))
+                              zf.write(full, rel)
+
+                  subprocess.run(
+                      ["gh", "release", "upload", tag, zip_path, "--clobber"],
+                      check=True,
+                  )
+
+                  entries.append({
+                      "id": tool_id,
+                      "name": m.get("name", tool_id),
+                      "version": version,
+                      "tagline": m.get("tagline", ""),
+                      "symbol": m.get("symbol", "wand.and.stars"),
+                      "author": m.get("author"),
+                      "repo": repo,
+                      "archiveURL": f"https://github.com/{repo}/releases/download/{tag}/{zip_name}",
+                  })
+
+          with open("registry.json", "w", encoding="utf-8") as f:
+              json.dump({"tools": entries}, f, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Commit updated registry.json
+        run: |
+          if ! git diff --quiet registry.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add registry.json
+            git commit -m "Update Slop Store registry.json"
+            git push
+          fi

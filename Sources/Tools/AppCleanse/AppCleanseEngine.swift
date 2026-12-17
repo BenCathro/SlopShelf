@@ -1,15 +1,23 @@
 import AppKit
+import Darwin
 import Foundation
 import ShelfCore
 
 // MARK: - Models -----------------------------------------------------------------
 
-public enum AppArtifactCategory: String, CaseIterable, Sendable {
+public enum AppArtifactCategory: String, CaseIterable, Codable, Sendable {
     case appBundle = "Application"
     case launchHelpers = "Launch Agents & Helpers"
     case userData = "Data & Caches"
     case preferences = "Preferences & State"
     case systemAdmin = "System / Admin Files"
+}
+
+public enum AppArtifactConfidence: String, Codable, Equatable, Sendable {
+    /// Directly tied to the target app bundle, bundle ID, or app name.
+    case direct
+    /// Possibly related: older version, edition sibling, or shared vendor file. Unchecked by default.
+    case related
 }
 
 public struct AppArtifact: Identifiable, Equatable, Sendable {
@@ -18,16 +26,28 @@ public struct AppArtifact: Identifiable, Equatable, Sendable {
     public let category: AppArtifactCategory
     public let sizeBytes: Int64
     public let requiresAdmin: Bool
+    public let confidence: AppArtifactConfidence
+    public let matchReason: String?
     public var selected: Bool
 
-    public init(url: URL, category: AppArtifactCategory, sizeBytes: Int64, requiresAdmin: Bool, selected: Bool = true) {
+    public init(
+        url: URL,
+        category: AppArtifactCategory,
+        sizeBytes: Int64,
+        requiresAdmin: Bool,
+        confidence: AppArtifactConfidence = .direct,
+        matchReason: String? = nil,
+        selected: Bool? = nil
+    ) {
         let std = url.standardizedFileURL
         self.id = std.path
         self.url = std
         self.category = category
         self.sizeBytes = sizeBytes
         self.requiresAdmin = requiresAdmin
-        self.selected = selected
+        self.confidence = confidence
+        self.matchReason = matchReason
+        self.selected = selected ?? (confidence == .direct)
     }
 
     public var displayPath: String {
@@ -51,6 +71,64 @@ public struct AppScanResult: Sendable {
     public var totalBytes: Int64 {
         artifacts.reduce(0) { $0 + $1.sizeBytes }
     }
+
+    public var directArtifacts: [AppArtifact] {
+        artifacts.filter { $0.confidence == .direct }
+    }
+
+    public var relatedArtifacts: [AppArtifact] {
+        artifacts.filter { $0.confidence == .related }
+    }
+}
+
+public struct TrashedArtifactRecord: Codable, Equatable, Sendable {
+    public let originalPath: String
+    public let trashedPath: String
+    public let sizeBytes: Int64
+    public let categoryRaw: String
+
+    public init(originalPath: String, trashedPath: String, sizeBytes: Int64, categoryRaw: String) {
+        self.originalPath = originalPath
+        self.trashedPath = trashedPath
+        self.sizeBytes = sizeBytes
+        self.categoryRaw = categoryRaw
+    }
+}
+
+public struct RecentlyDeletedApp: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let appName: String
+    public let bundleID: String
+    public let deletedAt: Date
+    public let iconFileName: String?
+    public var trashedItems: [TrashedArtifactRecord]
+    public let permanentlyRemovedCount: Int
+
+    public init(
+        id: UUID = UUID(),
+        appName: String,
+        bundleID: String,
+        deletedAt: Date = Date(),
+        iconFileName: String? = nil,
+        trashedItems: [TrashedArtifactRecord],
+        permanentlyRemovedCount: Int = 0
+    ) {
+        self.id = id
+        self.appName = appName
+        self.bundleID = bundleID
+        self.deletedAt = deletedAt
+        self.iconFileName = iconFileName
+        self.trashedItems = trashedItems
+        self.permanentlyRemovedCount = permanentlyRemovedCount
+    }
+
+    public var totalBytes: Int64 {
+        trashedItems.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+    }
 }
 
 public struct CleanseReport: Sendable {
@@ -58,18 +136,292 @@ public struct CleanseReport: Sendable {
     public let freedBytes: Int64
     public let failedItems: [(url: URL, reason: String)]
     public let needsAppManagementPermission: Bool
+    public let trashedRecords: [TrashedArtifactRecord]
+    public let permanentlyRemovedCount: Int
+}
+
+public struct RecoverReport: Sendable {
+    public let appName: String
+    public let restoredCount: Int
+    public let failedItems: [(url: URL, reason: String)]
+    public let needsFullDiskAccess: Bool
+    public let needsAppManagementPermission: Bool
+    public let remainingRecord: RecentlyDeletedApp?
+}
+
+public struct TrashReconcileResult: Sendable {
+    public let records: [RecentlyDeletedApp]
+    public let trashAccessBlocked: Bool
+}
+
+// MARK: - Recently Deleted Persistence & Bin Reconciliation ----------------------
+
+public enum AppCleanseTrashStore {
+    public static var defaultDirectory: URL {
+        let dir = ShelfPaths.support.appendingPathComponent("Deletr", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func manifestURL(in dir: URL) -> URL {
+        dir.appendingPathComponent("recently_deleted.json")
+    }
+
+    private static func iconsDir(in dir: URL) -> URL {
+        dir.appendingPathComponent("icons", isDirectory: true)
+    }
+
+    /// Captures a crisp 64×64 PNG snapshot of an app's icon *before* it is moved to the Bin.
+    @MainActor
+    public static func captureAppIconPNG(for appURL: URL) -> Data? {
+        let img = NSWorkspace.shared.icon(forFile: appURL.path)
+        let targetSize = NSSize(width: 64, height: 64)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(targetSize.width),
+            pixelsHigh: Int(targetSize.height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = targetSize
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        img.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    public static func iconImage(for record: RecentlyDeletedApp, in dir: URL = defaultDirectory) -> NSImage? {
+        guard let name = record.iconFileName else { return nil }
+        let url = iconsDir(in: dir).appendingPathComponent(name)
+        return NSImage(contentsOf: url)
+    }
+
+    public static func load(in dir: URL = defaultDirectory) -> [RecentlyDeletedApp] {
+        let url = manifestURL(in: dir)
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([RecentlyDeletedApp].self, from: data)) ?? []
+    }
+
+    public static func save(_ records: [RecentlyDeletedApp], in dir: URL = defaultDirectory) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(records) {
+            try? data.write(to: manifestURL(in: dir), options: .atomic)
+        }
+    }
+
+    @discardableResult
+    public static func addRecord(
+        appName: String,
+        bundleID: String,
+        iconPNG: Data?,
+        trashedItems: [TrashedArtifactRecord],
+        permanentlyRemovedCount: Int,
+        in dir: URL = defaultDirectory
+    ) -> RecentlyDeletedApp? {
+        guard !trashedItems.isEmpty else { return nil }
+        let id = UUID()
+        var iconFileName: String? = nil
+        if let iconPNG {
+            let iDir = iconsDir(in: dir)
+            try? FileManager.default.createDirectory(at: iDir, withIntermediateDirectories: true)
+            let name = "\(id.uuidString).png"
+            if (try? iconPNG.write(to: iDir.appendingPathComponent(name), options: .atomic)) != nil {
+                iconFileName = name
+            }
+        }
+        let rec = RecentlyDeletedApp(
+            id: id,
+            appName: appName,
+            bundleID: bundleID,
+            deletedAt: Date(),
+            iconFileName: iconFileName,
+            trashedItems: trashedItems,
+            permanentlyRemovedCount: permanentlyRemovedCount
+        )
+        var current = load(in: dir)
+        current.insert(rec, at: 0)
+        save(current, in: dir)
+        return rec
+    }
+
+    public static func removeRecord(id: UUID, in dir: URL = defaultDirectory) {
+        var current = load(in: dir)
+        if let idx = current.firstIndex(where: { $0.id == id }) {
+            let removed = current.remove(at: idx)
+            deleteIcon(for: removed, in: dir)
+            save(current, in: dir)
+        }
+    }
+
+    public static func updateRecord(_ updated: RecentlyDeletedApp, in dir: URL = defaultDirectory) {
+        var current = load(in: dir)
+        if let idx = current.firstIndex(where: { $0.id == updated.id }) {
+            if updated.trashedItems.isEmpty {
+                let removed = current.remove(at: idx)
+                deleteIcon(for: removed, in: dir)
+            } else {
+                current[idx] = updated
+            }
+            save(current, in: dir)
+        }
+    }
+
+    /// Checks every stored item against the Bin (`lstat`).
+    /// - Removes items that are confirmed gone (`ENOENT`, e.g., Bin emptied or manually removed).
+    /// - Preserves items if TCC blocks inspecting `~/.Trash` (`EPERM` / `EACCES`) and reports `trashAccessBlocked = true`.
+    public static func reconcileWithTrash(in dir: URL = defaultDirectory) -> TrashReconcileResult {
+        let original = load(in: dir)
+        guard !original.isEmpty else {
+            return TrashReconcileResult(records: [], trashAccessBlocked: false)
+        }
+
+        var kept: [RecentlyDeletedApp] = []
+        var changed = false
+        var trashBlocked = false
+
+        for var rec in original {
+            var remainingItems: [TrashedArtifactRecord] = []
+            for item in rec.trashedItems {
+                var st = stat()
+                if lstat(item.trashedPath, &st) == 0 {
+                    remainingItems.append(item)
+                } else {
+                    let err = errno
+                    if err == ENOENT || err == ENOTDIR {
+                        // Confirmed removed from the Bin
+                        changed = true
+                    } else if err == EPERM || err == EACCES {
+                        // TCC blocked reading ~/.Trash — keep record so we don't falsely wipe it
+                        trashBlocked = true
+                        remainingItems.append(item)
+                    } else {
+                        remainingItems.append(item)
+                    }
+                }
+            }
+
+            if remainingItems.isEmpty {
+                deleteIcon(for: rec, in: dir)
+                changed = true
+            } else {
+                if remainingItems.count != rec.trashedItems.count {
+                    rec.trashedItems = remainingItems
+                    changed = true
+                }
+                kept.append(rec)
+            }
+        }
+
+        if changed {
+            save(kept, in: dir)
+        }
+        return TrashReconcileResult(records: kept, trashAccessBlocked: trashBlocked)
+    }
+
+    private static func deleteIcon(for record: RecentlyDeletedApp, in dir: URL) {
+        guard let name = record.iconFileName else { return }
+        try? FileManager.default.removeItem(at: iconsDir(in: dir).appendingPathComponent(name))
+    }
 }
 
 // MARK: - Deep Scanner & Permission-Smart Remover --------------------------------
 
 public enum AppCleanseEngine {
 
-    /// Strict matching tokens extracted from an app bundle's Info.plist, helper binaries, and entitlements.
+    /// Strict + related matching tokens extracted from an app bundle's Info.plist, helper binaries, and entitlements.
     public struct MatchProfile: Sendable {
         public let bundleID: String
         public let exactIdentifiers: Set<String>     // bundleID, helper IDs, app group IDs
-        public let exactNames: Set<String>           // app name / display name (len >= 4)
+        public let exactNames: Set<String>           // app name / display name / executable
+        public let relatedIdentifiers: Set<String>   // stripped version/edition bundle IDs
+        public let relatedBaseNames: Set<String>     // stripped version/edition app names (e.g. "4k video downloader", "4k")
+        public let bundleVendorTokens: Set<String>   // non-generic org segment from bundle ID (e.g. "openmedia")
+
+        public init(
+            bundleID: String,
+            exactIdentifiers: Set<String>,
+            exactNames: Set<String>,
+            relatedIdentifiers: Set<String> = [],
+            relatedBaseNames: Set<String> = [],
+            bundleVendorTokens: Set<String> = []
+        ) {
+            self.bundleID = bundleID
+            self.exactIdentifiers = exactIdentifiers
+            self.exactNames = exactNames
+            self.relatedIdentifiers = relatedIdentifiers
+            self.relatedBaseNames = relatedBaseNames
+            self.bundleVendorTokens = bundleVendorTokens
+        }
     }
+
+    /// Injectable directory roots so unit tests can run full end-to-end filesystem scans safely in `/tmp`.
+    public struct ScanRoots: Sendable {
+        public let homeDirectory: URL
+        public let systemLibrary: URL
+        public let applicationsDirs: [URL]
+        public let darwinUserCacheDir: URL?
+
+        public init(
+            homeDirectory: URL,
+            systemLibrary: URL,
+            applicationsDirs: [URL],
+            darwinUserCacheDir: URL?
+        ) {
+            self.homeDirectory = homeDirectory
+            self.systemLibrary = systemLibrary
+            self.applicationsDirs = applicationsDirs
+            self.darwinUserCacheDir = darwinUserCacheDir
+        }
+
+        public static var live: ScanRoots {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            var darwinCache: URL? = nil
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+            if confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count) > 0 {
+                darwinCache = URL(fileURLWithPath: String(cString: buf))
+            }
+            return ScanRoots(
+                homeDirectory: home,
+                systemLibrary: URL(fileURLWithPath: "/Library"),
+                applicationsDirs: [
+                    URL(fileURLWithPath: "/Applications"),
+                    home.appendingPathComponent("Applications")
+                ],
+                darwinUserCacheDir: darwinCache
+            )
+        }
+    }
+
+    private static let genericVendorTokens: Set<String> = [
+        "com", "org", "net", "io", "app", "mac", "apple", "local", "dev", "me", "co",
+        "software", "apps", "tools", "studio", "labs", "inc", "llc", "ltd", "gmbh"
+    ]
+
+    private static let editionWordSuffixes: [String] = [
+        "plus", "pro", "lite", "free", "beta", "alpha", "next",
+        "classic", "legacy", "enterprise", "express", "edition", "hd", "ce", "se"
+    ]
+
+    /// System/large subdirectories in Application Support / Caches that should never be traversed at depth 2.
+    private static let skippedVendorSubdirs: Set<String> = [
+        "apple", "clouddocs", "crashreporter", "mobilesync", "fileprovider",
+        "addressbook", "knowledge", "callhistorydb", "dock", "syncservices",
+        "caches", "metadata", "icloud", "cef", "diagnosticpipeline", "coreduet",
+        "homekit", "spotlight", "siri", "tips", "weather", "safari", "mail"
+    ]
 
     /// Safety guard: never allow cleansing macOS system apps in `/System/Applications`.
     public static func isSystemApp(_ url: URL) -> Bool {
@@ -77,12 +429,78 @@ public enum AppCleanseEngine {
         return path.hasPrefix("/System/") || path.hasPrefix("/usr/")
     }
 
+    /// Strips trailing edition/version markers (e.g. `+`, `Plus`, `Pro`, `2`, `2025`, `v2`) to derive a base stem.
+    public static func stripEditionAndVersion(_ raw: String) -> [String] {
+        let original = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !original.isEmpty else { return [] }
+        var stems: Set<String> = []
+
+        func peel(_ input: String) -> String {
+            var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasSuffix("+") {
+                s.removeLast()
+                s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // Strip trailing whitespace-delimited version numbers (" 2", " 3.0", " v2", " 2025") or edition words (" pro", " plus")
+            var changed = true
+            while changed {
+                changed = false
+                for suffix in editionWordSuffixes {
+                    for sep in [" ", "-", "_", "."] {
+                        if s.hasSuffix(sep + suffix), s.count > suffix.count + sep.count + 1 {
+                            s = String(s.dropLast(suffix.count + sep.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            changed = true
+                        }
+                    }
+                    // Also handle concatenated suffix like "4kvideodownloaderplus" -> "4kvideodownloader"
+                    if s.hasSuffix(suffix), s.count >= suffix.count + 4 {
+                        s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        changed = true
+                    }
+                }
+                // Trailing space/dash/v + digits (e.g. "app 2", "app v3", "app-2025")
+                if let range = s.range(of: #"[\s\-_]+v?\d+(\.\d+)*$"#, options: .regularExpression) {
+                    let candidate = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if candidate.count >= 2 {
+                        s = candidate
+                        changed = true
+                    }
+                }
+                // Trailing digits directly attached to a letter (e.g. "4k2" -> "4k", "coolapp2" -> "coolapp")
+                if let range = s.range(of: #"(?<=[a-z])\d+$"#, options: .regularExpression) {
+                    let candidate = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if candidate.count >= 2 {
+                        s = candidate
+                        changed = true
+                    }
+                }
+                while s.hasSuffix("+") {
+                    s.removeLast()
+                    s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    changed = true
+                }
+            }
+            return s
+        }
+
+        let peeled = peel(original)
+        if peeled != original && peeled.count >= 2 {
+            stems.insert(peeled)
+            let noSpaces = peeled.replacingOccurrences(of: " ", with: "")
+            if noSpaces.count >= 2 && noSpaces != original {
+                stems.insert(noSpaces)
+            }
+        }
+        return Array(stems)
+    }
+
     public static func buildMatchProfile(for appURL: URL) async -> (name: String, bundleID: String, profile: MatchProfile) {
         let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
         let plist = (NSDictionary(contentsOf: plistURL) as? [String: Any]) ?? [:]
         let bundleID = (plist["CFBundleIdentifier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundleName = (plist["CFBundleName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = (plist["CFBundleDisplayName"] as? String)
-            ?? (plist["CFBundleName"] as? String)
+            ?? (bundleName.isEmpty ? nil : bundleName)
             ?? appURL.deletingPathExtension().lastPathComponent
         let executable = plist["CFBundleExecutable"] as? String ?? ""
 
@@ -94,7 +512,7 @@ public enum AppCleanseEngine {
             for k in helpers.keys where !k.isEmpty { ids.insert(k.lowercased()) }
         }
 
-        // Embedded LoginItems & XPCServices bundle IDs
+        // Embedded LoginItems, XPCServices & SystemExtensions bundle IDs
         let fm = FileManager.default
         for sub in ["Contents/Library/LoginItems", "Contents/XPCServices", "Contents/Library/SystemExtensions"] {
             let dir = appURL.appendingPathComponent(sub)
@@ -120,20 +538,62 @@ public enum AppCleanseEngine {
         }
 
         var names: Set<String> = []
-        for raw in [displayName, appURL.deletingPathExtension().lastPathComponent, executable] {
+        let rawNameCandidates = [displayName, bundleName, appURL.deletingPathExtension().lastPathComponent, executable]
+        for raw in rawNameCandidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count >= 4 {
+            if trimmed.count >= 2 {
                 names.insert(trimmed.lowercased())
                 let noSpaces = trimmed.replacingOccurrences(of: " ", with: "").lowercased()
-                if noSpaces.count >= 4 { names.insert(noSpaces) }
+                if noSpaces.count >= 2 { names.insert(noSpaces) }
             }
         }
 
-        return (displayName, bundleID, MatchProfile(bundleID: bundleID, exactIdentifiers: ids, exactNames: names))
+        // Related stripped base names (for catching older versions & edition siblings like 4K vs 4K2 or 4K Video Downloader+ vs 4K Video Downloader)
+        var relatedNames: Set<String> = []
+        for raw in rawNameCandidates where !raw.isEmpty {
+            for stem in stripEditionAndVersion(raw) where !names.contains(stem) {
+                relatedNames.insert(stem)
+            }
+        }
+
+        // Related stripped bundle IDs (e.g. com.openmedia.4kvideodownloaderplus -> com.openmedia.4kvideodownloader)
+        var relatedIDs: Set<String> = []
+        var vendorTokens: Set<String> = []
+        if !bundleID.isEmpty {
+            let parts = bundleID.lowercased().split(separator: ".").map(String.init)
+            if parts.count >= 3 {
+                let org = parts[1]
+                if org.count >= 4 && !genericVendorTokens.contains(org) {
+                    vendorTokens.insert(org)
+                }
+                if let last = parts.last {
+                    let prefix = parts.dropLast().joined(separator: ".")
+                    for stem in stripEditionAndVersion(last) {
+                        let candidate = "\(prefix).\(stem)"
+                        if !ids.contains(candidate) && candidate.count >= 5 {
+                            relatedIDs.insert(candidate)
+                        }
+                    }
+                }
+            }
+        }
+
+        return (
+            displayName,
+            bundleID,
+            MatchProfile(
+                bundleID: bundleID,
+                exactIdentifiers: ids,
+                exactNames: names,
+                relatedIdentifiers: relatedIDs,
+                relatedBaseNames: relatedNames,
+                bundleVendorTokens: vendorTokens
+            )
+        )
     }
 
-    /// Strict matcher avoiding false positives on unrelated apps/system files.
-    public static func entryMatches(_ entryName: String, profile: MatchProfile) -> Bool {
+    /// Strict direct matcher avoiding false positives on unrelated apps/system files.
+    public static func entryMatches(_ entryName: String, profile: MatchProfile, isCrashReportDir: Bool = false) -> Bool {
         let lower = entryName.lowercased()
         let stem = (entryName as NSString).deletingPathExtension.lowercased()
 
@@ -146,15 +606,210 @@ public enum AppCleanseEngine {
         }
 
         // 2. Exact match on app name (e.g. `~/Library/Application Support/Slack` or `Slack.plist`)
+        //    plus vendor-prefixed plists (e.g. `com.4kdownload.4K Video Downloader+.plist`)
         for name in profile.exactNames {
             if lower == name || stem == name { return true }
+            if name.count >= 5 && stem.hasSuffix("." + name) { return true }
+            if isCrashReportDir && name.count >= 4 {
+                if lower.hasPrefix(name + "_") || lower.hasPrefix(name + "-") || lower.hasPrefix(name + ".") {
+                    return true
+                }
+            }
         }
 
         return false
     }
 
-    /// Deeply scans all user & system Library locations, caches, containers, helpers, and launch agents/daemons.
-    public static func scan(appURL: URL) async -> AppScanResult {
+    /// Evaluates whether a filesystem entry is a plausible older version, edition sibling, or shared vendor file.
+    /// Returns a plain-English reason if matched, or `nil`.
+    public static func relatedMatchReason(
+        for entryName: String,
+        profile: MatchProfile,
+        discoveredVendorPrefixes: Set<String>
+    ) -> String? {
+        let lower = entryName.lowercased()
+        let stem = (entryName as NSString).deletingPathExtension.lowercased()
+
+        // 1. Related / stripped bundle ID (e.g. `com.openmedia.4kvideodownloader` when uninstalling `...plus`)
+        for rid in profile.relatedIdentifiers where rid.count >= 5 {
+            if lower == rid || stem == rid
+                || lower.hasPrefix(rid + ".") || lower.hasPrefix(rid + "-") || lower.hasPrefix(rid + "_")
+                || lower.hasSuffix("." + rid) {
+                return "Matches an older or related version's bundle ID"
+            }
+        }
+
+        // 2. Bundle ID prefix sibling (e.g. `com.vendor.4k` vs `com.vendor.4k2` or `com.vendor.app` vs `com.vendor.app2`)
+        if !profile.bundleID.isEmpty {
+            let lowerBID = profile.bundleID.lowercased()
+            if lowerBID.count >= 5, isVersionOrEditionVariant(candidate: stem, of: lowerBID) || isVersionOrEditionVariant(candidate: lower, of: lowerBID) {
+                return "Matches a differently versioned bundle ID"
+            }
+        }
+
+        // 3. Stripped base name match (e.g. `4K Video Downloader` when uninstalling `4K Video Downloader+`)
+        for base in profile.relatedBaseNames {
+            if base.count >= 4 {
+                if lower == base || stem == base || stem.hasSuffix("." + base) {
+                    return "Similarly named — likely an older or related version"
+                }
+                if isVersionOrEditionVariant(candidate: stem, of: base) || isVersionOrEditionVariant(candidate: lower, of: base) {
+                    return "Similarly named — likely an older or related version"
+                }
+            } else if base.count >= 2 {
+                // Short names like "4k" -> only match exact equality or `com.<vendor>.4k` to avoid false positives
+                if lower == base || stem == base || stem.hasSuffix("." + base) {
+                    return "Similarly named — may belong to an older or related version"
+                }
+            }
+        }
+
+        // 4. Forward version/edition variant of an exact name (e.g. uninstalling "4K" when "4K2" or "4K+" exists,
+        //    or uninstalling "App" when "App 2" / "App Pro" exists)
+        for exact in profile.exactNames {
+            if exact.count >= 4 {
+                if isVersionOrEditionVariant(candidate: stem, of: exact) || isVersionOrEditionVariant(candidate: lower, of: exact) {
+                    return "Similarly named — may belong to another version"
+                }
+                if let dotRange = stem.range(of: ".", options: .backwards) {
+                    let afterDot = String(stem[dotRange.upperBound...])
+                    if isVersionOrEditionVariant(candidate: afterDot, of: exact) {
+                        return "Similarly named preference — may belong to another version"
+                    }
+                }
+            } else if exact.count >= 2 {
+                // Short exact name like "4k": match strict digit/`+` suffix like "4k2", "4k+", "4k 2" (not arbitrary words)
+                if isStrictShortVersionVariant(candidate: stem, of: exact) || isStrictShortVersionVariant(candidate: lower, of: exact) {
+                    return "Similarly named — may belong to another version"
+                }
+            }
+        }
+
+        // 5. Discovered vendor prefix (e.g. `com.4kdownload.Applications.plist` after Pass 1 found `4kdownload.com/` or `com.4kdownload.<AppName>.plist`)
+        for vp in discoveredVendorPrefixes where vp.count >= 5 {
+            if lower.hasPrefix(vp + ".") || stem == vp || lower == vp {
+                return "Shared \(vp) vendor file"
+            }
+        }
+
+        return nil
+    }
+
+    /// True if `candidate` equals `base` plus ONLY a version number or edition suffix (e.g. `"coolapp 2"`, `"coolapp+"`, `"coolapp pro"`).
+    /// Rejects unrelated suffixes like `"coolappotherthing"`.
+    private static func isVersionOrEditionVariant(candidate: String, of base: String) -> Bool {
+        guard candidate != base, candidate.hasPrefix(base) else { return false }
+        let tail = String(candidate.dropFirst(base.count))
+        if tail.isEmpty { return false }
+        // Pure `+` or digits ("4k video downloader+", "coolapp2")
+        if tail.range(of: #"^(\++|[\s\-_]*v?\d+(\.\d+)*)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        // Known edition suffix (" pro", " plus", " lite", "plus", etc.)
+        let trimmedTail = tail.trimmingCharacters(in: CharacterSet(charactersIn: " -_."))
+        if editionWordSuffixes.contains(trimmedTail) {
+            return true
+        }
+        return false
+    }
+
+    /// Stricter variant check for short names (2–3 chars like `"4k"`): allows `"4k2"`, `"4k 2"`, `"4k+"`, `"4k pro"`.
+    private static func isStrictShortVersionVariant(candidate: String, of base: String) -> Bool {
+        guard candidate != base, candidate.hasPrefix(base) else { return false }
+        let tail = String(candidate.dropFirst(base.count))
+        if tail.range(of: #"^(\++|[\s\-_]?\d+(\.\d+)*)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        for suffix in ["plus", "pro", "lite", "beta"] {
+            if tail == " " + suffix || tail == "-" + suffix {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts reverse-DNS / vendor prefix from a vendor-prefixed plist stem like `com.4kdownload.4K Video Downloader+`.
+    private static func extractVendorPrefix(fromMatchedPlist entryName: String, profile: MatchProfile) -> String? {
+        let stem = (entryName as NSString).deletingPathExtension.lowercased()
+        for name in profile.exactNames where name.count >= 5 && stem.hasSuffix("." + name) {
+            let prefix = String(stem.dropLast(name.count + 1))
+            let parts = prefix.split(separator: ".").map(String.init)
+            if parts.count >= 2, let org = parts.last, org.count >= 4, !genericVendorTokens.contains(org) {
+                return prefix
+            }
+        }
+        return nil
+    }
+
+    /// Extracts vendor reverse-DNS prefix from a vendor folder name like `4kdownload.com` -> `com.4kdownload`.
+    private static func vendorPrefixFromFolderName(_ folderName: String) -> String? {
+        let lower = folderName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = lower.split(separator: ".").map(String.init)
+        if parts.count == 2 {
+            // e.g. "4kdownload.com" -> "com.4kdownload"
+            let first = parts[0], second = parts[1]
+            if ["com", "org", "net", "io", "app", "co", "dev"].contains(second),
+               first.count >= 4, !genericVendorTokens.contains(first) {
+                return "\(second).\(first)"
+            }
+            if ["com", "org", "net", "io", "app", "co", "dev"].contains(first),
+               second.count >= 4, !genericVendorTokens.contains(second) {
+                return lower
+            }
+        }
+        return nil
+    }
+
+    /// Collects names and bundle IDs of other currently installed `.app` bundles so related suggestions
+    /// never accidentally propose removing another installed application's files.
+    private static func installedOtherApps(excluding targetApp: URL, in appDirs: [URL]) -> (names: Set<String>, bundleIDs: Set<String>) {
+        let fm = FileManager.default
+        let targetPath = targetApp.standardizedFileURL.path
+        var names: Set<String> = []
+        var bundleIDs: Set<String> = []
+
+        for dir in appDirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for item in items where item.pathExtension.lowercased() == "app" {
+                let stdPath = item.standardizedFileURL.path
+                if stdPath == targetPath { continue }
+                let stem = item.deletingPathExtension().lastPathComponent.lowercased()
+                if !stem.isEmpty { names.insert(stem) }
+                let plistURL = item.appendingPathComponent("Contents/Info.plist")
+                if let plist = NSDictionary(contentsOf: plistURL) as? [String: Any] {
+                    if let bid = (plist["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !bid.isEmpty {
+                        bundleIDs.insert(bid)
+                    }
+                    if let dn = (plist["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !dn.isEmpty {
+                        names.insert(dn)
+                    }
+                    if let bn = (plist["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !bn.isEmpty {
+                        names.insert(bn)
+                    }
+                }
+            }
+        }
+        return (names, bundleIDs)
+    }
+
+    private static func matchesInstalledOtherApp(_ entryName: String, otherNames: Set<String>, otherBundleIDs: Set<String>) -> Bool {
+        let lower = entryName.lowercased()
+        let stem = (entryName as NSString).deletingPathExtension.lowercased()
+        if otherNames.contains(lower) || otherNames.contains(stem) { return true }
+        for bid in otherBundleIDs where bid.count >= 5 {
+            if lower == bid || stem == bid || lower.hasPrefix(bid + ".") || lower.hasSuffix("." + bid) {
+                return true
+            }
+        }
+        for name in otherNames where name.count >= 5 {
+            if stem.hasSuffix("." + name) { return true }
+        }
+        return false
+    }
+
+    /// Deeply scans all user & system Library locations (including 2-level vendor subfolders and CrashReporter),
+    /// returning Direct matches (checked by default) and Possibly Related / Old Version matches (unchecked by default).
+    public static func scan(appURL: URL, roots: ScanRoots = .live) async -> AppScanResult {
         let stdApp = appURL.standardizedFileURL
         let (appName, bundleID, profile) = await buildMatchProfile(for: stdApp)
         let running = await MainActor.run {
@@ -169,13 +824,20 @@ public enum AppCleanseEngine {
         }
 
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+        let home = roots.homeDirectory
+        let sysLib = roots.systemLibrary
+        let otherInstalled = installedOtherApps(excluding: stdApp, in: roots.applicationsDirs)
 
         var seenPaths: Set<String> = []
         var found: [AppArtifact] = []
         var blockedCount = 0
 
-        func addArtifact(_ url: URL, category: AppArtifactCategory) {
+        func addArtifact(
+            _ url: URL,
+            category: AppArtifactCategory,
+            confidence: AppArtifactConfidence = .direct,
+            reason: String? = nil
+        ) {
             let std = url.standardizedFileURL
             guard !seenPaths.contains(std.path) else { return }
             seenPaths.insert(std.path)
@@ -183,61 +845,117 @@ public enum AppCleanseEngine {
             let selfWritable = fm.isWritableFile(atPath: std.path)
             let needsAdmin = std.path.hasPrefix("/Library") || !parentWritable || !selfWritable
             let size = directorySize(std)
-            found.append(AppArtifact(url: std, category: category, sizeBytes: size, requiresAdmin: needsAdmin))
+            found.append(AppArtifact(
+                url: std,
+                category: category,
+                sizeBytes: size,
+                requiresAdmin: needsAdmin,
+                confidence: confidence,
+                matchReason: reason
+            ))
         }
 
         // Always include the .app bundle itself first
-        addArtifact(stdApp, category: .appBundle)
+        addArtifact(stdApp, category: .appBundle, confidence: .direct)
 
-        let searchDirs: [(URL, AppArtifactCategory)] = [
-            // User Library
-            (home.appendingPathComponent("Library/Application Support"), .userData),
-            (home.appendingPathComponent("Library/Caches"), .userData),
-            (home.appendingPathComponent("Library/Containers"), .userData),
-            (home.appendingPathComponent("Library/Group Containers"), .userData),
-            (home.appendingPathComponent("Library/HTTPStorages"), .userData),
-            (home.appendingPathComponent("Library/WebKit"), .userData),
-            (home.appendingPathComponent("Library/Cookies"), .userData),
-            (home.appendingPathComponent("Library/Logs"), .userData),
-            (home.appendingPathComponent("Library/Application Scripts"), .userData),
-            (home.appendingPathComponent("Library/Preferences"), .preferences),
-            (home.appendingPathComponent("Library/Preferences/ByHost"), .preferences),
-            (home.appendingPathComponent("Library/Saved Application State"), .preferences),
-            (home.appendingPathComponent("Library/LaunchAgents"), .launchHelpers),
-            (home.appendingPathComponent("Library/Contextual Menu Items"), .launchHelpers),
-            (home.appendingPathComponent("Library/QuickLook"), .launchHelpers),
-            (home.appendingPathComponent("Library/Internet Plug-Ins"), .launchHelpers),
-            (home.appendingPathComponent("Library/PreferencePanes"), .launchHelpers),
-            (home.appendingPathComponent("Library/Services"), .launchHelpers),
-            (home.appendingPathComponent("Library/Audio/Plug-Ins"), .launchHelpers),
-            // System Library (often missed by AppCleaner or fails silently!)
-            (URL(fileURLWithPath: "/Library/Application Support"), .systemAdmin),
-            (URL(fileURLWithPath: "/Library/Caches"), .systemAdmin),
-            (URL(fileURLWithPath: "/Library/Preferences"), .systemAdmin),
-            (URL(fileURLWithPath: "/Library/Logs"), .systemAdmin),
-            (URL(fileURLWithPath: "/Library/LaunchAgents"), .launchHelpers),
-            (URL(fileURLWithPath: "/Library/LaunchDaemons"), .launchHelpers),
-            (URL(fileURLWithPath: "/Library/PrivilegedHelperTools"), .launchHelpers),
-            (URL(fileURLWithPath: "/Library/Internet Plug-Ins"), .systemAdmin),
-            (URL(fileURLWithPath: "/Library/Audio/Plug-Ins"), .systemAdmin)
-        ]
-
-        // Include Darwin user cache directory (/var/folders/...)
-        var allSearchDirs = searchDirs
-        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
-        if confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count) > 0 {
-            let darwinCache = URL(fileURLWithPath: String(cString: buf))
-            allSearchDirs.append((darwinCache, .userData))
+        struct SearchDir {
+            let url: URL
+            let category: AppArtifactCategory
+            let scanVendorSubdirs: Bool
+            let isCrashReportDir: Bool
         }
 
-        for (dir, category) in allSearchDirs {
+        var allSearchDirs: [SearchDir] = [
+            // User Library
+            SearchDir(url: home.appendingPathComponent("Library/Application Support"), category: .userData, scanVendorSubdirs: true, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Application Support/CrashReporter"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: true),
+            SearchDir(url: home.appendingPathComponent("Library/Caches"), category: .userData, scanVendorSubdirs: true, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Containers"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Group Containers"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/HTTPStorages"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/WebKit"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Cookies"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Logs"), category: .userData, scanVendorSubdirs: true, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Logs/DiagnosticReports"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: true),
+            SearchDir(url: home.appendingPathComponent("Library/Application Scripts"), category: .userData, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Preferences"), category: .preferences, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Preferences/ByHost"), category: .preferences, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Saved Application State"), category: .preferences, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/LaunchAgents"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Contextual Menu Items"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/QuickLook"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Internet Plug-Ins"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/PreferencePanes"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Services"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: home.appendingPathComponent("Library/Audio/Plug-Ins"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            // System Library
+            SearchDir(url: sysLib.appendingPathComponent("Application Support"), category: .systemAdmin, scanVendorSubdirs: true, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Caches"), category: .systemAdmin, scanVendorSubdirs: true, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Preferences"), category: .systemAdmin, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Logs"), category: .systemAdmin, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Logs/DiagnosticReports"), category: .systemAdmin, scanVendorSubdirs: false, isCrashReportDir: true),
+            SearchDir(url: sysLib.appendingPathComponent("LaunchAgents"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("LaunchDaemons"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("PrivilegedHelperTools"), category: .launchHelpers, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Internet Plug-Ins"), category: .systemAdmin, scanVendorSubdirs: false, isCrashReportDir: false),
+            SearchDir(url: sysLib.appendingPathComponent("Audio/Plug-Ins"), category: .systemAdmin, scanVendorSubdirs: false, isCrashReportDir: false)
+        ]
+
+        if let darwinCache = roots.darwinUserCacheDir {
+            allSearchDirs.append(SearchDir(url: darwinCache, category: .userData, scanVendorSubdirs: false, isCrashReportDir: false))
+        }
+
+        // Cache depth-1 listings so Pass 2 doesn't re-read directories from disk
+        var cachedEntries: [(dir: SearchDir, entries: [URL])] = []
+        var discoveredVendorDirs: [(url: URL, category: AppArtifactCategory, vendorName: String)] = []
+        var discoveredVendorPrefixes: Set<String> = []
+
+        // PASS 1: Direct matches (depth 1 + depth 2 vendor folders)
+        for sdir in allSearchDirs {
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard fm.fileExists(atPath: sdir.url.path, isDirectory: &isDir), isDir.boolValue else { continue }
             do {
-                let entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsSubdirectoryDescendants])
+                let entries = try fm.contentsOfDirectory(
+                    at: sdir.url,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+                cachedEntries.append((sdir, entries))
+
                 for entry in entries {
-                    if entryMatches(entry.lastPathComponent, profile: profile) {
-                        addArtifact(entry, category: category)
+                    let name = entry.lastPathComponent
+                    if entryMatches(name, profile: profile, isCrashReportDir: sdir.isCrashReportDir) {
+                        addArtifact(entry, category: sdir.category, confidence: .direct)
+                        if let vp = extractVendorPrefix(fromMatchedPlist: name, profile: profile) {
+                            discoveredVendorPrefixes.insert(vp)
+                        }
+                        continue
+                    }
+
+                    // Depth-2 vendor folder scan (e.g. `Application Support/4kdownload.com/4K Video Downloader+`)
+                    if sdir.scanVendorSubdirs {
+                        let vals = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                        guard vals?.isDirectory == true, vals?.isSymbolicLink != true else { continue }
+                        let lowerName = name.lowercased()
+                        if lowerName.hasPrefix("com.apple.") || skippedVendorSubdirs.contains(lowerName) || lowerName.hasSuffix(".app") {
+                            continue
+                        }
+                        guard let children = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+                            continue
+                        }
+                        var matchedInside = false
+                        for child in children {
+                            if entryMatches(child.lastPathComponent, profile: profile, isCrashReportDir: false) {
+                                addArtifact(child, category: sdir.category, confidence: .direct)
+                                matchedInside = true
+                            }
+                        }
+                        if matchedInside {
+                            discoveredVendorDirs.append((entry, sdir.category, name))
+                            if let vp = vendorPrefixFromFolderName(name) {
+                                discoveredVendorPrefixes.insert(vp)
+                            }
+                        }
                     }
                 }
             } catch {
@@ -246,11 +964,81 @@ public enum AppCleanseEngine {
             }
         }
 
-        // Sort: App bundle first, then Launch Helpers, User Data, Preferences, System Admin (largest first within category)
+        // Check if another installed app shares any discovered vendor prefix so we don't suggest shared vendor prefs while another sibling app is installed
+        let safeVendorPrefixes = discoveredVendorPrefixes.filter { vp in
+            !otherInstalled.bundleIDs.contains(where: { $0.hasPrefix(vp + ".") })
+        }
+
+        // PASS 2: Possibly related / older version / shared vendor matches (unchecked by default)
+        // 2a. Sibling folders inside discovered vendor directories (e.g. `4kdownload.com/4K Video Downloader`)
+        for vdir in discoveredVendorDirs {
+            guard let children = try? fm.contentsOfDirectory(at: vdir.url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+                continue
+            }
+            for child in children {
+                let std = child.standardizedFileURL
+                if seenPaths.contains(std.path) { continue }
+                let childName = child.lastPathComponent
+                if matchesInstalledOtherApp(childName, otherNames: otherInstalled.names, otherBundleIDs: otherInstalled.bundleIDs) {
+                    continue
+                }
+                let reason = relatedMatchReason(for: childName, profile: profile, discoveredVendorPrefixes: safeVendorPrefixes)
+                    ?? "Inside shared \(vdir.vendorName) folder — may be an older or related version"
+                addArtifact(child, category: vdir.category, confidence: .related, reason: reason)
+            }
+        }
+
+        // 2b. Depth-1 & depth-2 related matches across all Library directories
+        for (sdir, entries) in cachedEntries {
+            for entry in entries {
+                let std = entry.standardizedFileURL
+                if seenPaths.contains(std.path) { continue }
+                let name = entry.lastPathComponent
+
+                if matchesInstalledOtherApp(name, otherNames: otherInstalled.names, otherBundleIDs: otherInstalled.bundleIDs) {
+                    continue
+                }
+
+                if let reason = relatedMatchReason(for: name, profile: profile, discoveredVendorPrefixes: safeVendorPrefixes) {
+                    addArtifact(entry, category: sdir.category, confidence: .related, reason: reason)
+                    continue
+                }
+
+                // Also check depth-2 inside vendor folders for related base names (e.g. uninstalling `4K2` while `vendor/4K` exists)
+                if sdir.scanVendorSubdirs {
+                    let vals = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard vals?.isDirectory == true, vals?.isSymbolicLink != true else { continue }
+                    let lowerName = name.lowercased()
+                    if lowerName.hasPrefix("com.apple.") || skippedVendorSubdirs.contains(lowerName) || lowerName.hasSuffix(".app") {
+                        continue
+                    }
+                    guard let children = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+                        continue
+                    }
+                    for child in children {
+                        let cStd = child.standardizedFileURL
+                        if seenPaths.contains(cStd.path) { continue }
+                        let cName = child.lastPathComponent
+                        if matchesInstalledOtherApp(cName, otherNames: otherInstalled.names, otherBundleIDs: otherInstalled.bundleIDs) {
+                            continue
+                        }
+                        if let reason = relatedMatchReason(for: cName, profile: profile, discoveredVendorPrefixes: []) {
+                            addArtifact(child, category: sdir.category, confidence: .related, reason: reason)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sort: Direct matches first (App bundle -> Launch Helpers -> User Data -> Preferences -> System Admin),
+        // then Related matches (largest first).
         let catOrder: [AppArtifactCategory: Int] = [
             .appBundle: 0, .launchHelpers: 1, .userData: 2, .preferences: 3, .systemAdmin: 4
         ]
         found.sort { a, b in
+            if a.confidence != b.confidence {
+                return a.confidence == .direct
+            }
             let ca = catOrder[a.category] ?? 9
             let cb = catOrder[b.category] ?? 9
             if ca != cb { return ca < cb }
@@ -268,12 +1056,19 @@ public enum AppCleanseEngine {
         )
     }
 
-    /// Removes selected artifacts: quits running app, unloads LaunchAgents/Daemons, trashes user items,
-    /// and batches all root-protected items into ONE single Touch ID / Admin prompt.
+    /// Removes selected artifacts: quits running app, unloads LaunchAgents/Daemons, trashes user items
+    /// (recording exact Bin destinations for Recover), and batches root-protected items into ONE Admin prompt.
     public static func remove(items: [AppArtifact], bundleID: String) async -> CleanseReport {
         let selected = items.filter(\.selected)
         guard !selected.isEmpty else {
-            return CleanseReport(removedCount: 0, freedBytes: 0, failedItems: [], needsAppManagementPermission: false)
+            return CleanseReport(
+                removedCount: 0,
+                freedBytes: 0,
+                failedItems: [],
+                needsAppManagementPermission: false,
+                trashedRecords: [],
+                permanentlyRemovedCount: 0
+            )
         }
 
         // 1. Gracefully quit running target app
@@ -297,8 +1092,10 @@ public enum AppCleanseEngine {
         var freedBytes: Int64 = 0
         var failed: [(URL, String)] = []
         var needsAdminBatch: [AppArtifact] = []
+        var trashedRecords: [TrashedArtifactRecord] = []
+        var permanentlyRemovedCount = 0
 
-        // 2. User-writable items → unload user LaunchAgents + move to Trash (reversible!)
+        // 2. User-writable items → unload user LaunchAgents + move to Bin (reversible!)
         for item in selected {
             if item.requiresAdmin {
                 needsAdminBatch.append(item)
@@ -312,9 +1109,18 @@ public enum AppCleanseEngine {
                 )
             }
             do {
-                try fm.trashItem(at: item.url, resultingItemURL: nil)
+                var resultingURL: NSURL?
+                try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
                 removedCount += 1
                 freedBytes += item.sizeBytes
+                if let dest = resultingURL as URL? {
+                    trashedRecords.append(TrashedArtifactRecord(
+                        originalPath: item.url.path,
+                        trashedPath: dest.standardizedFileURL.path,
+                        sizeBytes: item.sizeBytes,
+                        categoryRaw: item.category.rawValue
+                    ))
+                }
             } catch {
                 // Retry in the admin batch if a permission error occurred
                 needsAdminBatch.append(item)
@@ -352,6 +1158,7 @@ public enum AppCleanseEngine {
                 if !fm.fileExists(atPath: item.url.path) {
                     removedCount += 1
                     freedBytes += item.sizeBytes
+                    permanentlyRemovedCount += 1
                 } else {
                     if item.category == .appBundle { needsAppMgmt = true }
                     failed.append((item.url, "Protected by macOS permissions or SIP"))
@@ -359,12 +1166,119 @@ public enum AppCleanseEngine {
             }
         }
 
-        shelfLog("AppCleanse finished: removed \(removedCount) items (\(ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file))), \(failed.count) blocked", category: "AppCleanse")
+        shelfLog("AppCleanse finished: removed \(removedCount) items (\(ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file))), \(trashedRecords.count) in Bin, \(failed.count) blocked", category: "AppCleanse")
         return CleanseReport(
             removedCount: removedCount,
             freedBytes: freedBytes,
             failedItems: failed,
-            needsAppManagementPermission: needsAppMgmt
+            needsAppManagementPermission: needsAppMgmt,
+            trashedRecords: trashedRecords,
+            permanentlyRemovedCount: permanentlyRemovedCount
+        )
+    }
+
+    /// Restores every Bin item in a `RecentlyDeletedApp` back to its original path.
+    public static func recover(
+        _ record: RecentlyDeletedApp,
+        storeDir: URL = AppCleanseTrashStore.defaultDirectory
+    ) async -> RecoverReport {
+        let fm = FileManager.default
+        var restoredCount = 0
+        var failed: [(URL, String)] = []
+        var remainingItems: [TrashedArtifactRecord] = []
+        var needsFDA = false
+        var needsAppMgmt = false
+        var adminRetryBatch: [TrashedArtifactRecord] = []
+
+        for item in record.trashedItems {
+            let trashedURL = URL(fileURLWithPath: item.trashedPath)
+            let originalURL = URL(fileURLWithPath: item.originalPath)
+
+            var st = stat()
+            if lstat(trashedURL.path, &st) != 0 {
+                let err = errno
+                if err == ENOENT || err == ENOTDIR {
+                    // Already emptied from Bin; drop from record
+                    continue
+                } else if err == EPERM || err == EACCES {
+                    needsFDA = true
+                    remainingItems.append(item)
+                    failed.append((originalURL, "Full Disk Access needed to read items from your Bin"))
+                    continue
+                }
+            }
+
+            if fm.fileExists(atPath: originalURL.path) {
+                remainingItems.append(item)
+                failed.append((originalURL, "Already exists at destination"))
+                continue
+            }
+
+            let parent = originalURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parent.path) {
+                try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+
+            do {
+                try fm.moveItem(at: trashedURL, to: originalURL)
+                restoredCount += 1
+            } catch let err as NSError {
+                if originalURL.pathExtension.lowercased() == "app" || originalURL.path.hasPrefix("/Applications/") {
+                    adminRetryBatch.append(item)
+                } else {
+                    if err.code == NSFileReadNoPermissionError || err.code == EPERM || err.code == EACCES {
+                        needsFDA = true
+                    }
+                    remainingItems.append(item)
+                    failed.append((originalURL, err.localizedDescription))
+                }
+            }
+        }
+
+        // Retry moving back into `/Applications` with a single admin prompt if needed
+        if !adminRetryBatch.isEmpty {
+            let shellQuote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            let cmds = adminRetryBatch.map { item in
+                let parent = URL(fileURLWithPath: item.originalPath).deletingLastPathComponent().path
+                return "/bin/mkdir -p \(shellQuote(parent)) && /bin/mv \(shellQuote(item.trashedPath)) \(shellQuote(item.originalPath))"
+            }
+            let joined = cmds.joined(separator: "; ")
+            let appleScriptSafe = joined
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let osa = "do shell script \"\(appleScriptSafe)\" with administrator privileges"
+            _ = try? await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", osa], logCategory: "AppCleanse")
+
+            for item in adminRetryBatch {
+                let originalURL = URL(fileURLWithPath: item.originalPath)
+                if fm.fileExists(atPath: originalURL.path) {
+                    restoredCount += 1
+                } else {
+                    needsAppMgmt = true
+                    remainingItems.append(item)
+                    failed.append((originalURL, "macOS blocked restoring into \(originalURL.deletingLastPathComponent().path)"))
+                }
+            }
+        }
+
+        var updatedRecord: RecentlyDeletedApp? = nil
+        if remainingItems.isEmpty {
+            AppCleanseTrashStore.removeRecord(id: record.id, in: storeDir)
+        } else {
+            var next = record
+            next.trashedItems = remainingItems
+            AppCleanseTrashStore.updateRecord(next, in: storeDir)
+            updatedRecord = next
+        }
+
+        shelfLog("AppCleanse recover '\(record.appName)': restored \(restoredCount), failed \(failed.count)", category: "AppCleanse")
+        return RecoverReport(
+            appName: record.appName,
+            restoredCount: restoredCount,
+            failedItems: failed,
+            needsFullDiskAccess: needsFDA,
+            needsAppManagementPermission: needsAppMgmt,
+            remainingRecord: updatedRecord
         )
     }
 

@@ -63,17 +63,28 @@ public enum FeedbackReporter {
     public static func prefilledGitHubURL(
         category: FeedbackCategory,
         title: String,
-        body: String
+        body: String,
+        toolID: String? = nil
     ) -> URL? {
         var comps = URLComponents(string: "https://github.com/\(ShelfConfig.githubRepo)/issues/new")
         // Keep query comfortably under GitHub's ~8KB URL limit
         let cappedBody = body.count > 4500 ? String(body.prefix(4500)) + "\n…(truncated)" : body
+        var labels = [category.rawValue, "from-app"]
+        if let toolID = sanitizedToolID(toolID) {
+            labels.append("tool:\(toolID)")
+        }
         comps?.queryItems = [
-            URLQueryItem(name: "labels", value: "\(category.rawValue),from-app"),
+            URLQueryItem(name: "labels", value: labels.joined(separator: ",")),
             URLQueryItem(name: "title", value: title),
             URLQueryItem(name: "body", value: cappedBody)
         ]
         return comps?.url
+    }
+
+    public nonisolated static func sanitizedToolID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return clean.isEmpty ? nil : String(clean.prefix(48))
     }
 
     /// Sends directly to `ShelfConfig.feedbackEndpoint` if configured; otherwise opens a 1-click pre-filled GitHub Issue in the browser.
@@ -82,22 +93,28 @@ public enum FeedbackReporter {
         title: String,
         message: String,
         includeDiagnostics: Bool,
-        enabledTools: [String]
+        enabledTools: [String],
+        toolID: String? = nil
     ) async throws -> FeedbackSubmissionResult {
         let finalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "[\(category.title)] Feedback from Slop Shelf \(ShelfConfig.appVersion)"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = buildIssueBody(message: message, includeDiagnostics: includeDiagnostics, enabledTools: enabledTools)
+        let cleanToolID = sanitizedToolID(toolID)
 
         if let endpoint = ShelfConfig.feedbackEndpoint {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: [
+            var payload: [String: Any] = [
                 "title": finalTitle,
                 "body": body,
                 "category": category.rawValue
-            ])
+            ]
+            if let cleanToolID {
+                payload["toolID"] = cleanToolID
+            }
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, resp) = try await DependencyManager.quickSession.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw ShelfError("Feedback server returned an error. Falling back to GitHub in browser.")
@@ -107,7 +124,7 @@ public enum FeedbackReporter {
             return FeedbackSubmissionResult(openedInBrowser: false, issueURL: issueURL)
         }
 
-        guard let url = prefilledGitHubURL(category: category, title: finalTitle, body: body) else {
+        guard let url = prefilledGitHubURL(category: category, title: finalTitle, body: body, toolID: cleanToolID) else {
             throw ShelfError("Couldn't construct GitHub Issue URL.")
         }
         NSWorkspace.shared.open(url)

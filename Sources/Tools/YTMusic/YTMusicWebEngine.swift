@@ -131,7 +131,7 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
                 backing: .buffered,
                 defer: false
             )
-            win.title = "YouTube Music — Slop Shelf"
+            win.title = "Playr (YT) — Slop Shelf"
             win.isReleasedWhenClosed = false
             win.delegate = self
             win.collectionBehavior = [.moveToActiveSpace]

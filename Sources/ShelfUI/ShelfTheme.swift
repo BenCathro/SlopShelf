@@ -384,31 +384,219 @@ public struct ShelfCapsuleMenu<Items: View>: View {
     }
 }
 
+public enum ShelfBannerStyle: Equatable, Sendable {
+    case info
+    case success
+    case warning
+    case error
+
+    public var symbol: String {
+        switch self {
+        case .info: return "info.circle.fill"
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "exclamationmark.circle.fill"
+        }
+    }
+
+    public var accentColor: Color {
+        switch self {
+        case .info: return ShelfTheme.highlightBlue
+        case .success: return .green
+        case .warning: return .orange
+        case .error: return ShelfTheme.errorCoral
+        }
+    }
+
+    public var textColor: Color {
+        switch self {
+        case .error: return ShelfTheme.errorCoral
+        case .info, .success, .warning: return .white
+        }
+    }
+
+    public var backgroundFill: Color {
+        switch self {
+        case .info: return Color.blue.opacity(0.15)
+        case .success: return Color.green.opacity(0.14)
+        case .warning: return Color.orange.opacity(0.15)
+        case .error: return Color.red.opacity(0.14)
+        }
+    }
+
+    public var borderStroke: Color {
+        switch self {
+        case .info: return Color.blue.opacity(0.26)
+        case .success: return Color.green.opacity(0.25)
+        case .warning: return Color.orange.opacity(0.26)
+        case .error: return Color.red.opacity(0.26)
+        }
+    }
+}
+
+/// Consistent inline notification banner (info, success, warning, error) with a built-in dismiss button.
+public struct ShelfBanner<Trailing: View, Footer: View>: View {
+    public let message: String
+    public let style: ShelfBannerStyle
+    public var symbol: String?
+    public var monospaced: Bool
+    public var lineLimit: Int?
+    public var dismissLabel: String
+    public var onDismiss: (() -> Void)?
+    @ViewBuilder public let trailing: () -> Trailing
+    @ViewBuilder public let footer: () -> Footer
+
+    public init(
+        _ message: String,
+        style: ShelfBannerStyle = .info,
+        symbol: String? = nil,
+        monospaced: Bool = false,
+        lineLimit: Int? = nil,
+        dismissLabel: String = "Dismiss notification",
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder footer: @escaping () -> Footer
+    ) {
+        self.message = message
+        self.style = style
+        self.symbol = symbol
+        self.monospaced = monospaced
+        self.lineLimit = lineLimit
+        self.dismissLabel = dismissLabel
+        self.onDismiss = onDismiss
+        self.trailing = trailing
+        self.footer = footer
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol ?? style.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(style.accentColor)
+                    .padding(.top, 1.5)
+
+                Text(message)
+                    .font(monospaced ? .system(size: 11.5, design: .monospaced) : .system(size: 11.5, weight: .medium))
+                    .foregroundColor(style.textColor)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(lineLimit)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                trailing()
+
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(ShelfPressStyle())
+                    .help(dismissLabel)
+                    .accessibilityLabel(dismissLabel)
+                }
+            }
+
+            footer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(style.backgroundFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(style.borderStroke, lineWidth: 0.75)
+        )
+    }
+}
+
+public extension ShelfBanner where Trailing == EmptyView, Footer == EmptyView {
+    init(
+        _ message: String,
+        style: ShelfBannerStyle = .info,
+        symbol: String? = nil,
+        monospaced: Bool = false,
+        lineLimit: Int? = nil,
+        dismissLabel: String = "Dismiss notification",
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.init(
+            message,
+            style: style,
+            symbol: symbol,
+            monospaced: monospaced,
+            lineLimit: lineLimit,
+            dismissLabel: dismissLabel,
+            onDismiss: onDismiss,
+            trailing: { EmptyView() },
+            footer: { EmptyView() }
+        )
+    }
+}
+
+public extension ShelfBanner where Footer == EmptyView {
+    init(
+        _ message: String,
+        style: ShelfBannerStyle = .info,
+        symbol: String? = nil,
+        monospaced: Bool = false,
+        lineLimit: Int? = nil,
+        dismissLabel: String = "Dismiss notification",
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.init(
+            message,
+            style: style,
+            symbol: symbol,
+            monospaced: monospaced,
+            lineLimit: lineLimit,
+            dismissLabel: dismissLabel,
+            onDismiss: onDismiss,
+            trailing: trailing,
+            footer: { EmptyView() }
+        )
+    }
+}
+
 public struct ShelfErrorBanner: View {
     public let message: String
+    public var onDismiss: (() -> Void)?
     public var onReport: (() -> Void)?
 
-    public init(_ message: String, onReport: (() -> Void)? = nil) {
+    public init(_ message: String, onDismiss: (() -> Void)? = nil, onReport: (() -> Void)? = nil) {
         self.message = message
+        self.onDismiss = onDismiss
         self.onReport = onReport
     }
 
     public var body: some View {
-        VStack(spacing: 6) {
-            Text(message)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(ShelfTheme.errorCoral)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            if let onReport {
-                Button(action: onReport) {
-                    Label("Report this error on GitHub", systemImage: "ladybug")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
+        ShelfBanner(
+            message,
+            style: .error,
+            dismissLabel: "Dismiss error",
+            onDismiss: onDismiss,
+            trailing: { EmptyView() },
+            footer: {
+                if let onReport {
+                    Button(action: onReport) {
+                        Label("Report this error on GitHub", systemImage: "ladybug")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 20)
                 }
-                .buttonStyle(.plain)
             }
-        }
+        )
     }
 }
 

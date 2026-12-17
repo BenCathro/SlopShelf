@@ -175,6 +175,17 @@ public final class VidRippaTool: ShelfTool {
 
     // MARK: ShelfTool Overrides
 
+    public override var permissionRequirements: [ShelfPermissionRequirement] {
+        [
+            ShelfPermissionRequirement(
+                kind: .filesAndFolders,
+                reason: "Saves downloaded and converted videos directly into protected folders like Downloads, Desktop, or Documents.",
+                withoutPermission: "Can still inspect links and save videos to unprotected locations like ~/Movies or external drives.",
+                optional: true
+            )
+        ]
+    }
+
     public override func makeIconView(size: CGFloat) -> AnyView {
         AnyView(VidRipprIconView(size: size))
     }

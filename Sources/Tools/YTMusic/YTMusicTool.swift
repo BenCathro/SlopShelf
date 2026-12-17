@@ -60,7 +60,7 @@ public final class YTMusicTool: ShelfTool {
     public init() {
         super.init(manifest: ShelfToolManifest(
             id: "ytmusic",
-            name: "YT Music",
+            name: "Playr (YT)",
             tagline: "Built-in YouTube Music player with media keys, volume & playlists",
             details: "Runs YouTube Music directly inside Slop Shelf so it works regardless of your browser (including Zen/Firefox). Supports MacBook keyboard media keys, independent music volume, and 1-click Quick Picks / Playlists / Albums.",
             symbol: "music.note",
@@ -160,7 +160,7 @@ public final class YTMusicTool: ShelfTool {
         if case .webURL(let url) = input,
            let host = url.host?.lowercased(),
            host == "music.youtube.com" {
-            return .exact(label: "Play in YT Music")
+            return .exact(label: "Play in Playr (YT)")
         }
         return .none
     }

@@ -11,6 +11,8 @@ struct ShortcutsView: View {
     var onRunInteractive: (String) -> Void
     var onCancel: () -> Void
     var onEdit: (String) -> Void
+    var onDismissOutput: () -> Void
+    var onDismissError: () -> Void
     var onReportError: (String) -> Void
 
     @State private var copiedOutput = false
@@ -35,7 +37,11 @@ struct ShortcutsView: View {
             }
 
             if !model.lastError.isEmpty {
-                ShelfErrorBanner(model.lastError) { onReportError(model.lastError) }
+                ShelfErrorBanner(
+                    model.lastError,
+                    onDismiss: onDismissError,
+                    onReport: { onReportError(model.lastError) }
+                )
             }
 
             if model.loadingList && model.allShortcuts.isEmpty {
@@ -193,16 +199,14 @@ struct ShortcutsView: View {
     }
 
     private var outputBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12))
-                .foregroundColor(.green)
-                .padding(.top, 2)
-            Text(model.lastOutput)
-                .font(.system(size: 11.5, design: .monospaced))
-                .lineLimit(3)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        ShelfBanner(
+            model.lastOutput,
+            style: .success,
+            monospaced: true,
+            lineLimit: 3,
+            dismissLabel: "Dismiss output",
+            onDismiss: onDismissOutput
+        ) {
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(model.lastOutput, forType: .string)
@@ -212,16 +216,13 @@ struct ShortcutsView: View {
                 Image(systemName: copiedOutput ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 11.5))
                     .foregroundColor(copiedOutput ? .green : .secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Copy output")
-            Button { model.lastOutput = "" } label: {
-                Image(systemName: "xmark").font(.system(size: 10)).foregroundColor(.secondary)
-            }
-            .buttonStyle(.plain)
+            .accessibilityLabel("Copy output")
         }
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.green.opacity(0.12)))
     }
 
     // MARK: Shortcut Tile

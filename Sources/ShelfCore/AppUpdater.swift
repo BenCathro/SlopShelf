@@ -12,12 +12,32 @@ public struct AppReleaseInfo: Equatable, Sendable {
 /// Downloading via URLSession avoids attaching `com.apple.quarantine`, so friends don't repeat Gatekeeper prompts after first install.
 @MainActor
 public final class AppUpdater: ObservableObject {
+    public enum StatusKind: Equatable, Sendable {
+        case info
+        case success
+        case warning
+        case error
+    }
+
     @Published public var availableUpdate: AppReleaseInfo?
     @Published public var checking = false
     @Published public var updating = false
     @Published public var statusText = ""
+    @Published public var statusKind: StatusKind = .info
 
     public init() {}
+
+    public func clearStatus() {
+        statusText = ""
+        statusKind = .info
+    }
+
+    public func dismissAvailableUpdate() {
+        availableUpdate = nil
+        if statusKind == .info && !updating {
+            clearStatus()
+        }
+    }
 
     public func checkForUpdates(silent: Bool = false) async {
         guard !checking, !updating else { return }
@@ -31,7 +51,10 @@ public final class AppUpdater: ObservableObject {
             req.setValue("SlopShelf/\(ShelfConfig.appVersion)", forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await DependencyManager.quickSession.data(for: req)
             if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-                if !silent { statusText = "No releases published yet (HTTP \(http.statusCode))." }
+                if !silent {
+                    statusKind = .warning
+                    statusText = "No releases published yet (HTTP \(http.statusCode))."
+                }
                 return
             }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -39,23 +62,33 @@ public final class AppUpdater: ObservableObject {
             let cleanVersion = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
             guard ShelfVersion.isNewer(cleanVersion, than: ShelfConfig.appVersion) else {
                 availableUpdate = nil
-                if !silent { statusText = "You're on the latest version (\(ShelfConfig.appVersion))." }
+                if !silent {
+                    statusKind = .success
+                    statusText = "You're on the latest version (\(ShelfConfig.appVersion))."
+                }
                 return
             }
             let assets = json["assets"] as? [[String: Any]] ?? []
             guard let zipAsset = assets.first(where: { ($0["name"] as? String ?? "").hasSuffix(".zip") }),
                   let dlStr = zipAsset["browser_download_url"] as? String,
                   let dlURL = URL(string: dlStr) else {
-                if !silent { statusText = "Update \(cleanVersion) found on GitHub (no .zip asset)." }
+                if !silent {
+                    statusKind = .warning
+                    statusText = "Update \(cleanVersion) found on GitHub (no .zip asset)."
+                }
                 return
             }
             let htmlURL = URL(string: json["html_url"] as? String ?? "https://github.com/\(ShelfConfig.githubRepo)/releases")!
             let notes = json["body"] as? String ?? ""
             availableUpdate = AppReleaseInfo(version: cleanVersion, notes: notes, zipURL: dlURL, htmlURL: htmlURL)
+            statusKind = .info
             statusText = "Slop Shelf \(cleanVersion) is available."
         } catch {
             shelfLog("Update check failed: \(error.localizedDescription)", category: "Updater")
-            if !silent { statusText = "Couldn't check for updates right now." }
+            if !silent {
+                statusKind = .error
+                statusText = "Couldn't check for updates right now."
+            }
         }
     }
 
@@ -67,6 +100,7 @@ public final class AppUpdater: ObservableObject {
         }
 
         updating = true
+        statusKind = .info
         statusText = "Downloading Slop Shelf \(release.version)…"
 
         do {
@@ -114,6 +148,7 @@ public final class AppUpdater: ObservableObject {
             NSApp.terminate(nil)
         } catch {
             updating = false
+            statusKind = .error
             statusText = "Update failed: \(error.localizedDescription)"
             shelfLog("Self-update failed: \(error.localizedDescription)", category: "Updater")
         }

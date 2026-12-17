@@ -20,8 +20,8 @@ A native macOS Dynamic Island–style utility shelf for vibe-coded tools, design
 | **Droppr** | **Alpha (might work)** | Reference-only file & folder staging tray with real AppKit multi-file drag-out ("Drag All"), QuickLook thumbnails, AirDrop/Share picker, and optional keep-after-drag mode. |
 | **Deletr** | **Alpha (might work)** | Deep macOS app uninstaller scanning 28+ user & system Library paths (Containers, Group Containers, LaunchDaemons, PrivilegedHelperTools, caches) with reversible Trash + batched Touch ID / Admin removal. |
 | **Sloppr** | **Alpha (might work)** | Personal vibe-coding studio inside your shelf: auto-detects local AI coding agents (Claude Code, Gemini CLI, Codex CLI, OpenCode, Goose, Aider), offers hardware-aware Cloud & Free Local Gemini setup guides, and builds tools straight into **My Slop**. |
-| **Shortcuts** | **Alpha (might work)** | Searchable, pinnable Apple Shortcuts picker with folder filters, drag-and-drop file/text inputs (`-i`), live cancel, interactive fallback, and copyable text output. |
-| **YT Music** | **Alpha (might work)** | Built-in WebKit YouTube Music player with native MacBook media keys (`MPRemoteCommandCenter`), independent volume control, swipeable Quick Picks / Playlists / Albums carousel, and 1-click Clear Cookies & Sign Out. |
+| **Shortcuttr** | **Alpha (might work)** | Searchable, pinnable Apple Shortcuts picker with folder filters, drag-and-drop file/text inputs (`-i`), live cancel, interactive fallback, and copyable text output. |
+| **Playr (YT)** | **Alpha (might work)** | Built-in WebKit YouTube Music player with native MacBook media keys (`MPRemoteCommandCenter`), independent volume control, swipeable Quick Picks / Playlists / Albums carousel, and 1-click Clear Cookies & Sign Out. |
 
 *(Planned next: VidSend.)*
 

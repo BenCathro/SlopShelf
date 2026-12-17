@@ -66,7 +66,8 @@ public final class DropInToolManager: ObservableObject {
     public init() {}
 
     /// Loads all valid drop-in tools currently installed in `~/Library/Application Support/SlopShelf/Tools/`.
-    public func loadInstalledTools() -> [DropInTool] {
+    /// Any tool whose `id` is in `storeIDs` graduates out of `My Slop` (`isPersonal = false`) while remaining in Slop Store / Shelf Slop.
+    public func loadInstalledTools(storeIDs: Set<String> = []) -> [DropInTool] {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: ShelfPaths.dropInTools,
@@ -82,9 +83,14 @@ public final class DropInToolManager: ObservableObject {
                   let manifest = try? decoder.decode(DropInManifest.self, from: data) else {
                 continue
             }
-            loaded.append(DropInTool(definition: manifest, folderURL: dir))
+            let graduatedToStore = storeIDs.contains(manifest.id)
+            loaded.append(DropInTool(definition: manifest, folderURL: dir, graduatedToStore: graduatedToStore))
         }
         return loaded
+    }
+
+    public var remoteCatalogIDs: Set<String> {
+        Set(remoteCatalog.map(\.id))
     }
 
     public func refreshCatalog() async {
@@ -102,7 +108,11 @@ public final class DropInToolManager: ObservableObject {
                 throw ShelfError("Registry unavailable (HTTP \(http.statusCode))")
             }
             let catalog = try JSONDecoder().decode(RemoteToolCatalog.self, from: data)
+            let prevIDs = Set(remoteCatalog.map(\.id))
             remoteCatalog = catalog.tools
+            if Set(catalog.tools.map(\.id)) != prevIDs {
+                onToolsChanged()
+            }
         } catch {
             catalogError = "Couldn't load GitHub tool catalog: \(error.localizedDescription)"
             shelfLog(catalogError, category: "DropIn")
@@ -160,6 +170,7 @@ public final class DropInToolManager: ObservableObject {
 public final class DropInTool: ShelfTool {
     public let definition: DropInManifest
     public let folderURL: URL
+    public let graduatedToStore: Bool
 
     @Published public var fieldValues: [String: String] = [:]
     @Published public var droppedFiles: [URL] = []
@@ -170,12 +181,15 @@ public final class DropInTool: ShelfTool {
     @Published public var outputText = ""
     @Published public var resultFile: URL?
     @Published public var errorText = ""
+    @Published public var webErrorText = ""
+    @Published public var reloadToken = UUID()
 
     private var runTask: Task<Void, Never>?
 
-    public init(definition: DropInManifest, folderURL: URL) {
+    public init(definition: DropInManifest, folderURL: URL, graduatedToStore: Bool = false) {
         self.definition = definition
         self.folderURL = folderURL
+        self.graduatedToStore = graduatedToStore
         super.init(manifest: ShelfToolManifest(
             id: definition.id,
             name: definition.name,
@@ -189,7 +203,7 @@ public final class DropInTool: ShelfTool {
             defaultEnabled: true,
             defaultPinned: true,
             isDropIn: true,
-            isPersonal: definition.personal ?? true,
+            isPersonal: graduatedToStore ? false : (definition.personal ?? true),
             version: definition.version
         ))
         for f in definition.fields ?? [] {
@@ -197,14 +211,79 @@ public final class DropInTool: ShelfTool {
         }
     }
 
+    public func reloadWebView() {
+        webErrorText = ""
+        reloadToken = UUID()
+    }
+
+    public override func makeIconView(size: CGFloat) -> AnyView {
+        let customIconURL = folderURL.appendingPathComponent("icon.svg")
+        if FileManager.default.fileExists(atPath: customIconURL.path),
+           let nsImg = NSImage(contentsOf: customIconURL) {
+            return AnyView(
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+                    .accessibilityHidden(true)
+            )
+        }
+        return super.makeIconView(size: size)
+    }
+
+    public override func makeSettingsView() -> AnyView? {
+        AnyView(DropInToolSettingsView(
+            tool: self,
+            onEditInSloppr: { [weak self] in
+                guard let self else { return }
+                self.host?.openSlopprToEdit(toolID: self.id)
+            },
+            onRestoreSnapshot: { [weak self] snap in
+                guard let self else { return }
+                do {
+                    try DropInToolHistory.restore(snapshot: snap, to: self.folderURL)
+                    self.host?.reloadDropInTools()
+                } catch {
+                    self.host?.alertModal(title: "Couldn't restore build", message: error.localizedDescription)
+                }
+            },
+            onReportIssue: { [weak self] in
+                guard let self else { return }
+                self.host?.showFeedback(
+                    prefillTitle: "[\(self.manifest.name)] ",
+                    prefillDetails: "",
+                    toolID: self.id
+                )
+            },
+            onOpenFolder: { [weak self] in
+                guard let self else { return }
+                NSWorkspace.shared.open(self.folderURL)
+            }
+        ))
+    }
+
     public override var hasActiveWork: Bool { running }
     public override var keepsOpen: Bool { !droppedFiles.isEmpty || !droppedText.isEmpty }
+
+    public override func opened(byHand: Bool) {
+        if badge == .done { badge = nil }
+    }
 
     public override func cancelAllWork() {
         runTask?.cancel()
         runTask = nil
         running = false
         badge = nil
+    }
+
+    public func clearError() {
+        errorText = ""
+        if badge == .failed { badge = nil }
+    }
+
+    public func clearOutput() {
+        outputText = ""
+        if badge == .done { badge = nil }
     }
 
     public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
@@ -332,7 +411,7 @@ public final class DropInTool: ShelfTool {
         if definition.kind == "web" {
             let htmlURL = folderURL.appendingPathComponent(definition.entrypoint)
             let h = CGFloat(definition.preferredHeight ?? 240)
-            return AnyView(DropInWebToolView(htmlURL: htmlURL, folderURL: folderURL, height: h))
+            return AnyView(DropInWebToolContainerView(tool: self, htmlURL: htmlURL, folderURL: folderURL, height: h))
         }
         return AnyView(DropInScriptToolView(tool: self))
     }
@@ -404,19 +483,70 @@ private struct DropInScriptToolView: View {
             }
 
             if !tool.outputText.isEmpty {
-                Text(tool.outputText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
+                HStack(alignment: .top, spacing: 8) {
+                    Text(tool.outputText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { tool.clearOutput() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss output")
+                    .accessibilityLabel("Dismiss output")
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
             }
 
             if !tool.errorText.isEmpty {
-                Text(tool.errorText)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(Color(red: 1, green: 0.45, blue: 0.42))
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(red: 1, green: 0.45, blue: 0.42))
+                        .padding(.top, 1.5)
+                    Text(tool.errorText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(Color(red: 1, green: 0.45, blue: 0.42))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(tool.errorText, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy error for your AI agent")
+                    .accessibilityLabel("Copy error")
+                    Button { tool.clearError() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss error")
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.red.opacity(0.26), lineWidth: 0.75))
             }
 
             HStack(spacing: 8) {
@@ -451,12 +581,161 @@ private struct DropInScriptToolView: View {
     }
 }
 
+private struct DropInToolSettingsView: View {
+    @ObservedObject var tool: DropInTool
+    var onEditInSloppr: () -> Void
+    var onRestoreSnapshot: (ToolSnapshot) -> Void
+    var onReportIssue: () -> Void
+    var onOpenFolder: () -> Void
+
+    @State private var snapshots: [ToolSnapshot] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if tool.manifest.isPersonal || DropInToolCreatorRegistry.isAuthored(tool.id) {
+                HStack(spacing: 8) {
+                    Text("Edit / Fix Bug in Sloppr")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.92))
+                    Spacer()
+                    Button(action: onEditInSloppr) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.purple)
+                            .frame(width: 28, height: 24)
+                            .background(Capsule().fill(Color.purple.opacity(0.22)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Start an edit or bug-fix session in Sloppr (auto-saves a rollback snapshot)")
+                }
+            }
+
+            if !snapshots.isEmpty {
+                HStack(spacing: 8) {
+                    Text("Restore Previous Build")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.92))
+                    Spacer()
+                    Menu {
+                        ForEach(snapshots) { snap in
+                            Button("\(snap.displayDate) (v\(snap.version))") {
+                                onRestoreSnapshot(snap)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            Text("\(snapshots.count)")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(Capsule().fill(Color.orange.opacity(0.20)))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Restore a snapshot saved before an earlier edit")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("Report Bug / Request Feature")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                Spacer()
+                Button(action: onReportIssue) {
+                    Image(systemName: "exclamationmark.bubble")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 28, height: 24)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("Report an issue or request a feature for \(tool.manifest.name)")
+            }
+
+            HStack(spacing: 8) {
+                Text("Open Tool Folder")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                Spacer()
+                Button(action: onOpenFolder) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 28, height: 24)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("Reveal \(tool.manifest.name) in Finder")
+            }
+        }
+        .onAppear {
+            snapshots = DropInToolHistory.listSnapshots(toolID: tool.id)
+        }
+    }
+}
+
+private struct DropInWebToolContainerView: View {
+    @ObservedObject var tool: DropInTool
+    let htmlURL: URL
+    let folderURL: URL
+    let height: CGFloat
+    @State private var copiedError = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DropInWebToolView(
+                htmlURL: htmlURL,
+                folderURL: folderURL,
+                height: height,
+                reloadToken: tool.reloadToken,
+                onWebError: { msg in
+                    tool.webErrorText = msg
+                }
+            )
+            .frame(width: tool.manifest.preferredSize.width, height: height)
+
+            if !tool.webErrorText.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(.orange)
+                    Text(tool.webErrorText)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(Color(red: 1, green: 0.55, blue: 0.5))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(tool.webErrorText, forType: .string)
+                        copiedError = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedError = false }
+                    } label: {
+                        Text(copiedError ? "Copied" : "Copy Error")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 7).frame(height: 20)
+                            .background(Capsule().fill(Color.orange.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy JavaScript error to paste into your AI agent")
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+        }
+    }
+}
+
 private struct DropInWebToolView: NSViewRepresentable {
     let htmlURL: URL
     let folderURL: URL
     let height: CGFloat
+    let reloadToken: UUID
+    let onWebError: @MainActor (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(onWebError: onWebError) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -477,25 +756,52 @@ private struct DropInWebToolView: NSViewRepresentable {
             }
             body { margin: 0; background: transparent; color: var(--shelf-text); }`;
             document.documentElement.appendChild(style);
+            const post = (payload) => {
+                try { window.webkit.messageHandlers.slopShelf.postMessage(payload); } catch (_) {}
+            };
             window.slopShelf = {
-                copy: (text) => window.webkit.messageHandlers.slopShelf.postMessage({ action: 'copy', value: String(text) }),
-                openURL: (url) => window.webkit.messageHandlers.slopShelf.postMessage({ action: 'openURL', value: String(url) })
+                copy: (text) => post({ action: 'copy', value: String(text) }),
+                openURL: (url) => post({ action: 'openURL', value: String(url) })
+            };
+            window.addEventListener('error', (e) => {
+                post({ action: 'error', value: (e.message || 'Script error') + (e.lineno ? ' (line ' + e.lineno + ')' : '') });
+            });
+            window.addEventListener('unhandledrejection', (e) => {
+                post({ action: 'error', value: 'Unhandled promise: ' + String(e.reason || 'unknown') });
+            });
+            const origErr = console.error;
+            console.error = function(...args) {
+                try { post({ action: 'error', value: args.map(String).join(' ') }); } catch (_) {}
+                if (origErr) origErr.apply(console, args);
             };
         })();
         """
-        controller.addUserScript(WKUserScript(source: themeJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: themeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.add(context.coordinator, name: "slopShelf")
         config.userContentController = controller
 
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: ShelfSizeClass.standard.width, height: height), configuration: config)
         wv.setValue(false, forKey: "drawsBackground")
+        context.coordinator.lastReloadToken = reloadToken
         wv.loadFileURL(htmlURL, allowingReadAccessTo: folderURL)
         return wv
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.lastReloadToken = reloadToken
+            nsView.loadFileURL(htmlURL, allowingReadAccessTo: folderURL)
+        }
+    }
 
     final class Coordinator: NSObject, WKScriptMessageHandler {
+        let onWebError: @MainActor (String) -> Void
+        var lastReloadToken: UUID?
+
+        init(onWebError: @escaping @MainActor (String) -> Void) {
+            self.onWebError = onWebError
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let dict = message.body as? [String: Any],
                   let action = dict["action"] as? String,
@@ -507,6 +813,11 @@ private struct DropInWebToolView: NSViewRepresentable {
             case "openURL":
                 if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased()) {
                     NSWorkspace.shared.open(url)
+                }
+            case "error":
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Task { @MainActor in onWebError(String(trimmed.prefix(300))) }
                 }
             default:
                 break

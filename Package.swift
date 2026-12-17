@@ -75,6 +75,7 @@ let package = Package(
             name: "SlopShelfTests",
             dependencies: [
                 "ShelfCore",
+                "ShelfUI",
                 "VidRippaTool",
                 "DropZoneTool",
                 "ShortcutsPickerTool",

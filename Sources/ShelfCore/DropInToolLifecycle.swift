@@ -1,0 +1,475 @@
+import AppKit
+import Foundation
+
+// MARK: - Creator Ownership Registry ---------------------------------------------
+
+/// Remembers drop-in tool IDs created or edited by this user in Sloppr so graduated Slop Store tools stay visible in Shipped Slop.
+@MainActor
+public enum DropInToolCreatorRegistry {
+    private static let key = "slopper.authoredToolIDs"
+
+    public static var authoredIDs: [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    public static func isAuthored(_ id: String) -> Bool {
+        authoredIDs.contains(id)
+    }
+
+    public static func recordAuthored(_ id: String) {
+        var list = authoredIDs
+        if let idx = list.firstIndex(of: id) {
+            list.remove(at: idx)
+        }
+        list.insert(id, at: 0)
+        UserDefaults.standard.set(list, forKey: key)
+    }
+
+    public static func removeAuthored(_ id: String) {
+        var list = authoredIDs
+        list.removeAll { $0 == id }
+        UserDefaults.standard.set(list, forKey: key)
+    }
+}
+
+// MARK: - Automatic Pre-Edit Rollback Snapshots ----------------------------------
+
+public struct ToolSnapshot: Identifiable, Equatable, Sendable {
+    public let id: String          // folder timestamp name
+    public let toolID: String
+    public let folderURL: URL
+    public let createdAt: Date
+    public let version: String
+    public let label: String
+
+    public var displayDate: String {
+        Self.formatter.string(from: createdAt)
+    }
+
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
+        f.timeStyle = .short
+        return f
+    }()
+}
+
+/// Manages timestamped local rollback snapshots (`History/<tool-id>/<timestamp>/`) so editing in place is always reversible.
+public enum DropInToolHistory {
+    private static let maxSnapshotsPerTool = 5
+    private static let timestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return f
+    }()
+
+    public static func historyDirectory(for toolID: String, baseRoot: URL? = nil) -> URL {
+        (baseRoot ?? ShelfPaths.toolHistory).appendingPathComponent(toolID, isDirectory: true)
+    }
+
+    /// Saves a clean copy of `sourceFolder` before an edit session begins and prunes older snapshots beyond 5.
+    @discardableResult
+    public static func snapshot(
+        toolID: String,
+        sourceFolder: URL,
+        label: String = "Before edit",
+        baseRoot: URL? = nil
+    ) throws -> ToolSnapshot {
+        let fm = FileManager.default
+        let histRoot = historyDirectory(for: toolID, baseRoot: baseRoot)
+        try fm.createDirectory(at: histRoot, withIntermediateDirectories: true)
+
+        let now = Date()
+        let stamp = timestampFormatter.string(from: now)
+        let dst = histRoot.appendingPathComponent(stamp, isDirectory: true)
+        try copyToolContents(from: sourceFolder, to: dst)
+
+        let version = readVersion(in: dst) ?? "1.0.0"
+        let meta: [String: String] = ["label": label, "version": version]
+        if let data = try? JSONEncoder().encode(meta) {
+            try? data.write(to: dst.appendingPathComponent(".slop-snapshot.json"))
+        }
+
+        pruneSnapshots(for: toolID, baseRoot: baseRoot)
+        shelfLog("Saved rollback snapshot '\(stamp)' for tool '\(toolID)'", category: "History")
+        return ToolSnapshot(id: stamp, toolID: toolID, folderURL: dst, createdAt: now, version: version, label: label)
+    }
+
+    /// Returns available rollback snapshots for `toolID`, newest first.
+    public static func listSnapshots(toolID: String, baseRoot: URL? = nil) -> [ToolSnapshot] {
+        let fm = FileManager.default
+        let histRoot = historyDirectory(for: toolID, baseRoot: baseRoot)
+        guard let entries = try? fm.contentsOfDirectory(
+            at: histRoot,
+            includingPropertiesForKeys: [.isDirectoryKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        let snaps: [ToolSnapshot] = entries.compactMap { dir in
+            guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+            let name = dir.lastPathComponent
+            let date = timestampFormatter.date(from: name)
+                ?? (try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                ?? Date.distantPast
+            var label = "Previous build"
+            var version = readVersion(in: dir) ?? "1.0.0"
+            if let metaData = try? Data(contentsOf: dir.appendingPathComponent(".slop-snapshot.json")),
+               let meta = try? JSONDecoder().decode([String: String].self, from: metaData) {
+                if let l = meta["label"], !l.isEmpty { label = l }
+                if let v = meta["version"], !v.isEmpty { version = v }
+            }
+            return ToolSnapshot(id: name, toolID: toolID, folderURL: dir, createdAt: date, version: version, label: label)
+        }
+        return snaps.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Atomically restores a previous snapshot into `destination`.
+    public static func restore(snapshot: ToolSnapshot, to destination: URL) throws {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent("slopshelf-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: staging) }
+        try copyToolContents(from: snapshot.folderURL, to: staging)
+        try? fm.removeItem(at: staging.appendingPathComponent(".slop-snapshot.json"))
+        try DependencyManager.replaceAtomically(destination: destination, with: staging)
+        shelfLog("Restored snapshot '\(snapshot.id)' for tool '\(snapshot.toolID)'", category: "History")
+    }
+
+    private static func pruneSnapshots(for toolID: String, baseRoot: URL? = nil) {
+        let snaps = listSnapshots(toolID: toolID, baseRoot: baseRoot)
+        guard snaps.count > maxSnapshotsPerTool else { return }
+        for old in snaps.dropFirst(maxSnapshotsPerTool) {
+            try? FileManager.default.removeItem(at: old.folderURL)
+        }
+    }
+
+    private static func readVersion(in folder: URL) -> String? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("tool.json")),
+              let manifest = try? JSONDecoder().decode(DropInManifest.self, from: data) else { return nil }
+        return manifest.version
+    }
+
+    public static func copyToolContents(from src: URL, to dst: URL, skipping: Set<String> = [".DS_Store", ".git", "__pycache__", "node_modules"]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
+        let items = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey])
+        for item in items {
+            let name = item.lastPathComponent
+            if skipping.contains(name) { continue }
+            let target = dst.appendingPathComponent(name)
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                try copyToolContents(from: item, to: target, skipping: skipping)
+            } else {
+                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+                try fm.copyItem(at: item, to: target)
+            }
+        }
+    }
+}
+
+// MARK: - Tool Issues & Slop Store PR Submission Service -------------------------
+
+public struct ToolIssue: Identifiable, Codable, Equatable, Sendable {
+    public var id: Int { number }
+    public let number: Int
+    public let title: String
+    public let body: String
+    public let url: String
+    public let createdAt: String
+    public let labels: [String]
+}
+
+public struct ToolSubmissionCheck: Equatable, Sendable {
+    public let manifest: DropInManifest?
+    public let fileCount: Int
+    public let totalBytes: Int
+    public let errors: [String]
+    public let warnings: [String]
+
+    public var canSubmit: Bool { errors.isEmpty && manifest != nil }
+}
+
+public struct ToolSubmissionResult: Equatable, Sendable {
+    public let prNumber: Int?
+    public let prURL: URL?
+    public let branch: String?
+}
+
+public enum DropInToolStoreService {
+    private static let ignoredSubmissionNames: Set<String> = [
+        ".DS_Store", ".git", "__pycache__", "node_modules",
+        "build-status.json", "SLOP_BRIEF.md", ".slop-snapshot.json"
+    ]
+    private static let maxTotalBytes = 1_500_000
+    private static let maxSingleFileBytes = 500_000
+
+    /// Fetches open GitHub issues labeled `tool:<toolID>` through the Worker (works while repo is private!) with public GitHub fallback.
+    public static func fetchOpenIssues(toolID: String) async throws -> [ToolIssue] {
+        guard let cleanID = FeedbackReporter.sanitizedToolID(toolID) else { return [] }
+
+        if let base = ShelfConfig.workerBaseURL,
+           var comps = URLComponents(url: base.appendingPathComponent("tool-issues"), resolvingAgainstBaseURL: false) {
+            comps.queryItems = [URLQueryItem(name: "tool", value: cleanID)]
+            if let url = comps.url {
+                var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.setValue("SlopShelf/\(ShelfConfig.appVersion)", forHTTPHeaderField: "User-Agent")
+                let (data, resp) = try await DependencyManager.quickSession.data(for: req)
+                if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                    struct Wrapper: Decodable { let issues: [ToolIssue] }
+                    if let decoded = try? JSONDecoder().decode(Wrapper.self, from: data) {
+                        return decoded.issues
+                    }
+                }
+            }
+        }
+
+        // Fallback to direct public GitHub API
+        var ghComps = URLComponents(string: "https://api.github.com/repos/\(ShelfConfig.githubRepo)/issues")
+        ghComps?.queryItems = [
+            URLQueryItem(name: "labels", value: "tool:\(cleanID)"),
+            URLQueryItem(name: "state", value: "open"),
+            URLQueryItem(name: "per_page", value: "20")
+        ]
+        guard let ghURL = ghComps?.url else { return [] }
+        var req = URLRequest(url: ghURL)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("SlopShelf/\(ShelfConfig.appVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await DependencyManager.quickSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return raw.compactMap { item in
+            // Skip pull requests returned by GitHub's /issues endpoint
+            if item["pull_request"] != nil { return nil }
+            guard let num = item["number"] as? Int,
+                  let title = item["title"] as? String else { return nil }
+            let labels = (item["labels"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+            return ToolIssue(
+                number: num,
+                title: title,
+                body: item["body"] as? String ?? "",
+                url: item["html_url"] as? String ?? "",
+                createdAt: item["created_at"] as? String ?? "",
+                labels: labels
+            )
+        }
+    }
+
+    /// Validates a tool folder prior to Slop Store PR submission (manifest, entrypoint, size limits, personal paths & secret scan).
+    public static func preflightCheck(folderURL: URL) -> ToolSubmissionCheck {
+        let fm = FileManager.default
+        var errors: [String] = []
+        var warnings: [String] = []
+
+        let manifestURL = folderURL.appendingPathComponent("tool.json")
+        var manifest: DropInManifest?
+        if let data = try? Data(contentsOf: manifestURL) {
+            do {
+                manifest = try JSONDecoder().decode(DropInManifest.self, from: data)
+            } catch {
+                errors.append("Invalid tool.json: \(error.localizedDescription)")
+            }
+        } else {
+            errors.append("Missing tool.json manifest.")
+        }
+
+        if let m = manifest {
+            let entry = folderURL.appendingPathComponent(m.entrypoint)
+            if !fm.fileExists(atPath: entry.path) {
+                errors.append("Entrypoint '\(m.entrypoint)' does not exist.")
+            }
+            if m.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                errors.append("tool.json 'id' cannot be empty.")
+            }
+        }
+
+        let files = collectSubmittableFiles(in: folderURL)
+        var totalBytes = 0
+        let home = fm.homeDirectoryForCurrentUser.path
+        let secretPatterns = ["sk-ant-", "sk-proj-", "ghp_", "github_pat_", "AIzaSy", "xoxb-"]
+
+        for (relPath, fileURL) in files {
+            guard let data = try? Data(contentsOf: fileURL) else { continue }
+            totalBytes += data.count
+            if data.count > maxSingleFileBytes {
+                errors.append("File '\(relPath)' exceeds 500 KB limit (\(data.count / 1024) KB).")
+            }
+            if let text = String(data: data, encoding: .utf8) {
+                if text.contains(home) {
+                    warnings.append("'\(relPath)' contains your personal home folder path — consider using ~ or relative paths.")
+                }
+                for pat in secretPatterns where text.contains(pat) {
+                    warnings.append("'\(relPath)' may contain a hardcoded API key or token (\(pat)…). Remove secrets before submitting!")
+                    break
+                }
+            }
+        }
+
+        if files.isEmpty {
+            errors.append("No files found to submit.")
+        }
+        if totalBytes > maxTotalBytes {
+            errors.append("Total tool size (\(totalBytes / 1024) KB) exceeds the 1.5 MB submission limit.")
+        }
+
+        return ToolSubmissionCheck(
+            manifest: manifest,
+            fileCount: files.count,
+            totalBytes: totalBytes,
+            errors: errors,
+            warnings: warnings
+        )
+    }
+
+    /// Submits a tool folder to `POST <workerBaseURL>/submit-tool` so the Worker opens a GitHub Pull Request on `BenCathro/SlopShelf`.
+    public static func submitToolPR(
+        folderURL: URL,
+        authorName: String,
+        summary: String,
+        closesIssue: Int? = nil
+    ) async throws -> ToolSubmissionResult {
+        let check = preflightCheck(folderURL: folderURL)
+        guard check.canSubmit, let manifest = check.manifest else {
+            throw ShelfError(check.errors.first ?? "Tool failed pre-flight validation.")
+        }
+        guard let base = ShelfConfig.workerBaseURL else {
+            throw ShelfError("Slop Shelf submission Worker URL is not configured.")
+        }
+
+        let collected = collectSubmittableFiles(in: folderURL)
+        var encodedFiles: [[String: String]] = []
+        for (relPath, fileURL) in collected {
+            let data = try Data(contentsOf: fileURL)
+            // Always send base64 so binary icons/assets and UTF-8 source files survive JSON transport losslessly
+            encodedFiles.append([
+                "path": relPath,
+                "content": data.base64EncodedString(),
+                "encoding": "base64"
+            ])
+        }
+
+        var payload: [String: Any] = [
+            "toolID": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "tagline": manifest.tagline,
+            "symbol": manifest.symbol,
+            "author": authorName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "summary": summary.trimmingCharacters(in: .whitespacesAndNewlines),
+            "files": encodedFiles
+        ]
+        if let closesIssue {
+            payload["closesIssue"] = closesIssue
+        }
+
+        var req = URLRequest(url: base.appendingPathComponent("submit-tool"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("SlopShelf/\(ShelfConfig.appVersion)", forHTTPHeaderField: "User-Agent")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, resp) = try await DependencyManager.quickSession.data(for: req)
+        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let msg = (json["error"] as? String) ?? "Submission server returned HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"
+            throw ShelfError(msg)
+        }
+
+        let prNum = json["number"] as? Int
+        let prURL = (json["url"] as? String).flatMap(URL.init(string:))
+        let branch = json["branch"] as? String
+        shelfLog("Submitted Slop Store PR #\(prNum.map(String.init) ?? "?") for '\(manifest.id)' v\(manifest.version)", category: "StoreSubmit")
+        return ToolSubmissionResult(prNumber: prNum, prURL: prURL, branch: branch)
+    }
+
+    private static func collectSubmittableFiles(in root: URL, prefix: String = "") -> [(String, URL)] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else {
+            return []
+        }
+        var results: [(String, URL)] = []
+        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = entry.lastPathComponent
+            if ignoredSubmissionNames.contains(name) || name.hasPrefix(".") { continue }
+            let rel = prefix.isEmpty ? name : "\(prefix)/\(name)"
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                results += collectSubmittableFiles(in: entry, prefix: rel)
+            } else {
+                results.append((rel, entry))
+            }
+        }
+        return results
+    }
+}
+
+// MARK: - Zero-Polling Directory Watcher -----------------------------------------
+
+/// Watches a root folder and its immediate subdirectories using `DispatchSourceFileSystemObject` for instant live updates.
+@MainActor
+public final class ShelfDirectoryWatcher {
+    private let rootURL: URL
+    private let onChange: () -> Void
+    private var sources: [DispatchSourceFileSystemObject] = []
+    private var debounceTask: Task<Void, Never>?
+
+    public init(rootURL: URL, onChange: @escaping () -> Void) {
+        self.rootURL = rootURL
+        self.onChange = onChange
+    }
+
+    public func start() {
+        stop()
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        watchDirectory(rootURL)
+        if let subs = try? FileManager.default.contentsOfDirectory(
+            at: rootURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for sub in subs where (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                watchDirectory(sub)
+            }
+        }
+    }
+
+    public func stop() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        for s in sources { s.cancel() }
+        sources.removeAll()
+    }
+
+    private func watchDirectory(_ url: URL) {
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete, .extend, .attrib],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            self?.scheduleNotify()
+        }
+        src.setCancelHandler {
+            close(fd)
+        }
+        src.resume()
+        sources.append(src)
+    }
+
+    private func scheduleNotify() {
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled, let self else { return }
+            // Re-attach watchers in case new draft folders were added
+            self.start()
+            self.onChange()
+        }
+    }
+}

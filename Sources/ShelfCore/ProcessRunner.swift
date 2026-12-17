@@ -124,6 +124,7 @@ public enum ProcessRunner {
         _ executable: URL,
         _ args: [String],
         extraEnv: [String: String] = [:],
+        inheritLoginEnv: Bool = false,
         workingDirectory: URL? = nil,
         logCategory: String = "Proc",
         logStdout: Bool = false,
@@ -136,6 +137,7 @@ public enum ProcessRunner {
         let prettyArgs = args.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
         shelfLog("$ \(executable.lastPathComponent) \(prettyArgs)", category: logCategory)
 
+        let loginEnv = inheritLoginEnv ? await LoginShellEnvironment.shared.load() : [:]
         let box = CancellableProcessBox()
         let processIDBox = OSAllocatedBox<UUID?>(nil)
 
@@ -148,8 +150,14 @@ public enum ProcessRunner {
                     if let workingDirectory { p.currentDirectoryURL = workingDirectory }
 
                     var env = ProcessInfo.processInfo.environment
-                    let pathComponents = [ShelfPaths.bin.path, ShelfPaths.legacyYTGrabBin.path, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-                    env["PATH"] = pathComponents.joined(separator: ":")
+                    for (k, v) in loginEnv { env[k] = v }
+                    let defaultPath = [ShelfPaths.bin.path, ShelfPaths.legacyYTGrabBin.path, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+                    if inheritLoginEnv, let existingPath = env["PATH"], !existingPath.isEmpty {
+                        let extra = defaultPath.filter { !existingPath.split(separator: ":").contains(Substring($0)) }
+                        env["PATH"] = (extra + [existingPath]).joined(separator: ":")
+                    } else {
+                        env["PATH"] = defaultPath.joined(separator: ":")
+                    }
                     if FileManager.default.fileExists(atPath: "/etc/ssl/cert.pem") {
                         env["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
                     }
@@ -250,4 +258,37 @@ private final class OSAllocatedBox<T>: @unchecked Sendable {
     init(_ value: T) { self.value = value }
     func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
     func set(_ newValue: T) { lock.lock(); defer { lock.unlock() }; value = newValue }
+}
+
+/// Captures the user's login-shell environment once so GUI-launched CLI agents inherit variables like `GOOGLE_CLOUD_PROJECT`, `PATH`, or API keys from `~/.zshrc`.
+public actor LoginShellEnvironment {
+    public static let shared = LoginShellEnvironment()
+    private var cached: [String: String]?
+
+    public func load() async -> [String: String] {
+        if let cached { return cached }
+        let shellPath = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let exe = URL(fileURLWithPath: FileManager.default.isExecutableFile(atPath: shellPath) ? shellPath : "/bin/zsh")
+        do {
+            let cmd = "([ -f ~/.zshrc ] && source ~/.zshrc >/dev/null 2>&1) || true; printf '__SLOP_ENV__'; env -0"
+            let output = try await ProcessRunner.run(exe, ["-l", "-c", cmd], logCategory: "Env")
+            let payload: Substring
+            if let marker = output.range(of: "__SLOP_ENV__") {
+                payload = output[marker.upperBound...]
+            } else {
+                payload = output[...]
+            }
+            var result: [String: String] = [:]
+            for entry in payload.split(separator: "\0") {
+                guard let eq = entry.firstIndex(of: "=") else { continue }
+                let key = String(entry[..<eq])
+                let val = String(entry[entry.index(after: eq)...])
+                if !key.isEmpty { result[key] = val }
+            }
+            cached = result
+            return result
+        } catch {
+            return [:]
+        }
+    }
 }

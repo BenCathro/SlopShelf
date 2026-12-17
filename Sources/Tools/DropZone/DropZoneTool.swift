@@ -143,6 +143,17 @@ public final class DropZoneTool: ShelfTool {
         refreshBadge()
     }
 
+    public override var permissionRequirements: [ShelfPermissionRequirement] {
+        [
+            ShelfPermissionRequirement(
+                kind: .filesAndFolders,
+                reason: "Reads file metadata and QuickLook thumbnails for items parked from Desktop, Documents, or Downloads across relaunches.",
+                withoutPermission: "Can still park, preview, drag, and AirDrop files from unprotected folders like ~/Movies or external drives.",
+                optional: true
+            )
+        ]
+    }
+
     public override func makeIconView(size: CGFloat) -> AnyView {
         AnyView(DropprIconView(size: size))
     }

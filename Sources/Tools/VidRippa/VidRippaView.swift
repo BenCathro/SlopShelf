@@ -272,18 +272,22 @@ struct VidRippaView: View {
                         job: job,
                         onCancel: { onCancel(job) },
                         onRetry: { onRetry(job) },
+                        onDismiss: { onDismiss(job) },
                         onShowFile: onShowFile
                     )
                 }
             }
 
             if !m.updateNote.isEmpty {
-                Button(action: onUpdate) {
-                    Label(m.updateNote, systemImage: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 11, weight: .medium))
+                ShelfBanner(
+                    m.updateNote,
+                    style: .info,
+                    symbol: "arrow.triangle.2.circlepath",
+                    dismissLabel: "Dismiss update notice",
+                    onDismiss: { m.updateNote = "" }
+                ) {
+                    ShelfCapsuleButton("Update", tint: .blue, action: onUpdate)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.secondary)
             }
         }
         .multilineTextAlignment(.center)
@@ -329,7 +333,11 @@ struct VidRippaView: View {
             if m.loadingInfo {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking the link")
             } else if !m.infoError.isEmpty {
-                ShelfErrorBanner(m.infoError) { onReportError(m.infoError) }
+                ShelfErrorBanner(
+                    m.infoError,
+                    onDismiss: { m.infoError = "" },
+                    onReport: { onReportError(m.infoError) }
+                )
                 if m.url.trimmingCharacters(in: .whitespaces).hasPrefix("http") {
                     HStack(spacing: 14) {
                         ShelfRoundButton(symbol: "xmark", name: "Clear", action: onClear)
@@ -364,7 +372,7 @@ struct VidRippaView: View {
         }
 
         if !m.error.isEmpty {
-            ShelfErrorBanner(m.error)
+            ShelfErrorBanner(m.error, onDismiss: { m.error = "" })
         }
 
         if m.more {
@@ -515,7 +523,7 @@ private struct JobCardView: View {
         }
 
         if case .failed(let e) = job.state {
-            ShelfErrorBanner(e) { onReportError(e) }
+            ShelfErrorBanner(e, onDismiss: onDismiss, onReport: { onReportError(e) })
         }
     }
 }
@@ -524,6 +532,7 @@ private struct JobRowView: View {
     @ObservedObject var job: DownloadJob
     var onCancel: () -> Void
     var onRetry: () -> Void
+    var onDismiss: () -> Void
     var onShowFile: (URL) -> Void
 
     var body: some View {
@@ -541,8 +550,10 @@ private struct JobRowView: View {
                 smallButton("xmark", "Cancel download", action: onCancel)
             case .done(let u):
                 smallButton("folder", "Show in Finder") { onShowFile(u) }
+                smallButton("xmark", "Dismiss finished download", action: onDismiss)
             case .failed(let e):
                 smallButton("arrow.clockwise", "Try another quality. \(e)", action: onRetry)
+                smallButton("xmark", "Dismiss failed download", action: onDismiss)
             }
         }
         .padding(.horizontal, 12)

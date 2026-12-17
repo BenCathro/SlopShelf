@@ -2,6 +2,7 @@ import XCTest
 @testable import AppCleanseTool
 @testable import DropZoneTool
 @testable import ShelfCore
+@testable import ShelfUI
 @testable import ShortcutsPickerTool
 @testable import SlopperTool
 @testable import VidRippaTool
@@ -114,10 +115,12 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(ytRoute?.tool.id, "vidrippa")
         XCTAssertEqual(ytRoute?.match, .exact(label: "Drop YouTube link for VidRippr"))
 
-        // YouTube Music URL → YT Music (.exact beats VidRippa's .fallback)
+        // YouTube Music URL → Playr (YT) (.exact beats VidRippa's .fallback)
         let ytmURL = URL(string: "https://music.youtube.com/watch?v=abc123")!
         let ytmRoute = model.bestTool(for: .webURL(ytmURL))
         XCTAssertEqual(ytmRoute?.tool.id, "ytmusic")
+        XCTAssertEqual(ytmRoute?.tool.manifest.name, "Playr (YT)")
+        XCTAssertEqual(ytmRoute?.match, .exact(label: "Play in Playr (YT)"))
 
         // Generic video URL → VidRippa (.fallback)
         let vimeoURL = URL(string: "https://vimeo.com/123456")!
@@ -130,9 +133,10 @@ final class SlopShelfTests: XCTestCase {
         let fileRoute = model.bestTool(for: .files([tmpFile]))
         XCTAssertEqual(fileRoute?.tool.id, "dropzone")
 
-        // Dropped text → Shortcuts (.fallback)
+        // Dropped text → Shortcuttr (.fallback)
         let textRoute = model.bestTool(for: .text("Hello world"))
         XCTAssertEqual(textRoute?.tool.id, "shortcuts")
+        XCTAssertEqual(textRoute?.tool.manifest.name, "Shortcuttr")
     }
 
     func testShortcutsCLIParsesLinesCleanly() {
@@ -212,6 +216,294 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertFalse(AppCleanseEngine.isSystemApp(URL(fileURLWithPath: "/Applications/Slack.app")))
     }
 
+    func testAppCleanseDeepScanCatchesVendorSubfoldersCrashReporterAndRelatedVersions() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-scan-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let homeDir = root.appendingPathComponent("Home", isDirectory: true)
+        let sysLib = root.appendingPathComponent("SysLib", isDirectory: true)
+        let darwinCache = root.appendingPathComponent("DarwinCache", isDirectory: true)
+
+        // Build a realistic 4K Video Downloader+.app bundle
+        let appURL = appsDir.appendingPathComponent("4K Video Downloader+.app", isDirectory: true)
+        let contentsDir = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try fm.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.openmedia.4kvideodownloaderplus",
+            "CFBundleDisplayName": "4K Video Downloader+",
+            "CFBundleName": "4K Video Downloader+",
+            "CFBundleExecutable": "4kvideodownloaderplus"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: contentsDir.appendingPathComponent("Info.plist"))
+
+        // Helper to create files & folders
+        func touchDir(_ rel: String) throws -> URL {
+            let u = homeDir.appendingPathComponent(rel, isDirectory: true)
+            try fm.createDirectory(at: u, withIntermediateDirectories: true)
+            try Data("payload".utf8).write(to: u.appendingPathComponent("data.bin"))
+            return u
+        }
+        func touchFile(_ base: URL, _ rel: String) throws -> URL {
+            let u = base.appendingPathComponent(rel)
+            try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("plist".utf8).write(to: u)
+            return u
+        }
+
+        // Direct items that previously slipped past 1-level scanning
+        let vendorAppSupportPlus = try touchDir("Library/Application Support/4kdownload.com/4K Video Downloader+")
+        let vendorCachePlus = try touchDir("Library/Caches/4kdownload.com/4K Video Downloader+")
+        let vendorPrefPlus = try touchFile(homeDir, "Library/Preferences/com.4kdownload.4K Video Downloader+.plist")
+        let crashPlist = try touchFile(homeDir, "Library/Application Support/CrashReporter/4kvideodownloaderplus_B9B826F9.plist")
+
+        // Related / older-version / shared-vendor items
+        let vendorAppSupportOld = try touchDir("Library/Application Support/4kdownload.com/4K Video Downloader")
+        let sharedPref1 = try touchFile(homeDir, "Library/Preferences/com.4kdownload.Applications.plist")
+        let sharedPref2 = try touchFile(homeDir, "Library/Preferences/com.4kdownload.ApplicationDirectories.plist")
+        let oldDarwinCache = darwinCache.appendingPathComponent("com.openmedia.4kvideodownloader", isDirectory: true)
+        try fm.createDirectory(at: oldDarwinCache, withIntermediateDirectories: true)
+
+        // Unrelated app files that MUST NOT match
+        let unrelated = try touchDir("Library/Application Support/SomeUnrelatedApp")
+        let unrelatedPref = try touchFile(homeDir, "Library/Preferences/com.apple.Finder.plist")
+
+        let roots = AppCleanseEngine.ScanRoots(
+            homeDirectory: homeDir,
+            systemLibrary: sysLib,
+            applicationsDirs: [appsDir],
+            darwinUserCacheDir: darwinCache
+        )
+        let res = await AppCleanseEngine.scan(appURL: appURL, roots: roots)
+
+        let directPaths = Set(res.directArtifacts.map(\.id))
+        let relatedPaths = Set(res.relatedArtifacts.map(\.id))
+
+        XCTAssertTrue(directPaths.contains(appURL.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(vendorAppSupportPlus.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(vendorCachePlus.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(vendorPrefPlus.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(crashPlist.standardizedFileURL.path))
+        XCTAssertTrue(res.directArtifacts.allSatisfy(\.selected))
+
+        XCTAssertTrue(relatedPaths.contains(vendorAppSupportOld.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(sharedPref1.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(sharedPref2.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(oldDarwinCache.standardizedFileURL.path))
+        XCTAssertTrue(res.relatedArtifacts.allSatisfy { !$0.selected })
+        XCTAssertTrue(res.relatedArtifacts.allSatisfy { $0.matchReason != nil })
+
+        XCTAssertFalse(directPaths.contains(unrelated.standardizedFileURL.path))
+        XCTAssertFalse(relatedPaths.contains(unrelated.standardizedFileURL.path))
+        XCTAssertFalse(relatedPaths.contains(unrelatedPref.standardizedFileURL.path))
+    }
+
+    func testAppCleanseFlagsSimilarSiblingVersionOnlyWhenNotInstalled() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-4k-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let homeDir = root.appendingPathComponent("Home", isDirectory: true)
+        let sysLib = root.appendingPathComponent("SysLib", isDirectory: true)
+
+        func makeApp(_ name: String, bundleID: String) throws -> URL {
+            let url = appsDir.appendingPathComponent("\(name).app", isDirectory: true)
+            let c = url.appendingPathComponent("Contents", isDirectory: true)
+            try fm.createDirectory(at: c, withIntermediateDirectories: true)
+            let pl: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundleName": name, "CFBundleExecutable": name]
+            try PropertyListSerialization.data(fromPropertyList: pl, format: .xml, options: 0)
+                .write(to: c.appendingPathComponent("Info.plist"))
+            return url
+        }
+
+        let app4K = try makeApp("4K", bundleID: "com.acme.4k")
+        let support4K = homeDir.appendingPathComponent("Library/Application Support/4K", isDirectory: true)
+        let support4K2 = homeDir.appendingPathComponent("Library/Application Support/4K2", isDirectory: true)
+        try fm.createDirectory(at: support4K, withIntermediateDirectories: true)
+        try fm.createDirectory(at: support4K2, withIntermediateDirectories: true)
+
+        let roots = AppCleanseEngine.ScanRoots(homeDirectory: homeDir, systemLibrary: sysLib, applicationsDirs: [appsDir], darwinUserCacheDir: nil)
+
+        // 1. When 4K2 is NOT installed, 4K2 folder is surfaced as a Possibly Related item
+        let res1 = await AppCleanseEngine.scan(appURL: app4K, roots: roots)
+        XCTAssertTrue(res1.directArtifacts.contains { $0.id == support4K.standardizedFileURL.path })
+        XCTAssertTrue(res1.relatedArtifacts.contains { $0.id == support4K2.standardizedFileURL.path })
+
+        // 2. When 4K2.app IS still installed in /Applications, Deletr must NOT suggest removing 4K2's data
+        _ = try makeApp("4K2", bundleID: "com.acme.4k2")
+        let res2 = await AppCleanseEngine.scan(appURL: app4K, roots: roots)
+        XCTAssertFalse(res2.relatedArtifacts.contains { $0.id == support4K2.standardizedFileURL.path })
+    }
+
+    func testAppCleanseRecentlyDeletedReconcilesWithBinAndRecoversFiles() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-recover-test-\(UUID().uuidString)", isDirectory: true)
+        let storeDir = root.appendingPathComponent("Store", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("FakeBin", isDirectory: true)
+        let origDir = root.appendingPathComponent("Original/Sub", isDirectory: true)
+        try fm.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trashedFile = fakeTrash.appendingPathComponent("com.test.sample.plist")
+        let origFile = origDir.appendingPathComponent("com.test.sample.plist")
+        try Data("hello-restore".utf8).write(to: trashedFile)
+
+        let rec = AppCleanseTrashStore.addRecord(
+            appName: "Sample App",
+            bundleID: "com.test.sample",
+            iconPNG: Data([0x89, 0x50, 0x4E, 0x47]),
+            trashedItems: [
+                TrashedArtifactRecord(
+                    originalPath: origFile.path,
+                    trashedPath: trashedFile.path,
+                    sizeBytes: 13,
+                    categoryRaw: AppArtifactCategory.preferences.rawValue
+                )
+            ],
+            permanentlyRemovedCount: 0,
+            in: storeDir
+        )
+        XCTAssertNotNil(rec)
+
+        // While file is in Bin, reconcile keeps it
+        let before = AppCleanseTrashStore.reconcileWithTrash(in: storeDir)
+        XCTAssertEqual(before.records.count, 1)
+        XCTAssertFalse(before.trashAccessBlocked)
+
+        // Recover puts file back (even creating missing parent dirs) and removes the record
+        let report = await AppCleanseEngine.recover(rec!, storeDir: storeDir)
+        XCTAssertEqual(report.restoredCount, 1)
+        XCTAssertTrue(report.failedItems.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: origFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: trashedFile.path))
+        XCTAssertEqual(AppCleanseTrashStore.load(in: storeDir).count, 0)
+
+        // Reconcile automatically prunes entries once items are emptied from Bin
+        let ghostTrashed = fakeTrash.appendingPathComponent("gone.plist")
+        _ = AppCleanseTrashStore.addRecord(
+            appName: "Emptied App",
+            bundleID: "com.test.emptied",
+            iconPNG: nil,
+            trashedItems: [
+                TrashedArtifactRecord(originalPath: origFile.path, trashedPath: ghostTrashed.path, sizeBytes: 10, categoryRaw: "Preferences")
+            ],
+            permanentlyRemovedCount: 0,
+            in: storeDir
+        )
+        let afterEmpty = AppCleanseTrashStore.reconcileWithTrash(in: storeDir)
+        XCTAssertEqual(afterEmpty.records.count, 0)
+    }
+
+    @MainActor
+    func testCentralizedPermissionsStatesGuidanceAndToolDeclarations() {
+        let deletr = AppCleanseTool()
+        let vidRippa = VidRippaTool()
+        let dropZone = DropZoneTool()
+
+        XCTAssertEqual(deletr.permissionRequirements.map(\.kind), [.fullDiskAccess, .appManagement])
+        XCTAssertEqual(vidRippa.permissionRequirements.map(\.kind), [.filesAndFolders])
+        XCTAssertEqual(dropZone.permissionRequirements.map(\.kind), [.filesAndFolders])
+
+        // Every declared tool permission must explain both WHY it's needed and what works WITHOUT it
+        for tool in [deletr, vidRippa, dropZone] as [ShelfTool] {
+            for req in tool.permissionRequirements {
+                XCTAssertFalse(req.reason.isEmpty, "Missing reason for \(tool.id) \(req.kind)")
+                XCTAssertFalse(req.withoutPermission.isEmpty, "Missing withoutPermission note for \(tool.id) \(req.kind)")
+            }
+        }
+
+        // Guidance always names Slop Shelf and links to System Settings
+        for kind in ShelfPermissionKind.allCases {
+            let guide = kind.enableGuidance(forTool: "Deletr")
+            XCTAssertTrue(guide.contains(ShelfConfig.appName), "Expected \(kind) guidance to name Slop Shelf")
+            XCTAssertTrue(kind.settingsURL.scheme == "x-apple.systempreferences")
+        }
+
+        // Verify 3-state transitions for App Management (Not Granted -> User Refused -> Granted -> Not Granted)
+        let savedPrev = ShelfPermissions.status(for: .appManagement)
+        defer {
+            switch savedPrev {
+            case .granted: ShelfPermissions.markGranted(.appManagement)
+            case .userRefused: ShelfPermissions.markRefused(.appManagement)
+            case .notGranted: ShelfPermissions.markNotGranted(.appManagement)
+            }
+        }
+
+        ShelfPermissions.markNotGranted(.appManagement)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement), .notGranted)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement).label, "Not Granted")
+
+        ShelfPermissions.markRefused(.appManagement)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement), .userRefused)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement).label, "User Refused")
+
+        ShelfPermissions.markGranted(.appManagement)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement), .granted)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement).label, "Granted")
+
+        // Verify symbol toggle expands + pulses, ignores immediate spurious hover during expand animation,
+        // clears pulse once settled, and clicking same symbol again collapses what it expanded
+        let ui = ShelfPermissionsUIState()
+        XCTAssertFalse(ui.isSectionExpanded)
+        ui.toggleFocusPermissionBox(.fullDiskAccess)
+        XCTAssertTrue(ui.isSectionExpanded)
+        XCTAssertTrue(ui.expandedKinds.contains(.fullDiskAccess))
+        XCTAssertEqual(ui.pulsingTarget, .permissionBox(.fullDiskAccess))
+
+        // Immediate hover during expand grace window must NOT prematurely clear the pulse
+        ui.clearPulseIfMatching(.permissionBox(.fullDiskAccess))
+        XCTAssertEqual(ui.pulsingTarget, .permissionBox(.fullDiskAccess))
+
+        // Once animation settles (grace elapsed), hovering clears the pulse cleanly
+        ui.hoverClearGraceInterval = 0
+        ui.clearPulseIfMatching(.permissionBox(.fullDiskAccess))
+        XCTAssertNil(ui.pulsingTarget)
+        ui.toggleFocusPermissionBox(.fullDiskAccess)
+        XCTAssertFalse(ui.isSectionExpanded)
+        XCTAssertFalse(ui.expandedKinds.contains(.fullDiskAccess))
+
+        // Tool-reason symbol toggle expands + pulses specific tool row, clicking again collapses
+        ui.toggleFocusToolReason(kind: .appManagement, toolID: "appcleanse")
+        XCTAssertTrue(ui.isSectionExpanded)
+        XCTAssertTrue(ui.expandedKinds.contains(.appManagement))
+        XCTAssertEqual(ui.pulsingTarget, .toolReason(.appManagement, "appcleanse"))
+        ui.toggleFocusToolReason(kind: .appManagement, toolID: "appcleanse")
+        XCTAssertNil(ui.pulsingTarget)
+        XCTAssertFalse(ui.isSectionExpanded)
+        XCTAssertFalse(ui.expandedKinds.contains(.appManagement))
+
+        // Active System Settings confirmation flow survives shelf close/reopen, then collapses once finished
+        ui.togglePrompt(for: .appManagement)
+        ui.awaitingConfirmKind = .appManagement
+        ui.collapseIfIdle()
+        XCTAssertTrue(ui.isSectionExpanded)
+        XCTAssertEqual(ui.awaitingConfirmKind, .appManagement)
+
+        ui.confirmGranted(.appManagement)
+        ui.collapseIfIdle()
+        XCTAssertFalse(ui.isSectionExpanded)
+        XCTAssertNil(ui.awaitingConfirmKind)
+
+        // Mirrored revoke flow for an already-granted permission keeps state intact until confirmed
+        ui.togglePrompt(for: .appManagement)
+        ui.awaitingRevokeKind = .appManagement
+        ui.collapseIfIdle()
+        XCTAssertTrue(ui.isSectionExpanded)
+        XCTAssertEqual(ui.awaitingRevokeKind, .appManagement)
+
+        ui.cancelRevoke(.appManagement)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement), .granted)
+
+        ui.confirmRevoked(.appManagement)
+        XCTAssertEqual(ShelfPermissions.status(for: .appManagement), .userRefused)
+    }
+
     func testSlopperBuildsValidGeminiSetupURLsAndHardwareSummary() {
         let hw = SlopperEngine.hardwareProfile()
         XCTAssertGreaterThan(hw.ramGB, 0)
@@ -219,9 +511,99 @@ final class SlopShelfTests: XCTestCase {
         let cloudURL = SlopperEngine.cloudSetupGuideURL()
         XCTAssertNotNil(cloudURL)
         XCTAssertTrue(cloudURL!.absoluteString.contains("udm=50"))
-        let localURL = SlopperEngine.localSetupGuideURL(hardware: hw)
-        XCTAssertNotNil(localURL)
-        XCTAssertTrue(localURL!.absoluteString.contains("\(hw.ramGB)"))
+        XCTAssertTrue(cloudURL!.absoluteString.contains("Antigravity"))
+
+        let local16 = SlopperEngine.localSetupGuideURL(hardware: MacHardwareProfile(
+            chip: "Apple M3", modelID: "Mac15,3", ramGB: 16, cpuCores: 8, freeDiskGB: 200, macOSVersion: "15.0"
+        ))
+        XCTAssertNotNil(local16)
+        let decoded16 = local16!.absoluteString.removingPercentEncoding ?? ""
+        XCTAssertTrue(decoded16.contains("Qwen4-35B-A3B"))
+        XCTAssertTrue(decoded16.contains("Splash"))
+        XCTAssertTrue(decoded16.contains("UD-IQ2_XXS"))
+    }
+
+    func testSlopperDraftBriefAndReadyToTestAutoDetection() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("slop-draft-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let brief = SlopperEngine.buildBriefMarkdown(
+            folderURL: tmpRoot,
+            slug: "color-pickr",
+            roughIdea: "Quick eyedropper color picker",
+            catalog: [
+                ShelfToolSummary(id: "vidrippa", name: "VidRippr", tagline: "Video downloader", details: "", isNative: true, isInstalled: true)
+            ],
+            isEdit: false,
+            isStoreUpdate: false,
+            existingManifest: nil,
+            issue: nil
+        )
+        XCTAssertTrue(brief.contains("Grill & Plan First"))
+        XCTAssertTrue(brief.contains("VidRippr"))
+        XCTAssertTrue(brief.contains("build-status.json"))
+
+        try SlopperEngine.writeStatus(DraftBuildStatus(name: "Color Pickr", phase: .planning, step: "Interviewing…"), in: tmpRoot)
+        let before = SlopperEngine.loadDraft(at: tmpRoot)
+        XCTAssertNotNil(before)
+        XCTAssertEqual(before?.isReadyToTest, false)
+
+        // Write valid tool.json + index.html without updating build-status.json -> auto-flips to Ready to Test
+        let manifestJSON = """
+        {"id":"color-pickr","name":"Color Pickr","version":"1.0.0","tagline":"Pick colors","symbol":"eyedropper","kind":"web","entrypoint":"index.html"}
+        """
+        try manifestJSON.write(to: tmpRoot.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        try "<html><body>Hi</body></html>".write(to: tmpRoot.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        let after = SlopperEngine.loadDraft(at: tmpRoot)
+        XCTAssertEqual(after?.isReadyToTest, true)
+        XCTAssertEqual(after?.effectivePhase, .readyToTest)
+    }
+
+    func testDropInHistorySnapshotRestoreAndPreflightSecretScan() throws {
+        let fm = FileManager.default
+        let toolID = "test-snap-\(UUID().uuidString.prefix(8).lowercased())"
+        let dir = fm.temporaryDirectory.appendingPathComponent("slop-snap-src-\(UUID().uuidString)", isDirectory: true)
+        let histBase = fm.temporaryDirectory.appendingPathComponent("slop-snap-hist-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: dir)
+            try? fm.removeItem(at: histBase)
+        }
+
+        let manifestJSON = """
+        {"id":"\(toolID)","name":"Snap Tool","version":"1.0.0","tagline":"Test","symbol":"hammer","kind":"web","entrypoint":"index.html"}
+        """
+        try manifestJSON.write(to: dir.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        try "<html>v1-working</html>".write(to: dir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        let snap = try DropInToolHistory.snapshot(toolID: toolID, sourceFolder: dir, baseRoot: histBase)
+        XCTAssertEqual(DropInToolHistory.listSnapshots(toolID: toolID, baseRoot: histBase).count, 1)
+        try "<html>v2-broken sk-ant-secret12345</html>".write(to: dir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        let check = DropInToolStoreService.preflightCheck(folderURL: dir)
+        XCTAssertTrue(check.canSubmit)
+        XCTAssertTrue(check.warnings.contains(where: { $0.contains("API key") }))
+
+        try DropInToolHistory.restore(snapshot: snap, to: dir)
+        let restored = try String(contentsOf: dir.appendingPathComponent("index.html"), encoding: .utf8)
+        XCTAssertEqual(restored, "<html>v1-working</html>")
+    }
+
+    @MainActor
+    func testGraduatedStoreToolMovesOutOfPersonalMySlop() {
+        let manifest = DropInManifest(
+            id: "grad-tool", name: "Grad Tool", version: "1.0.0", tagline: "Graduated",
+            details: nil, symbol: "star", category: .utilities, accent: .blue, preferredSize: .standard,
+            personal: true, kind: "web", entrypoint: "index.html", interpreter: nil, interpreterArgs: nil,
+            accepts: nil, fileExtensions: nil, fields: nil, actionTitle: nil, preferredHeight: 240
+        )
+        let tmp = FileManager.default.temporaryDirectory
+        let personalTool = DropInTool(definition: manifest, folderURL: tmp, graduatedToStore: false)
+        let storeTool = DropInTool(definition: manifest, folderURL: tmp, graduatedToStore: true)
+        XCTAssertTrue(personalTool.manifest.isPersonal)
+        XCTAssertFalse(storeTool.manifest.isPersonal)
     }
 
     @MainActor
@@ -238,6 +620,154 @@ final class SlopShelfTests: XCTestCase {
         let route = model.bestTool(for: .files([appURL]))
         XCTAssertEqual(route?.tool.id, "appcleanse")
     }
+
+    @MainActor
+    func testNonNotchFloatingPillAlignsVerticallyWithOpenIsland() {
+        for menuBarHeight: CGFloat in [0, 24, 25, 32, 38] {
+            let state = PanelState(hasNotch: false, notchSize: ShelfMetrics.edgeTriggerSize, menuBarHeight: menuBarHeight)
+            XCTAssertGreaterThanOrEqual(state.floatingPillTopPad, ShelfMetrics.floatingPillShadowTop)
+            // Closed pill sits inside a window anchored at visibleFrame.maxY (menuBarHeight below screen top),
+            // while open island sits inside a window anchored at screen top with top pad `floatingTopInset`.
+            XCTAssertEqual(
+                menuBarHeight + state.floatingPillTopPad,
+                state.floatingTopInset,
+                accuracy: 0.001,
+                "Mismatch for menuBarHeight=\(menuBarHeight)"
+            )
+        }
+    }
+
+    @MainActor
+    func testNonNotchFloatingPillMorphTransitions() {
+        let state = PanelState(hasNotch: false, notchSize: ShelfMetrics.edgeTriggerSize, menuBarHeight: 25)
+
+        // 1. Opening when an error pill is visible morphs out of the pill (and snapshots badge/tool)
+        state.prepareOpenTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: true)
+        XCTAssertTrue(state.floatingPillTransition)
+        XCTAssertEqual(state.transitionPillSize, ShelfMetrics.floatingPillSize)
+        XCTAssertEqual(state.transitionPillCornerRadius, 14)
+        XCTAssertEqual(state.transitionPillBadge, .failed)
+        XCTAssertEqual(state.transitionPillToolID, "vidrippa")
+        XCTAssertNil(state.transitionPillDragLabel)
+
+        // 2. Closing while badge remains collapses back into the pill
+        XCTAssertTrue(state.prepareCloseTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: true))
+        XCTAssertEqual(state.transitionPillSize, ShelfMetrics.floatingPillSize)
+        XCTAssertEqual(state.transitionPillBadge, .failed)
+
+        // 3. Closing after badge was cleared slides back to top edge instead of collapsing to a pill
+        XCTAssertFalse(state.prepareCloseTransition(badge: nil, toolID: nil, showNonNotchPill: true))
+        XCTAssertFalse(state.prepareCloseTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: false))
+
+        // 4. Mid-close interruption preserves current transition state
+        state.showContent = true
+        state.floatingPillTransition = true
+        state.prepareOpenTransition(badge: nil, toolID: nil, showNonNotchPill: true)
+        XCTAssertTrue(state.floatingPillTransition)
+
+        // 5. Opening when idle (no pill visible) slides out from top edge
+        state.showContent = false
+        state.clearTransitionState()
+        state.prepareOpenTransition(badge: nil, toolID: nil, showNonNotchPill: true)
+        XCTAssertFalse(state.floatingPillTransition)
+        state.prepareOpenTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: false)
+        XCTAssertFalse(state.floatingPillTransition)
+
+        // 6. Opening from an active drag pill morphs out of the 240x36 drag pill
+        state.dragging = true
+        state.dragLabel = "Park clip in Droppr"
+        state.prepareOpenTransition(badge: nil, toolID: nil, showNonNotchPill: true)
+        XCTAssertTrue(state.floatingPillTransition)
+        XCTAssertEqual(state.transitionPillSize, CGSize(width: 240, height: 36))
+        XCTAssertEqual(state.transitionPillCornerRadius, 18)
+        XCTAssertEqual(state.transitionPillDragLabel, "Park clip in Droppr")
+
+        // Closing after drop when a badge remains switches cleanly from drag label to badge pill
+        XCTAssertTrue(state.prepareCloseTransition(badge: .ready, toolID: "dropzone", showNonNotchPill: true))
+        XCTAssertNil(state.transitionPillDragLabel)
+        XCTAssertEqual(state.transitionPillBadge, .ready)
+        XCTAssertEqual(state.transitionPillSize, ShelfMetrics.floatingPillSize)
+
+        // 7. Notched displays never use floatingPillTransition
+        let notched = PanelState(hasNotch: true, notchSize: CGSize(width: 200, height: 34), menuBarHeight: 34)
+        notched.prepareOpenTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: true)
+        XCTAssertFalse(notched.floatingPillTransition)
+        XCTAssertFalse(notched.prepareCloseTransition(badge: .failed, toolID: "vidrippa", showNonNotchPill: true))
+    }
+
+    // MARK: - Notification & Error Dismissal Tests
+
+    @MainActor
+    func testSlopperClearErrorAndDisconnectClearFailedBadge() {
+        let tool = SlopperTool()
+        tool.model.errorText = "Gemini CLI failed: authentication required"
+        tool.badge = .failed
+
+        tool.clearError()
+        XCTAssertEqual(tool.model.errorText, "")
+        XCTAssertNil(tool.badge)
+
+        // Disconnecting also clears stale error and non-running badge
+        tool.model.connectedAgentID = "gemini"
+        tool.model.errorText = "Gemini CLI failed: exited with code 1"
+        tool.badge = .failed
+        tool.disconnectAgent()
+        XCTAssertNil(tool.model.connectedAgentID)
+        XCTAssertEqual(tool.model.errorText, "")
+        XCTAssertNil(tool.badge)
+
+        // Opening clears completed-build .done badge
+        tool.badge = .done
+        tool.opened(byHand: true)
+        XCTAssertNil(tool.badge)
+    }
+
+    @MainActor
+    func testShortcutsAndAppCleanseClearNotificationBadges() {
+        let shortcuts = ShortcutsPickerTool()
+        shortcuts.model.lastError = "Shortcut failed"
+        shortcuts.badge = .failed
+        shortcuts.clearError()
+        XCTAssertEqual(shortcuts.model.lastError, "")
+        XCTAssertNil(shortcuts.badge)
+
+        shortcuts.model.lastOutput = "Done!"
+        shortcuts.badge = .done
+        shortcuts.clearOutput()
+        XCTAssertEqual(shortcuts.model.lastOutput, "")
+        XCTAssertNil(shortcuts.badge)
+
+        let cleanse = AppCleanseTool()
+        cleanse.model.dismissedBlockedNotice = true
+        cleanse.badge = .failed
+        cleanse.clearReport()
+        XCTAssertNil(cleanse.model.report)
+        XCTAssertNil(cleanse.badge)
+        cleanse.clearAll()
+        XCTAssertFalse(cleanse.model.dismissedBlockedNotice)
+    }
+
+    @MainActor
+    func testAppUpdaterStatusAndAvailableUpdateCanBeDismissed() {
+        let updater = AppUpdater()
+        updater.statusKind = .success
+        updater.statusText = "You're on the latest version (1.0.0)."
+        updater.clearStatus()
+        XCTAssertEqual(updater.statusText, "")
+        XCTAssertEqual(updater.statusKind, .info)
+
+        updater.availableUpdate = AppReleaseInfo(
+            version: "2.0.0",
+            notes: "Release notes",
+            zipURL: URL(string: "https://example.com/app.zip")!,
+            htmlURL: URL(string: "https://example.com/releases")!
+        )
+        updater.statusKind = .info
+        updater.statusText = "Slop Shelf 2.0.0 is available."
+        updater.dismissAvailableUpdate()
+        XCTAssertNil(updater.availableUpdate)
+        XCTAssertEqual(updater.statusText, "")
+    }
 }
 
 @MainActor
@@ -251,7 +781,7 @@ private final class DummyHost: ShelfHostContext {
     func closeShelfNow() {}
     func openTool(id: String, byHand: Bool) {}
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {}
-    func showFeedback(prefillTitle: String?, prefillDetails: String?) {}
+    func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?) {}
     func reloadDropInTools() {}
     func updateMenuBarSummary() {}
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { false }

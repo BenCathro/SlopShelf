@@ -7,7 +7,7 @@ public enum ShelfMetrics {
     public static let notchFlare: CGFloat = 10
     public static let panelMargin: CGFloat = 14        // breathing room for spring overshoot on notched displays
     public static let notchLip: CGFloat = 6            // closed progress bar overhang below physical notch
-    public static let floatingGapBelowMenuBar: CGFloat = 10
+    public static let floatingGapBelowMenuBar: CGFloat = 12
     public static let floatingShadowTop: CGFloat = 18
     public static let floatingShadowSide: CGFloat = 40
     public static let floatingShadowBottom: CGFloat = 50
@@ -36,6 +36,15 @@ public final class PanelState: ObservableObject {
     @Published public var bodyHeight: CGFloat = 140
     @Published public var retainedExtraHeight: CGFloat = 0
     @Published public var openWidth: CGFloat = ShelfSizeClass.standard.width
+    /// On non-notch displays, true when the current open/close transition morphs
+    /// directly from or back to a visible floating pill instead of sliding from the top screen edge.
+    @Published public var floatingPillTransition = false
+    /// Snapshot of the pill geometry & content used while morphing open/closed on non-notch displays.
+    @Published public var transitionPillSize: CGSize = ShelfMetrics.floatingPillSize
+    @Published public var transitionPillCornerRadius: CGFloat = 14
+    @Published public var transitionPillBadge: ShelfBadge?
+    @Published public var transitionPillToolID: String?
+    @Published public var transitionPillDragLabel: String?
 
     public var heights: [String: CGFloat] = [:]
     public var maxBody: CGFloat = 700
@@ -53,6 +62,13 @@ public final class PanelState: ObservableObject {
     /// Guarantees room for both the menu bar and an unclipped top elevation shadow.
     public var floatingTopInset: CGFloat {
         max(ShelfMetrics.floatingShadowTop, menuBarHeight + ShelfMetrics.floatingGapBelowMenuBar)
+    }
+
+    /// Top shadow padding inside the closed floating pill window (whose top edge sits at `visibleFrame.maxY`).
+    /// Aligns the closed pill's top edge identically with `floatingTopInset` in screen coordinates so
+    /// expanding from or collapsing back to the floating pill has zero vertical shift.
+    public var floatingPillTopPad: CGFloat {
+        max(ShelfMetrics.floatingPillShadowTop, floatingTopInset - menuBarHeight)
     }
 
     public var headerHeight: CGFloat {
@@ -84,8 +100,49 @@ public final class PanelState: ObservableObject {
         guard isFloatingVisible else { return visual }
         return CGSize(
             width: visual.width + ShelfMetrics.floatingPillShadowSide * 2,
-            height: visual.height + ShelfMetrics.floatingPillShadowTop + ShelfMetrics.floatingPillShadowBottom
+            height: visual.height + floatingPillTopPad + ShelfMetrics.floatingPillShadowBottom
         )
+    }
+
+    /// Configures whether an opening transition from the closed state morphs out of a visible floating pill
+    /// (active badge pill or drag pill) instead of sliding out from the top screen edge.
+    public func prepareOpenTransition(badge: ShelfBadge?, toolID: String?, showNonNotchPill: Bool) {
+        guard !showContent else { return }
+        let hasVisiblePill = !hasNotch && (dragging || (showNonNotchPill && badge != nil))
+        floatingPillTransition = hasVisiblePill
+        if hasVisiblePill {
+            transitionPillSize = closedVisualSize(badge: badge, showNonNotchPill: showNonNotchPill)
+            transitionPillCornerRadius = dragging ? 18 : 14
+            transitionPillBadge = dragging ? nil : badge
+            transitionPillToolID = dragging ? nil : toolID
+            transitionPillDragLabel = dragging ? dragLabel : nil
+        } else {
+            transitionPillBadge = nil
+            transitionPillToolID = nil
+            transitionPillDragLabel = nil
+        }
+    }
+
+    /// Configures whether a closing transition collapses back into a visible floating pill
+    /// or slides back behind the top screen edge. Returns the resulting `floatingPillTransition` flag
+    /// so callers can commit it inside the same `withAnimation` transaction as `expanded = false`.
+    public func prepareCloseTransition(badge: ShelfBadge?, toolID: String?, showNonNotchPill: Bool) -> Bool {
+        let pillRemains = !hasNotch && showNonNotchPill && badge != nil
+        if pillRemains {
+            transitionPillSize = ShelfMetrics.floatingPillSize
+            transitionPillCornerRadius = 14
+            transitionPillBadge = badge
+            transitionPillToolID = toolID
+            transitionPillDragLabel = nil
+        }
+        return pillRemains
+    }
+
+    public func clearTransitionState() {
+        floatingPillTransition = false
+        transitionPillBadge = nil
+        transitionPillToolID = nil
+        transitionPillDragLabel = nil
     }
 
     public func closedVisualSize(badge: ShelfBadge?, showNonNotchPill: Bool) -> CGSize {
@@ -308,7 +365,12 @@ public final class NotchRootView: NSView {
     public override func mouseExited(with event: NSEvent) { onHover(false) }
     public override func mouseDown(with event: NSEvent) {
         if isOpen() {
-            onOutsideVisualClick()
+            // Unhandled clicks inside the visible shelf (e.g. background/padding/missed clicks) bubble up here
+            // from SwiftUI's hosting view — only close if the click was genuinely outside the visual shelf rect.
+            let point = convert(event.locationInWindow, from: nil)
+            if !openVisualHitRect(bounds).contains(point) {
+                onOutsideVisualClick()
+            }
         } else {
             onClick()
         }
@@ -429,7 +491,7 @@ public final class NotchController: NSObject {
     public var onClose: () -> Void = {}
 
     private let panelContentFactory: (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView
-    private let nudgeContentFactory: (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void) -> AnyView
+    private let nudgeContentFactory: (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void, _ onDismiss: @escaping () -> Void) -> AnyView
 
     private var menuOpen = false
     private var entered = false
@@ -453,7 +515,7 @@ public final class NotchController: NSObject {
     public init(
         model: ShelfModel,
         panelContent: @escaping (_ model: ShelfModel, _ state: PanelState, _ controller: NotchController) -> AnyView,
-        nudgeContent: @escaping (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void) -> AnyView
+        nudgeContent: @escaping (_ tool: ShelfTool?, _ badge: ShelfBadge, _ text: String, _ state: NudgeState, _ onHover: @escaping (Bool) -> Void, _ onClick: @escaping () -> Void, _ onDismiss: @escaping () -> Void) -> AnyView
     ) {
         self.model = model
         self.panelContentFactory = panelContent
@@ -575,8 +637,8 @@ public final class NotchController: NSObject {
         }
         root.onDropInput = { [weak self, weak p] input in
             guard let self, let p else { return false }
-            p.state.dragging = false
             guard let routed = self.model.bestTool(for: input) else {
+                p.state.dragging = false
                 self.placeClosed(p)
                 return false
             }
@@ -585,10 +647,12 @@ public final class NotchController: NSObject {
                 if !p.state.isOpen {
                     self.open(on: p, toolID: routed.tool.id, byHand: false, notify: false)
                 } else {
+                    p.state.dragging = false
                     self.fit(p)
                 }
                 return true
             }
+            p.state.dragging = false
             self.placeClosed(p)
             return false
         }
@@ -679,6 +743,9 @@ public final class NotchController: NSObject {
                 },
                 { [weak self, weak p] in
                     if let p { self?.nudgeClicked(panel: p, toolID: toolID) }
+                },
+                { [weak self] in
+                    self?.dismissNudges()
                 }
             )
             let np = NudgePanel(on: p, state: state, content: content)
@@ -692,6 +759,11 @@ public final class NotchController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + ShelfMetrics.nudgeDuration) { [weak self] in
             if let self, self.nudgeGeneration == gen { self.hideNudges() }
         }
+    }
+
+    public func dismissNudges() {
+        nudgeGeneration += 1
+        hideNudges()
     }
 
     private func hideNudges() {
@@ -774,8 +846,8 @@ public final class NotchController: NSObject {
             model.activeSystemPane = pane
         } else if let toolID {
             model.selectTool(id: toolID)
-        } else if openPanel == nil {
-            // Smart context switch: clipboard URL first, else tool with active badge
+        } else if openPanel == nil && model.activeSystemPane == nil {
+            // Smart context switch only when returning to a tool (never hijack an open Settings / Manager / Feedback screen)
             if let clipTool = model.checkClipboardAutoSwitch() {
                 model.selectTool(id: clipTool.id)
             } else if let badgeToolID = model.activeBadgeToolID {
@@ -803,7 +875,13 @@ public final class NotchController: NSObject {
         p.state.openWidth = targetWidth
 
         if !p.state.isOpen {
+            p.state.prepareOpenTransition(
+                badge: model.activeBadge,
+                toolID: model.activeBadgeToolID,
+                showNonNotchPill: model.nonNotchActivePill
+            )
             p.state.dragging = false
+            p.state.bouncing = false
             p.state.bodyHeight = min(p.state.heights[model.currentContentID] ?? 120, p.state.maxBody)
             targetBodyHeight = p.state.bodyHeight
             retainedBodyHeight = p.state.bodyHeight
@@ -1075,7 +1153,13 @@ public final class NotchController: NSObject {
         let gen = closingGeneration
         p.makeFirstResponder(nil)
         p.state.isOpen = false
+        let collapseToPill = p.state.prepareCloseTransition(
+            badge: model.activeBadge,
+            toolID: model.activeBadgeToolID,
+            showNonNotchPill: model.nonNotchActivePill
+        )
         withAnimation(.spring(response: ShelfMetrics.openAnim, dampingFraction: 1.0)) {
+            p.state.floatingPillTransition = collapseToPill
             p.state.expanded = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + ShelfMetrics.openAnim * 1.15) { [weak self, weak p] in
@@ -1109,7 +1193,6 @@ public final class NotchController: NSObject {
         targetBodyHeight = 0
         fitGeneration += 1
         model.toolPickerOpen = false
-        model.activeSystemPane = nil
         model.hoveringToolSettings = false
         model.activeTool?.closed()
         onClose()
@@ -1117,6 +1200,7 @@ public final class NotchController: NSObject {
 
     private func finishClose(_ p: NotchPanel) {
         p.state.showContent = false
+        p.state.clearTransitionState()
         placeClosed(p)
         suppressHoverUntilExit = isMouseOverTrigger(p)
         if p.isKeyWindow { p.orderOut(nil) }

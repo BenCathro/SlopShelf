@@ -32,6 +32,15 @@ public enum ShelfConfig {
         return URL(string: "https://slopshelf-feedback.lop--helf.workers.dev")
     }
 
+    /// Base URL for the Slop Shelf Cloudflare Worker (feedback issues, tool PR submissions, and private-repo tool issue queries).
+    public static var workerBaseURL: URL? {
+        guard let ep = feedbackEndpoint else { return nil }
+        var comps = URLComponents(url: ep, resolvingAgainstBaseURL: false)
+        comps?.path = ""
+        comps?.query = nil
+        return comps?.url
+    }
+
     public static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0-dev"
     }
@@ -78,6 +87,20 @@ public enum ShelfPaths {
 
     public static let dropInTools: URL = {
         let dir = support.appendingPathComponent("Tools", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    /// Staging folder for tools currently being built or updated via Sloppr ("Slop In Progress").
+    public static let draftTools: URL = {
+        let dir = support.appendingPathComponent("Drafts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    /// Timestamped pre-edit rollback snapshots for drop-in tools (`History/<tool-id>/<timestamp>/`).
+    public static let toolHistory: URL = {
+        let dir = support.appendingPathComponent("History", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
