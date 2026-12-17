@@ -268,7 +268,7 @@ public struct ShelfSymbolButton: View {
     }
 }
 
-/// Consistent red circle-with-slash remove button used across Slop Store, Shelf Slop, My Slop, and Tool Settings.
+/// Consistent red circle-with-slash remove button used across Slop Store, Your Slop Shelf, My Slop, and Tool Settings.
 public struct ShelfRemoveButton: View {
     public let tooltip: String
     public var width: CGFloat
@@ -326,6 +326,28 @@ public struct ShelfMaturityBadge: View {
             .padding(.vertical, 1.5)
             .background(Capsule().fill(bg))
             .help(maturity.helpText)
+    }
+}
+
+/// Amber capsule indicating a Sloppr draft mounted live on the shelf while in development.
+public struct ShelfDevBadge: View {
+    public var compact: Bool
+
+    public init(compact: Bool = false) {
+        self.compact = compact
+    }
+
+    public var body: some View {
+        Text(compact ? "DEV" : "In Dev")
+            .font(.system(size: compact ? 8.5 : 9.5, weight: .bold, design: compact ? .monospaced : .default))
+            .foregroundColor(.orange)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, compact ? 4.5 : 6)
+            .padding(.vertical, compact ? 1 : 1.5)
+            .background(Capsule().fill(Color.orange.opacity(0.20)))
+            .overlay(Capsule().stroke(Color.orange.opacity(0.40), lineWidth: 0.6))
+            .help("In Development — live draft mounted from Sloppr")
     }
 }
 

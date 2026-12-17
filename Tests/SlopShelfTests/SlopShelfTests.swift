@@ -607,6 +607,178 @@ final class SlopShelfTests: XCTestCase {
     }
 
     @MainActor
+    func testEditButtonVisibilityAppliesOnlyToUserMadeTools() {
+        let tmp = FileManager.default.temporaryDirectory
+        let nativeTools: [ShelfTool] = [VidRippaTool(), DropZoneTool(), ShortcutsPickerTool(), YTMusicTool(), AppCleanseTool(), SlopperTool()]
+        for tool in nativeTools {
+            XCTAssertFalse(tool.isUserMade, "Native Slop Store tool '\(tool.id)' must not show Edit / Fix button")
+        }
+
+        let thirdPartyID = "community-store-tool-\(UUID().uuidString.prefix(8).lowercased())"
+        DropInToolCreatorRegistry.removeAuthored(thirdPartyID)
+        let thirdPartyManifest = DropInManifest(
+            id: thirdPartyID, name: "Community Tool", version: "1.0.0", tagline: "From Store",
+            details: nil, symbol: "star", category: .community, accent: .blue, preferredSize: .standard,
+            personal: false, kind: "web", entrypoint: "index.html", interpreter: nil, interpreterArgs: nil,
+            accepts: nil, fileExtensions: nil, fields: nil, actionTitle: nil, preferredHeight: 240
+        )
+        let thirdPartyTool = DropInTool(definition: thirdPartyManifest, folderURL: tmp, graduatedToStore: true)
+        XCTAssertFalse(thirdPartyTool.isUserMade, "Third-party Slop Store tool must not show Edit / Fix button")
+
+        // Personal tool vibe-coded in Sloppr -> user-made
+        let personalManifest = DropInManifest(
+            id: "my-personal-tool", name: "My Tool", version: "1.0.0", tagline: "Mine",
+            details: nil, symbol: "wand.and.stars", category: .utilities, accent: .purple, preferredSize: .standard,
+            personal: true, kind: "web", entrypoint: "index.html", interpreter: nil, interpreterArgs: nil,
+            accepts: nil, fileExtensions: nil, fields: nil, actionTitle: nil, preferredHeight: 240
+        )
+        let personalTool = DropInTool(definition: personalManifest, folderURL: tmp, graduatedToStore: false)
+        XCTAssertTrue(personalTool.isUserMade)
+
+        // User-authored tool that graduated to Slop Store -> still user-made for its author
+        let authoredStoreID = "authored-store-tool-\(UUID().uuidString.prefix(8).lowercased())"
+        DropInToolCreatorRegistry.recordAuthored(authoredStoreID)
+        defer { DropInToolCreatorRegistry.removeAuthored(authoredStoreID) }
+        let authoredStoreManifest = DropInManifest(
+            id: authoredStoreID, name: "Authored Store Tool", version: "1.0.0", tagline: "Shipped",
+            details: nil, symbol: "star", category: .utilities, accent: .blue, preferredSize: .standard,
+            personal: false, kind: "web", entrypoint: "index.html", interpreter: nil, interpreterArgs: nil,
+            accepts: nil, fileExtensions: nil, fields: nil, actionTitle: nil, preferredHeight: 240
+        )
+        let authoredStoreTool = DropInTool(definition: authoredStoreManifest, folderURL: tmp, graduatedToStore: true)
+        XCTAssertTrue(authoredStoreTool.isUserMade)
+
+        // Dev draft mounted via "Test in shelf" -> user-made, marked isDevelopment, not polluting My Slop (isPersonal == false)
+        let devTool = DropInTool(definition: personalManifest, folderURL: tmp, graduatedToStore: false, isDevelopment: true, draftID: "my-personal-tool")
+        XCTAssertTrue(devTool.isUserMade)
+        XCTAssertTrue(devTool.manifest.isDevelopment)
+        XCTAssertFalse(devTool.manifest.isPersonal)
+        XCTAssertEqual(devTool.id, "dev.my-personal-tool")
+        XCTAssertEqual(DropInTool.draftID(fromDevToolID: devTool.id), "my-personal-tool")
+    }
+
+    @MainActor
+    func testDevDraftMountsAtEndOfShelfAndHotReloadsCleanly() throws {
+        let fm = FileManager.default
+        let draftsRoot = fm.temporaryDirectory.appendingPathComponent("slop-dev-shelf-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: draftsRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: draftsRoot) }
+
+        let usableDir = draftsRoot.appendingPathComponent("quick-timer", isDirectory: true)
+        let incompleteDir = draftsRoot.appendingPathComponent("incomplete-draft", isDirectory: true)
+        try fm.createDirectory(at: usableDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: incompleteDir, withIntermediateDirectories: true)
+
+        let manifestJSON = """
+        {"id":"quick-timer","name":"Quick Timer","version":"1.0.0","tagline":"Simple timer","symbol":"timer","kind":"web","entrypoint":"index.html"}
+        """
+        try manifestJSON.write(to: usableDir.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        try "<html>v1</html>".write(to: usableDir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        try manifestJSON.write(to: incompleteDir.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        // incompleteDir intentionally lacks index.html
+
+        let manager = DropInToolManager()
+        let firstLoad = manager.loadDevDraftTools(
+            testingDraftIDs: ["quick-timer", "incomplete-draft"],
+            existingTools: [],
+            draftsRoot: draftsRoot
+        )
+        XCTAssertEqual(firstLoad.count, 1)
+        let devTool = try XCTUnwrap(firstLoad.first)
+        XCTAssertEqual(devTool.id, "dev.quick-timer")
+        XCTAssertTrue(devTool.manifest.isDevelopment)
+        let initialToken = devTool.reloadToken
+
+        // Second load with unchanged tool.json reuses instance and bumps reloadToken for live WebView hot-reload
+        let secondLoad = manager.loadDevDraftTools(
+            testingDraftIDs: ["quick-timer"],
+            existingTools: [devTool],
+            draftsRoot: draftsRoot
+        )
+        XCTAssertEqual(secondLoad.count, 1)
+        XCTAssertTrue(secondLoad[0] === devTool)
+        XCTAssertNotEqual(devTool.reloadToken, initialToken)
+
+        // Verify ShelfModel always places dev tools at the far right / bottom of pinnedEnabledTools
+        // even alongside an installed tool with the same slug and across regular-tool reordering.
+        let model = ShelfModel()
+        let vidRippa = VidRippaTool()
+        let dropZone = DropZoneTool()
+        let installedSameSlug = DropInTool(definition: devTool.definition, folderURL: usableDir, graduatedToStore: true)
+        let dummyHost = DummyHost()
+        model.setTools([vidRippa, dropZone, installedSameSlug, devTool], host: dummyHost)
+        model.setEnabled(vidRippa.id, enabled: true)
+        model.setEnabled(dropZone.id, enabled: true)
+        model.setEnabled(installedSameSlug.id, enabled: true)
+
+        XCTAssertEqual(model.pinnedEnabledTools.last?.id, "dev.quick-timer")
+        XCTAssertFalse(model.pinnedToolIDs.contains("dev.quick-timer"))
+
+        // Reordering regular tools keeps dev tool pinned at the end
+        model.moveEnabledTool(fromID: dropZone.id, toID: vidRippa.id)
+        XCTAssertEqual(model.pinnedEnabledTools.last?.id, "dev.quick-timer")
+        // Attempting to move the dev tool has no effect on its anchored end position
+        model.moveEnabledTool(id: "dev.quick-timer", by: -1)
+        XCTAssertEqual(model.pinnedEnabledTools.last?.id, "dev.quick-timer")
+    }
+
+    @MainActor
+    func testDevShelfRegistryToggleAndPrune() {
+        let saved = DropInDevShelfRegistry.testingDraftIDs
+        defer {
+            for id in DropInDevShelfRegistry.testingDraftIDs {
+                DropInDevShelfRegistry.setTesting(id, enabled: false)
+            }
+            for id in saved {
+                DropInDevShelfRegistry.setTesting(id, enabled: true)
+            }
+        }
+
+        let idA = "unit-test-dev-a-\(UUID().uuidString.prefix(6).lowercased())"
+        let idB = "unit-test-dev-b-\(UUID().uuidString.prefix(6).lowercased())"
+        DropInDevShelfRegistry.setTesting(idA, enabled: true)
+        DropInDevShelfRegistry.setTesting(idB, enabled: true)
+        XCTAssertTrue(DropInDevShelfRegistry.isTesting(idA))
+        XCTAssertTrue(DropInDevShelfRegistry.isTesting(idB))
+
+        DropInDevShelfRegistry.setTesting(idA, enabled: false)
+        XCTAssertFalse(DropInDevShelfRegistry.isTesting(idA))
+        XCTAssertTrue(DropInDevShelfRegistry.isTesting(idB))
+
+        let kept = DropInDevShelfRegistry.prune(existingDraftFolderIDs: Set(saved))
+        XCTAssertFalse(kept.contains(idB))
+    }
+
+    func testSlopperBriefAndHandoffInformAgentOfTestInShelfWorkflow() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("slop-brief-dev-test")
+        let brief = SlopperEngine.buildBriefMarkdown(
+            folderURL: tmp,
+            slug: "json-fmt",
+            roughIdea: "Format JSON fast",
+            catalog: [],
+            isEdit: false,
+            isStoreUpdate: false,
+            existingManifest: nil,
+            issue: nil
+        )
+        XCTAssertTrue(brief.contains("Test in shelf"))
+        XCTAssertTrue(brief.contains("Your Slop Shelf"))
+        XCTAssertTrue(brief.contains("hot-reload"))
+        XCTAssertTrue(brief.contains("ready_to_test"))
+
+        let prompt = SlopperEngine.handoffPrompt(
+            folderURL: tmp,
+            roughIdea: "Format JSON fast",
+            isEdit: false,
+            isStoreUpdate: false
+        )
+        XCTAssertTrue(prompt.contains("Set chat to local"))
+        XCTAssertTrue(prompt.contains(tmp.path))
+        XCTAssertTrue(prompt.contains("Test in shelf"))
+        XCTAssertTrue(prompt.contains("ready_to_test"))
+    }
+
+    @MainActor
     func testAppCleanseRoutesAppBundleWithExactPriorityOverDropZone() {
         let model = ShelfModel()
         let dropZone = DropZoneTool()
@@ -716,10 +888,13 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(tool.model.errorText, "")
         XCTAssertNil(tool.badge)
 
-        // Opening clears completed-build .done badge
+        // Opening clears completed-build .done badge (while allowing any live on-disk draft badge to remain accurate)
         tool.badge = .done
         tool.opened(byHand: true)
-        XCTAssertNil(tool.badge)
+        XCTAssertNotEqual(tool.badge, .done)
+        if tool.model.drafts.isEmpty {
+            XCTAssertNil(tool.badge)
+        }
     }
 
     @MainActor

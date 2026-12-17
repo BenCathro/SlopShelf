@@ -62,11 +62,12 @@ public final class DropInToolManager: ObservableObject {
     @Published public var installingIDs: Set<String> = []
 
     public var onToolsChanged: () -> Void = {}
+    private static let cachedStoreIDsKey = "shelf.cachedStoreToolIDs"
 
     public init() {}
 
     /// Loads all valid drop-in tools currently installed in `~/Library/Application Support/SlopShelf/Tools/`.
-    /// Any tool whose `id` is in `storeIDs` graduates out of `My Slop` (`isPersonal = false`) while remaining in Slop Store / Shelf Slop.
+    /// Any tool whose `id` is in `storeIDs` graduates out of `My Slop` (`isPersonal = false`) while remaining in Slop Store / Your Slop Shelf.
     public func loadInstalledTools(storeIDs: Set<String> = []) -> [DropInTool] {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
@@ -89,8 +90,56 @@ public final class DropInToolManager: ObservableObject {
         return loaded
     }
 
+    /// Loads usable Sloppr drafts currently toggled ON for "Test in shelf".
+    /// Reuses existing `DropInTool` instances whose manifest hasn't changed (triggering live WebView hot-reload) to avoid UI flicker.
+    public func loadDevDraftTools(
+        testingDraftIDs: [String],
+        existingTools: [ShelfTool] = [],
+        draftsRoot: URL? = nil
+    ) -> [DropInTool] {
+        let fm = FileManager.default
+        let root = draftsRoot ?? ShelfPaths.draftTools
+        let decoder = JSONDecoder()
+        let existingDevByID: [String: DropInTool] = Dictionary(
+            uniqueKeysWithValues: existingTools
+                .compactMap { $0 as? DropInTool }
+                .filter(\.isDevelopment)
+                .map { ($0.id, $0) }
+        )
+
+        var loaded: [DropInTool] = []
+        for draftID in testingDraftIDs {
+            let dir = root.appendingPathComponent(draftID, isDirectory: true)
+            let manifestURL = dir.appendingPathComponent("tool.json")
+            guard let data = try? Data(contentsOf: manifestURL),
+                  let manifest = try? decoder.decode(DropInManifest.self, from: data) else {
+                continue
+            }
+            let entryURL = dir.appendingPathComponent(manifest.entrypoint)
+            guard fm.fileExists(atPath: entryURL.path) else { continue }
+
+            let runtimeID = DropInTool.devToolID(forDraftID: draftID)
+            if let existing = existingDevByID[runtimeID],
+               existing.definition == manifest,
+               existing.folderURL.standardizedFileURL == dir.standardizedFileURL {
+                existing.reloadWebView()
+                loaded.append(existing)
+            } else {
+                loaded.append(DropInTool(
+                    definition: manifest,
+                    folderURL: dir,
+                    graduatedToStore: false,
+                    isDevelopment: true,
+                    draftID: draftID
+                ))
+            }
+        }
+        return loaded
+    }
+
     public var remoteCatalogIDs: Set<String> {
-        Set(remoteCatalog.map(\.id))
+        let cached = Set(UserDefaults.standard.stringArray(forKey: Self.cachedStoreIDsKey) ?? [])
+        return cached.union(remoteCatalog.map(\.id))
     }
 
     public func refreshCatalog() async {
@@ -108,9 +157,11 @@ public final class DropInToolManager: ObservableObject {
                 throw ShelfError("Registry unavailable (HTTP \(http.statusCode))")
             }
             let catalog = try JSONDecoder().decode(RemoteToolCatalog.self, from: data)
-            let prevIDs = Set(remoteCatalog.map(\.id))
+            let prevIDs = remoteCatalogIDs
             remoteCatalog = catalog.tools
-            if Set(catalog.tools.map(\.id)) != prevIDs {
+            let liveIDs = Set(catalog.tools.map(\.id))
+            UserDefaults.standard.set(Array(liveIDs), forKey: Self.cachedStoreIDsKey)
+            if liveIDs != prevIDs {
                 onToolsChanged()
             }
         } catch {
@@ -152,6 +203,10 @@ public final class DropInToolManager: ObservableObject {
         try fm.createDirectory(at: ShelfPaths.dropInTools, withIntermediateDirectories: true)
         let dst = ShelfPaths.dropInTools.appendingPathComponent(manifest.id, isDirectory: true)
         try DependencyManager.replaceAtomically(destination: dst, with: toolRoot)
+        var cached = Set(UserDefaults.standard.stringArray(forKey: Self.cachedStoreIDsKey) ?? [])
+        cached.insert(manifest.id)
+        cached.insert(entry.id)
+        UserDefaults.standard.set(Array(cached), forKey: Self.cachedStoreIDsKey)
         shelfLog("Installed drop-in tool '\(manifest.name)' (\(manifest.version))", category: "DropIn")
         onToolsChanged()
     }
@@ -168,9 +223,23 @@ public final class DropInToolManager: ObservableObject {
 
 @MainActor
 public final class DropInTool: ShelfTool {
+    public static let devIDPrefix = "dev."
+
+    public static func devToolID(forDraftID draftID: String) -> String {
+        "\(devIDPrefix)\(draftID)"
+    }
+
+    public static func draftID(fromDevToolID toolID: String) -> String? {
+        guard toolID.hasPrefix(devIDPrefix) else { return nil }
+        let suffix = String(toolID.dropFirst(devIDPrefix.count))
+        return suffix.isEmpty ? nil : suffix
+    }
+
     public let definition: DropInManifest
     public let folderURL: URL
     public let graduatedToStore: Bool
+    public let isDevelopment: Bool
+    public let draftID: String?
 
     @Published public var fieldValues: [String: String] = [:]
     @Published public var droppedFiles: [URL] = []
@@ -186,12 +255,22 @@ public final class DropInTool: ShelfTool {
 
     private var runTask: Task<Void, Never>?
 
-    public init(definition: DropInManifest, folderURL: URL, graduatedToStore: Bool = false) {
+    public init(
+        definition: DropInManifest,
+        folderURL: URL,
+        graduatedToStore: Bool = false,
+        isDevelopment: Bool = false,
+        draftID: String? = nil
+    ) {
         self.definition = definition
         self.folderURL = folderURL
         self.graduatedToStore = graduatedToStore
+        self.isDevelopment = isDevelopment
+        let resolvedDraftID = isDevelopment ? (draftID ?? definition.id) : nil
+        self.draftID = resolvedDraftID
+        let runtimeID = resolvedDraftID.map(Self.devToolID(forDraftID:)) ?? definition.id
         super.init(manifest: ShelfToolManifest(
-            id: definition.id,
+            id: runtimeID,
             name: definition.name,
             tagline: definition.tagline,
             details: definition.details ?? definition.tagline,
@@ -203,7 +282,8 @@ public final class DropInTool: ShelfTool {
             defaultEnabled: true,
             defaultPinned: true,
             isDropIn: true,
-            isPersonal: graduatedToStore ? false : (definition.personal ?? true),
+            isPersonal: isDevelopment ? false : (graduatedToStore ? false : (definition.personal ?? true)),
+            isDevelopment: isDevelopment,
             version: definition.version
         ))
         for f in definition.fields ?? [] {
@@ -236,7 +316,11 @@ public final class DropInTool: ShelfTool {
             tool: self,
             onEditInSloppr: { [weak self] in
                 guard let self else { return }
-                self.host?.openSlopprToEdit(toolID: self.id)
+                if let draftID = self.draftID {
+                    self.host?.openSlopprForDraft(draftID: draftID, showHandoff: true)
+                } else {
+                    self.host?.openSlopprToEdit(toolID: self.id)
+                }
             },
             onRestoreSnapshot: { [weak self] snap in
                 guard let self else { return }
@@ -592,25 +676,27 @@ private struct DropInToolSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if tool.manifest.isPersonal || DropInToolCreatorRegistry.isAuthored(tool.id) {
+            if tool.isUserMade {
                 HStack(spacing: 8) {
-                    Text("Edit / Fix Bug in Sloppr")
+                    Text(tool.isDevelopment ? "Continue Building in Sloppr" : "Edit / Fix Bug in Sloppr")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.white.opacity(0.92))
                     Spacer()
                     Button(action: onEditInSloppr) {
                         Image(systemName: "wrench.and.screwdriver")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.purple)
+                            .foregroundColor(tool.isDevelopment ? .orange : .purple)
                             .frame(width: 28, height: 24)
-                            .background(Capsule().fill(Color.purple.opacity(0.22)))
+                            .background(Capsule().fill((tool.isDevelopment ? Color.orange : Color.purple).opacity(0.22)))
                     }
                     .buttonStyle(.plain)
-                    .help("Start an edit or bug-fix session in Sloppr (auto-saves a rollback snapshot)")
+                    .help(tool.isDevelopment
+                          ? "Open this draft in Sloppr to copy its handoff prompt or publish it"
+                          : "Start an edit or bug-fix session in Sloppr (auto-saves a rollback snapshot)")
                 }
             }
 
-            if !snapshots.isEmpty {
+            if !tool.isDevelopment && !snapshots.isEmpty {
                 HStack(spacing: 8) {
                     Text("Restore Previous Build")
                         .font(.system(size: 12, weight: .medium))
@@ -639,24 +725,26 @@ private struct DropInToolSettingsView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Text("Report Bug / Request Feature")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.92))
-                Spacer()
-                Button(action: onReportIssue) {
-                    Image(systemName: "exclamationmark.bubble")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 28, height: 24)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+            if !tool.isDevelopment {
+                HStack(spacing: 8) {
+                    Text("Report Bug / Request Feature")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.92))
+                    Spacer()
+                    Button(action: onReportIssue) {
+                        Image(systemName: "exclamationmark.bubble")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 24)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Report an issue or request a feature for \(tool.manifest.name)")
                 }
-                .buttonStyle(.plain)
-                .help("Report an issue or request a feature for \(tool.manifest.name)")
             }
 
             HStack(spacing: 8) {
-                Text("Open Tool Folder")
+                Text(tool.isDevelopment ? "Open Draft Folder" : "Open Tool Folder")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.92))
                 Spacer()

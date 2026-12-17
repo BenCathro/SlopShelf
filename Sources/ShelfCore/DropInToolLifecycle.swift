@@ -32,6 +32,46 @@ public enum DropInToolCreatorRegistry {
     }
 }
 
+// MARK: - Dev Shelf Testing Registry ---------------------------------------------
+
+/// Tracks draft folder IDs currently toggled ON for "Test in shelf" in Sloppr.
+/// Mounted dev drafts stay pinned at the far right / bottom of the shelf and never pollute `pinnedTools`.
+@MainActor
+public enum DropInDevShelfRegistry {
+    private static let key = "slopper.testingInShelfDraftIDs"
+
+    public static var testingDraftIDs: [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    public static func isTesting(_ draftID: String) -> Bool {
+        testingDraftIDs.contains(draftID)
+    }
+
+    public static func setTesting(_ draftID: String, enabled: Bool) {
+        var list = testingDraftIDs
+        if enabled {
+            if !list.contains(draftID) {
+                list.append(draftID)
+            }
+        } else {
+            list.removeAll { $0 == draftID }
+        }
+        UserDefaults.standard.set(list, forKey: key)
+    }
+
+    /// Removes draft IDs whose staging folder no longer exists on disk.
+    @discardableResult
+    public static func prune(existingDraftFolderIDs: Set<String>) -> [String] {
+        let current = testingDraftIDs
+        let kept = current.filter { existingDraftFolderIDs.contains($0) }
+        if kept != current {
+            UserDefaults.standard.set(kept, forKey: key)
+        }
+        return kept
+    }
+}
+
 // MARK: - Automatic Pre-Edit Rollback Snapshots ----------------------------------
 
 public struct ToolSnapshot: Identifiable, Equatable, Sendable {

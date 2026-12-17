@@ -98,7 +98,7 @@ public final class ShelfModel: ObservableObject {
         var pinnedChanged = false
         var disabledChanged = false
 
-        for t in tools where !known.contains(t.id) {
+        for t in tools where !t.manifest.isDevelopment && !known.contains(t.id) {
             known.insert(t.id)
             if !t.manifest.defaultEnabled {
                 disabledToolIDs.insert(t.id)
@@ -149,9 +149,12 @@ public final class ShelfModel: ObservableObject {
     }
 
     public var pinnedEnabledTools: [ShelfTool] {
-        let enabledByID = Dictionary(uniqueKeysWithValues: enabledTools.map { ($0.id, $0) })
-        let ordered = pinnedToolIDs.compactMap { enabledByID[$0] }
-        return ordered.isEmpty ? enabledTools : ordered
+        let regularEnabled = enabledTools.filter { !$0.manifest.isDevelopment }
+        let devEnabled = enabledTools.filter { $0.manifest.isDevelopment }
+        let regularByID = Dictionary(uniqueKeysWithValues: regularEnabled.map { ($0.id, $0) })
+        let orderedRegular = pinnedToolIDs.compactMap { regularByID[$0] }
+        let baseRegular = orderedRegular.isEmpty ? regularEnabled : orderedRegular
+        return baseRegular + devEnabled
     }
 
     public var activeTool: ShelfTool? {
@@ -204,7 +207,7 @@ public final class ShelfModel: ObservableObject {
 
     public func moveEnabledTool(fromID sourceID: String, toID destinationID: String) {
         guard sourceID != destinationID else { return }
-        var order = pinnedEnabledTools.map(\.id)
+        var order = pinnedEnabledTools.filter { !$0.manifest.isDevelopment }.map(\.id)
         guard let fromIdx = order.firstIndex(of: sourceID),
               let toIdx = order.firstIndex(of: destinationID) else { return }
         let moved = order.remove(at: fromIdx)
@@ -216,7 +219,7 @@ public final class ShelfModel: ObservableObject {
     }
 
     public func moveEnabledTool(id: String, by offset: Int) {
-        var order = pinnedEnabledTools.map(\.id)
+        var order = pinnedEnabledTools.filter { !$0.manifest.isDevelopment }.map(\.id)
         guard let idx = order.firstIndex(of: id) else { return }
         let target = idx + offset
         guard order.indices.contains(target) else { return }

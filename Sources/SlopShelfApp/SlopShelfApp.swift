@@ -124,7 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
 
     private func reloadTools() {
         let dropIns = dropInManager.loadInstalledTools(storeIDs: dropInManager.remoteCatalogIDs)
-        model.setTools(builtInTools + dropIns, host: self)
+        let devDrafts = dropInManager.loadDevDraftTools(
+            testingDraftIDs: DropInDevShelfRegistry.testingDraftIDs,
+            existingTools: model.allTools
+        )
+        model.setTools(builtInTools + dropIns + devDrafts, host: self)
         updateMenuBarSummary()
     }
 
@@ -194,9 +198,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     func openSlopprToEdit(toolID: String) {
+        if let draftID = DropInTool.draftID(fromDevToolID: toolID) {
+            openSlopprForDraft(draftID: draftID, showHandoff: true)
+            return
+        }
         model.setEnabled(slopper.id, enabled: true)
         notch?.open(toolID: slopper.id, byHand: true)
         slopper.beginEditFromExternal(toolID: toolID)
+    }
+
+    func openSlopprForDraft(draftID: String, showHandoff: Bool) {
+        model.setEnabled(slopper.id, enabled: true)
+        notch?.open(toolID: slopper.id, byHand: true)
+        slopper.openDraftFromExternal(draftID: draftID, showHandoff: showHandoff)
+    }
+
+    func setDraftTestingInShelf(draftID: String, enabled: Bool) {
+        DropInDevShelfRegistry.setTesting(draftID, enabled: enabled)
+        reloadTools()
+        slopper.syncTestingInShelfState()
     }
 
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {

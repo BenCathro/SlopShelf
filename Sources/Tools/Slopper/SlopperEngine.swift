@@ -659,7 +659,7 @@ public enum SlopperEngine {
                 symbol: manifest?.symbol ?? "hammer.fill",
                 accent: manifest?.accent?.rawValue ?? "purple",
                 phase: manifest != nil ? .readyToTest : .planning,
-                step: manifest != nil ? "Ready to test in Sloppr" : "Waiting for agent…"
+                step: manifest != nil ? "Ready to test in shelf" : "Waiting for agent…"
             )
         }()
 
@@ -717,16 +717,17 @@ public enum SlopperEngine {
         issue: ToolIssue? = nil
     ) -> String {
         let briefPath = folderURL.appendingPathComponent("SLOP_BRIEF.md").path
+        let setupPrefix = "Set chat to local and use project folder `\(folderURL.path)`. "
         if let issue {
-            return "Read `\(briefPath)` and the existing files in `\(folderURL.path)`. Please help me fix GitHub Issue #\(issue.number) (\"\(issue.title)\") — ask any quick clarifying questions first, update `build-status.json` as you work, and bump `version` in `tool.json`."
+            return "\(setupPrefix)Read `\(briefPath)` and the existing files in this folder. Please help me fix GitHub Issue #\(issue.number) (\"\(issue.title)\") — ask any quick clarifying questions first, update `build-status.json` as you work, set `phase` to `ready_to_test` when usable so I can toggle \"Test in shelf\" in Sloppr, and bump `version` in `tool.json`."
         }
         if isEdit && isStoreUpdate {
-            return "Read `\(briefPath)` and the existing tool files in `\(folderURL.path)`. I want to update this Slop Store tool — start by asking me what bug I want to fix or feature I want to add, keep `build-status.json` updated, and bump `version` in `tool.json` when ready."
+            return "\(setupPrefix)Read `\(briefPath)` and the existing tool files in this folder. I want to update this Slop Store tool — start by asking me what bug I want to fix or feature I want to add, keep `build-status.json` updated (set `ready_to_test` when usable so I can toggle \"Test in shelf\" in Sloppr), and bump `version` in `tool.json` when ready."
         }
         if isEdit {
-            return "Read `\(briefPath)` and inspect the existing tool files in `\(folderURL.path)`. Start by asking me what I want to change, add, or fix in this tool before editing."
+            return "\(setupPrefix)Read `\(briefPath)` and inspect the existing tool files in this folder. Start by asking me what I want to change, add, or fix in this tool before editing."
         }
-        return "Read `\(briefPath)` first, then start a quick planning interview with me to flesh out my rough Slop Shelf tool idea: \"\(roughIdea)\""
+        return "\(setupPrefix)Read `\(briefPath)` first, then start a quick planning interview with me to flesh out my rough Slop Shelf tool idea: \"\(roughIdea)\" Once we have a usable build, update `build-status.json` to `ready_to_test` so I can toggle \"Test in shelf\" in Sloppr and test it live."
     }
 
     /// Copies the compact handoff prompt to the clipboard and launches/activates the chosen desktop agent app.
@@ -867,7 +868,20 @@ public enum SlopperEngine {
         ```
         - Valid `accent` values: `blue`, `red`, `green`, `orange`, `purple`, `pink`, `teal`, `indigo`, `monochrome`.
         - Optional custom logo: drop a clean square `icon.svg` (transparent background, `viewBox="0 0 100 100"`) in this folder and Slop Shelf will display it automatically!
-        - Set `"phase": "ready_to_test"` and `"step": "Ready to test in Sloppr"` once `tool.json` and the entrypoint are verified.
+        - Set `"phase": "ready_to_test"` and `"step": "Ready to test in shelf"` once `tool.json` and the entrypoint are verified.
+
+        ---
+
+        ## Live Testing Workflow (`Test in shelf`)
+        Sloppr gives the user a live **Test in shelf** loop once your draft reaches a usable state:
+        1. **Unlocking the toggle:** As soon as a valid `tool.json` and working entrypoint exist in `\(folderURL.path)` (and `build-status.json` is set to `"phase": "ready_to_test"`), Sloppr automatically reveals a **"Test in shelf"** toggle on the user's **Slop In Progress** card.
+        2. **Where the dev tool appears:** When the user turns **"Test in shelf"** ON, Slop Shelf mounts this draft directly at the **far right of the top tool dot bar** and the **bottom of "Your Slop Shelf"** in Slop Manager. It is clearly marked as in development with an **amber dashed-ring dot**, an amber **`DEV` / `In Dev`** badge, and an **In Development** footer bar.
+        3. **Real shelf testing:** While mounted in shelf, the user can test real two-finger swiping, Dynamic Island / floating-island sizing, drag-and-drop, clipboard routing, and live notifications without publishing yet.
+        4. **Automatic live hot-reload:** Whenever you save edits inside `\(folderURL.path)` (`index.html`, scripts, `icon.svg`, or `tool.json`), Slop Shelf automatically reloads the mounted dev tool on the shelf. Set `"phase": "building"` while making edits, then set `"phase": "ready_to_test"` once your changes are saved and verified.
+        5. **Guide the user at each checkpoint:**
+           - Once your first usable build is ready, explicitly tell the user to flip **"Test in shelf"** ON in Sloppr (and look for the amber dev dot at the far right of their shelf) so they can try it live and share feedback.
+           - After each fix or iteration, tell the user the dev tool has reloaded on their shelf (or they can click the reload icon in its amber In-Development bar) and ask them to verify the change.
+           - Once the user is happy with it, remind them they can click **\(isStoreUpdate ? "Push Update PR" : "Publish to My Slop")** in Sloppr to graduate it out of development.
 
         ---
 

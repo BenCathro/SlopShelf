@@ -375,6 +375,9 @@ public struct ShelfShellView: View {
                         .foregroundColor(.white)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if active.manifest.isDevelopment {
+                        ShelfDevBadge(compact: true)
+                    }
                     if pinned.count > 1 {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .bold))
@@ -408,32 +411,61 @@ public struct ShelfShellView: View {
     /// Each dot doubles as a live notification light for its tool and jumps straight to that tool when clicked.
     private var topToolStrip: some View {
         let pinned = model.pinnedEnabledTools
+        let firstDevID = pinned.first(where: { $0.manifest.isDevelopment })?.id
+        let hasRegularAndDev = firstDevID != nil && pinned.contains(where: { !$0.manifest.isDevelopment })
 
         return Group {
             if model.toolPickerOpen {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(pinned) { tool in
+                            if hasRegularAndDev && tool.id == firstDevID {
+                                Capsule()
+                                    .fill(Color.orange.opacity(0.40))
+                                    .frame(width: 1.5, height: 28)
+                            }
                             let selected = model.selectedToolID == tool.id
+                            let isDev = tool.manifest.isDevelopment
                             Button {
                                 controller?.selectTool(id: tool.id, collapsePicker: true)
                             } label: {
                                 VStack(spacing: 4) {
                                     ZStack {
                                         Circle()
-                                            .fill(Color.white.opacity(selected ? 0.20 : 0.08))
+                                            .fill(isDev
+                                                  ? Color.orange.opacity(selected ? 0.24 : 0.10)
+                                                  : Color.white.opacity(selected ? 0.20 : 0.08))
                                             .frame(width: 34, height: 34)
                                             .overlay(
-                                                Circle().stroke(
-                                                    Color.white.opacity(selected ? 0.45 : 0.10),
-                                                    lineWidth: selected ? 1.2 : 0.75
-                                                )
+                                                Group {
+                                                    if isDev {
+                                                        Circle().stroke(
+                                                            Color.orange.opacity(selected ? 0.90 : 0.50),
+                                                            style: StrokeStyle(lineWidth: selected ? 1.3 : 1.0, dash: [3, 2])
+                                                        )
+                                                    } else {
+                                                        Circle().stroke(
+                                                            Color.white.opacity(selected ? 0.45 : 0.10),
+                                                            lineWidth: selected ? 1.2 : 0.75
+                                                        )
+                                                    }
+                                                }
                                             )
                                         tool.makeIconView(size: 15)
                                     }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if isDev {
+                                            Image(systemName: "hammer.fill")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                                .foregroundColor(.black)
+                                                .frame(width: 13, height: 13)
+                                                .background(Circle().fill(Color.orange))
+                                                .offset(x: 2, y: 2)
+                                        }
+                                    }
                                     Text(tool.manifest.name)
                                         .font(.system(size: 10, weight: selected ? .semibold : .medium))
-                                        .foregroundColor(selected ? .white : .secondary)
+                                        .foregroundColor(selected ? .white : (isDev ? .orange.opacity(0.9) : .secondary))
                                         .lineLimit(1)
                                     ToolNotificationDot(tool: tool, isSelected: selected)
                                         .matchedGeometryEffect(id: tool.id, in: pickerNamespace)
@@ -442,8 +474,8 @@ public struct ShelfShellView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(ShelfPressStyle())
-                            .help(tool.manifest.name)
-                            .accessibilityLabel(tool.manifest.name)
+                            .help(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
+                            .accessibilityLabel(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -454,7 +486,14 @@ public struct ShelfShellView: View {
             } else {
                 HStack(spacing: 2) {
                     ForEach(pinned) { tool in
+                        if hasRegularAndDev && tool.id == firstDevID {
+                            Capsule()
+                                .fill(Color.orange.opacity(0.45))
+                                .frame(width: 1.5, height: 8)
+                                .padding(.horizontal, 3)
+                        }
                         let selected = model.selectedToolID == tool.id
+                        let isDev = tool.manifest.isDevelopment
                         Button {
                             controller?.selectTool(id: tool.id, collapsePicker: true)
                         } label: {
@@ -464,8 +503,8 @@ public struct ShelfShellView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(tool.manifest.name)
-                        .accessibilityLabel(tool.manifest.name)
+                        .help(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
+                        .accessibilityLabel(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
                     }
                 }
                 .padding(.top, 2)
@@ -523,7 +562,14 @@ public struct ShelfShellView: View {
             )
         case nil:
             if let tool = model.activeTool, model.isEnabled(tool.id) {
-                tool.makeView()
+                if tool.manifest.isDevelopment {
+                    VStack(spacing: 0) {
+                        tool.makeView()
+                        devToolStatusBar(for: tool)
+                    }
+                } else {
+                    tool.makeView()
+                }
             } else {
                 VStack(spacing: 12) {
                     ShelfAppIconView(size: 48)
@@ -544,6 +590,73 @@ public struct ShelfShellView: View {
             }
         }
     }
+
+    private func devToolStatusBar(for tool: ShelfTool) -> some View {
+        let draftID = DropInTool.draftID(fromDevToolID: tool.id)
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "hammer.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.orange)
+                Text("In Development · live draft")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.orange)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+
+            Button {
+                if let dropIn = tool as? DropInTool {
+                    dropIn.reloadWebView()
+                }
+                tool.host?.reloadDropInTools()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(width: 22, height: 20)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+            .help("Reload development tool")
+            .accessibilityLabel("Reload development tool")
+
+            if let draftID {
+                Button {
+                    tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: false)
+                } label: {
+                    Text("Sloppr")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background(Capsule().fill(Color.orange.opacity(0.28)))
+                }
+                .buttonStyle(.plain)
+                .help("Open this draft in Sloppr")
+
+                Button {
+                    tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help("Stop testing in shelf (keeps draft in Sloppr)")
+                .accessibilityLabel("Stop testing in shelf")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.orange.opacity(0.24)).frame(height: 0.75)
+        }
+        .frame(width: tool.manifest.preferredSize.width)
+    }
 }
 
 // MARK: - Live Tool Notification Dot ---------------------------------------------
@@ -554,13 +667,21 @@ private struct ToolNotificationDot: View {
     @ObservedObject var tool: ShelfTool
     let isSelected: Bool
 
+    private var isDev: Bool {
+        tool.manifest.isDevelopment
+    }
+
     private var dotColor: Color {
         switch tool.badge {
         case .failed: return .red
         case .progress: return .blue
         case .done, .ready: return .green
         case .live: return tool.manifest.accent.color
-        case nil: return Color.white.opacity(isSelected ? 0.95 : 0.30)
+        case nil:
+            if isDev {
+                return Color.orange.opacity(isSelected ? 1.0 : 0.85)
+            }
+            return Color.white.opacity(isSelected ? 0.95 : 0.30)
         }
     }
 
@@ -570,12 +691,22 @@ private struct ToolNotificationDot: View {
 
     var body: some View {
         let size: CGFloat = (isSelected || hasNotification) ? 6 : 5
-        Circle()
-            .fill(dotColor)
-            .frame(width: size, height: size)
-            .shadow(color: hasNotification ? dotColor.opacity(0.75) : .clear, radius: 3)
-            .animation(.easeInOut(duration: 0.2), value: tool.badge)
-            .animation(.easeInOut(duration: 0.2), value: isSelected)
+        ZStack {
+            if isDev {
+                Circle()
+                    .stroke(
+                        Color.orange.opacity(isSelected ? 0.95 : 0.58),
+                        style: StrokeStyle(lineWidth: 1, dash: [2, 1.5])
+                    )
+                    .frame(width: 10, height: 10)
+            }
+            Circle()
+                .fill(dotColor)
+                .frame(width: size, height: size)
+                .shadow(color: (hasNotification || (isDev && isSelected)) ? dotColor.opacity(0.75) : .clear, radius: 3)
+        }
+        .animation(.easeInOut(duration: 0.2), value: tool.badge)
+        .animation(.easeInOut(duration: 0.2), value: isSelected)
     }
 }
 
@@ -658,7 +789,7 @@ public struct ShelfNudgeView: View {
     }
 }
 
-// MARK: - `+` Slop Manager (Slop Store / Shelf Slop / My Slop) -------------------
+// MARK: - `+` Slop Manager (Slop Store / Your Slop Shelf / My Slop) ------------
 
 public struct ToolLibraryView: View {
     @ObservedObject public var model: ShelfModel
@@ -667,7 +798,7 @@ public struct ToolLibraryView: View {
     public var onOpenToolSettings: (String) -> Void
     public var onOpenToolsFolder: () -> Void
 
-    @State private var tab = 0   // 0 = Slop Store, 1 = Shelf Slop, 2 = My Slop
+    @State private var tab = 0   // 0 = Slop Store, 1 = Your Slop Shelf, 2 = My Slop
     @State private var expandedIDs: Set<String> = []
     @State private var draggingToolID: String? = nil
     @State private var installError = ""
@@ -685,7 +816,7 @@ public struct ToolLibraryView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 tabButton("Slop Store", index: 0, tooltip: Self.storeTooltip)
-                tabButton(addedCount > 0 ? "Shelf Slop (\(addedCount))" : "Shelf Slop", index: 1, tooltip: Self.shelfTooltip)
+                tabButton(addedCount > 0 ? "Your Slop Shelf (\(addedCount))" : "Your Slop Shelf", index: 1, tooltip: Self.shelfTooltip)
                 tabButton(personalCount > 0 ? "My Slop (\(personalCount))" : "My Slop", index: 2, tooltip: Self.mySlopTooltip)
                 Spacer(minLength: 4)
                 Button {
@@ -741,7 +872,9 @@ public struct ToolLibraryView: View {
             Text(title)
                 .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                 .foregroundColor(active ? .white : .secondary)
-                .padding(.horizontal, 10)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9)
                 .frame(height: 26)
                 .background(Capsule().fill(Color.white.opacity(active ? 0.16 : 0.05)))
         }
@@ -953,10 +1086,13 @@ public struct ToolLibraryView: View {
         }
     }
 
-    // MARK: Tab 1 — Shelf Slop (Drag Handle to Reorder Swipe Order + Remove)
+    // MARK: Tab 1 — Your Slop Shelf (Drag Handle to Reorder Swipe Order + Remove)
 
     private var shelfSlopList: some View {
         let active = model.pinnedEnabledTools
+        let regularTools = active.filter { !$0.manifest.isDevelopment }
+        let devTools = active.filter { $0.manifest.isDevelopment }
+
         return VStack(alignment: .leading, spacing: 8) {
             Text(active.isEmpty ? Self.shelfTooltip : "\(Self.shelfTooltip) Drag the handle to set swipe order.")
                 .font(.system(size: 10.5))
@@ -974,7 +1110,7 @@ public struct ToolLibraryView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
             } else {
-                ForEach(active) { tool in
+                ForEach(regularTools) { tool in
                     HStack(spacing: 9) {
                         Image(systemName: "line.3.horizontal")
                             .font(.system(size: 12, weight: .semibold))
@@ -1000,8 +1136,10 @@ public struct ToolLibraryView: View {
                         }
                         Spacer(minLength: 6)
 
-                        ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
-                            tool.host?.openSlopprToEdit(toolID: tool.id)
+                        if tool.isUserMade {
+                            ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
+                                tool.host?.openSlopprToEdit(toolID: tool.id)
+                            }
                         }
                         ShelfSymbolButton(symbol: "gearshape", tooltip: "\(tool.manifest.name) Settings") {
                             onOpenToolSettings(tool.id)
@@ -1039,6 +1177,81 @@ public struct ToolLibraryView: View {
                             if tool.manifest.isDropIn { dropInManager.uninstall(id: tool.id) }
                             else { model.setEnabled(tool.id, enabled: false) }
                         }
+                    }
+                }
+
+                if !devTools.isEmpty {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: "hammer.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.orange)
+                            Text("In Development")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.orange)
+                        }
+                        Spacer()
+                        Text("Pinned to end of shelf")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.top, regularTools.isEmpty ? 0 : 4)
+
+                    ForEach(devTools) { tool in
+                        let draftID = DropInTool.draftID(fromDevToolID: tool.id)
+                        HStack(spacing: 9) {
+                            Image(systemName: "hammer.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.orange)
+                                .frame(width: 20, height: 24)
+                                .help("In development — stays at the end of your shelf while testing")
+
+                            tool.makeIconView(size: 15)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Color.orange.opacity(0.16)))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(tool.manifest.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .lineLimit(1)
+                                    ShelfDevBadge()
+                                }
+                                Text(tool.manifest.tagline)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+
+                            ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
+                                if let draftID {
+                                    tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: true)
+                                } else {
+                                    tool.host?.openSlopprToEdit(toolID: tool.id)
+                                }
+                            }
+                            ShelfSymbolButton(symbol: "gearshape", tooltip: "\(tool.manifest.name) Settings") {
+                                onOpenToolSettings(tool.id)
+                            }
+                            ShelfRemoveButton(tooltip: "Stop testing in shelf (keeps draft in Sloppr)") {
+                                if let draftID {
+                                    tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.orange.opacity(0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.orange.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onTapGesture { onSelectTool(tool.id) }
                     }
                 }
             }
@@ -1165,8 +1378,16 @@ public struct ShelfSettingsView: View {
             if let tool = activeTool {
                 VStack(spacing: 6) {
                     if pinned.count > 1 {
+                        let firstDevID = pinned.first(where: { $0.manifest.isDevelopment })?.id
+                        let hasRegularAndDev = firstDevID != nil && pinned.contains(where: { !$0.manifest.isDevelopment })
                         HStack(spacing: 2) {
                             ForEach(Array(pinned.enumerated()), id: \.element.id) { idx, t in
+                                if hasRegularAndDev && t.id == firstDevID {
+                                    Capsule()
+                                        .fill(Color.orange.opacity(0.45))
+                                        .frame(width: 1.5, height: 8)
+                                        .padding(.horizontal, 3)
+                                }
                                 let selected = t.id == tool.id
                                 Button {
                                     let currentIdx = pinned.firstIndex(where: { $0.id == tool.id }) ?? 0
@@ -1177,7 +1398,7 @@ public struct ShelfSettingsView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("\(t.manifest.name) Settings")
+                                .help(t.manifest.isDevelopment ? "\(t.manifest.name) Settings (In Development)" : "\(t.manifest.name) Settings")
                                 .accessibilityLabel("\(t.manifest.name) Settings")
                             }
                         }
@@ -1192,9 +1413,13 @@ public struct ShelfSettingsView: View {
                                 Text("\(tool.manifest.name) Settings")
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundColor(.white)
-                                Text("v\(tool.manifest.version ?? ShelfConfig.appVersion)")
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .foregroundColor(.secondary)
+                                if tool.manifest.isDevelopment {
+                                    ShelfDevBadge()
+                                } else {
+                                    Text("v\(tool.manifest.version ?? ShelfConfig.appVersion)")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
                                 if !tool.permissionRequirements.isEmpty {
                                     HStack(spacing: 4) {
                                         ForEach(tool.permissionRequirements, id: \.kind) { req in
@@ -1217,10 +1442,14 @@ public struct ShelfSettingsView: View {
                                 customSettings
                             }
 
-                            let removeLabel = "Remove \"\(tool.manifest.name)\" from My Shelf"
+                            let removeLabel = tool.manifest.isDevelopment
+                                ? "Stop Testing \"\(tool.manifest.name)\" in Shelf"
+                                : "Remove \"\(tool.manifest.name)\" from My Shelf"
                             ShelfSettingsRow(removeLabel) {
                                 ShelfRemoveButton(tooltip: removeLabel) {
-                                    if tool.manifest.isDropIn {
+                                    if tool.manifest.isDevelopment, let draftID = DropInTool.draftID(fromDevToolID: tool.id) {
+                                        tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
+                                    } else if tool.manifest.isDropIn {
                                         dropInManager.uninstall(id: tool.id)
                                     } else {
                                         model.setEnabled(tool.id, enabled: false)

@@ -62,7 +62,7 @@ public enum ShelfAccent: String, Codable, Sendable {
     }
 }
 
-/// Honest maturity label shown next to tool names in Slop Store / Shelf Slop and in Settings.
+/// Honest maturity label shown next to tool names in Slop Store / Your Slop Shelf and in Settings.
 public enum ShelfMaturity: String, Codable, Equatable, Sendable {
     case alpha
     case beta
@@ -101,6 +101,7 @@ public struct ShelfToolManifest: Equatable, Sendable {
     public let defaultPinned: Bool
     public let isDropIn: Bool
     public let isPersonal: Bool
+    public let isDevelopment: Bool
     public let version: String?
 
     public init(
@@ -118,6 +119,7 @@ public struct ShelfToolManifest: Equatable, Sendable {
         defaultPinned: Bool = true,
         isDropIn: Bool = false,
         isPersonal: Bool = false,
+        isDevelopment: Bool = false,
         version: String? = nil
     ) {
         self.id = id
@@ -134,6 +136,7 @@ public struct ShelfToolManifest: Equatable, Sendable {
         self.defaultPinned = defaultPinned
         self.isDropIn = isDropIn
         self.isPersonal = isPersonal
+        self.isDevelopment = isDevelopment
         self.version = version
     }
 }
@@ -207,6 +210,8 @@ public protocol ShelfHostContext: AnyObject {
     func closeShelfNow()
     func openTool(id: String, byHand: Bool)
     func openSlopprToEdit(toolID: String)
+    func openSlopprForDraft(draftID: String, showHandoff: Bool)
+    func setDraftTestingInShelf(draftID: String, enabled: Bool)
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String)
     func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?)
     func reloadDropInTools()
@@ -219,6 +224,8 @@ public extension ShelfHostContext {
     var catalogSummaries: [ShelfToolSummary] { [] }
     var storeToolIDs: Set<String> { [] }
     func openSlopprToEdit(toolID: String) { openTool(id: "slopper", byHand: true) }
+    func openSlopprForDraft(draftID: String, showHandoff: Bool) { openTool(id: "slopper", byHand: true) }
+    func setDraftTestingInShelf(draftID: String, enabled: Bool) {}
     func showFeedback(prefillTitle: String?, prefillDetails: String?) {
         showFeedback(prefillTitle: prefillTitle, prefillDetails: prefillDetails, toolID: nil)
     }
@@ -229,6 +236,12 @@ public extension ShelfHostContext {
 open class ShelfTool: ObservableObject, Identifiable {
     public let manifest: ShelfToolManifest
     public nonisolated var id: String { manifest.id }
+
+    /// True when this tool is a user-authored drop-in tool (in development, personal, or authored in Sloppr).
+    /// Built-in Slop Store tools and third-party Store tools return false and do not show an Edit / Fix button.
+    public var isUserMade: Bool {
+        manifest.isDropIn && (manifest.isDevelopment || manifest.isPersonal || DropInToolCreatorRegistry.isAuthored(id))
+    }
 
     /// Published status badge observed automatically by `NotchController`.
     @Published public var badge: ShelfBadge?

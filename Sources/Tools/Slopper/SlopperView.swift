@@ -12,6 +12,8 @@ struct SlopperView: View {
     var onCancelHandoff: (HandoffSession) -> Void
     var onReopenHandoff: (SlopDraftItem) -> Void
     var onTestDraft: (SlopDraftItem) -> Void
+    var onToggleTestInShelf: (SlopDraftItem, Bool) -> Void
+    var onOpenDevToolOnShelf: (SlopDraftItem) -> Void
     var onReloadPreview: () -> Void
     var onClosePreview: () -> Void
     var onPublishDraft: (SlopDraftItem) -> Void
@@ -28,7 +30,6 @@ struct SlopperView: View {
     var onLocalSetup: () -> Void
 
     @State private var expandedIssueToolID: String? = nil
-    @State private var copiedPath = false
     @State private var copiedPrompt = false
 
     var body: some View {
@@ -233,10 +234,47 @@ struct SlopperView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                if draft.isReadyToTest {
-                    ShelfCapsuleButton("Test", symbol: "play.fill", tint: .blue) {
-                        onTestDraft(draft)
+            if draft.isReadyToTest {
+                let isTestingInShelf = model.testingInShelfDraftIDs.contains(draft.id)
+                HStack(spacing: 8) {
+                    Image(systemName: "hammer.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(isTestingInShelf ? .orange : .secondary)
+                    Text("Test in shelf")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white)
+                    if isTestingInShelf {
+                        ShelfDevBadge(compact: true)
+                    }
+                    Spacer()
+                    Toggle("Test in shelf", isOn: Binding(
+                        get: { model.testingInShelfDraftIDs.contains(draft.id) },
+                        set: { onToggleTestInShelf(draft, $0) }
+                    ))
+                    .toggleStyle(ShelfSwitchStyle())
+                    .labelsHidden()
+                    .help("Place this in-development tool at the end of your shelf so you can test it live")
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(isTestingInShelf ? Color.orange.opacity(0.12) : Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(isTestingInShelf ? Color.orange.opacity(0.32) : Color.clear, lineWidth: 0.75)
+                )
+
+                HStack(spacing: 6) {
+                    if isTestingInShelf {
+                        ShelfCapsuleButton("Open on Shelf", symbol: "arrow.right.circle.fill", tint: .orange) {
+                            onOpenDevToolOnShelf(draft)
+                        }
+                    } else {
+                        ShelfCapsuleButton("Preview", symbol: "play.fill", tint: .blue) {
+                            onTestDraft(draft)
+                        }
                     }
                     if draft.isStoreUpdate {
                         ShelfCapsuleButton("Push Update PR", symbol: "arrow.up.circle.fill", tint: .green) {
@@ -247,7 +285,9 @@ struct SlopperView: View {
                             onPublishDraft(draft)
                         }
                     }
-                } else {
+                }
+            } else {
+                HStack(spacing: 6) {
                     Text("Waiting for tool.json & entrypoint…")
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
@@ -438,69 +478,22 @@ struct SlopperView: View {
     // MARK: Guided Handoff Pop-Up (New Build & Edit / Fix Sessions)
 
     private func handoffGuidedOverlay(_ session: HandoffSession) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: session.agent.kind.symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.purple)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.purple.opacity(0.22)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Continue in \(session.agent.kind.displayName)")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Start new chat and paste in prompt to begin")
                         .font(.system(size: 13.5, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(handoffSubtitle(session))
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 Button("Done") { model.activeHandoff = nil }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                checklistStep(number: "1", text: session.agent.kind.step1Instruction)
-                checklistStep(number: "2", text: session.agent.kind.step2Instruction)
-
-                // Folder pill with 1-click Copy Path & Reveal in Finder
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(.blue)
-                    Text(session.folderURL.lastPathComponent)
-                        .font(.system(size: 11, design: .monospaced))
-                        .lineLimit(1)
-                    Spacer()
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(session.folderURL.path, forType: .string)
-                        copiedPath = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedPath = false }
-                    } label: {
-                        Text(copiedPath ? "Copied Path" : "Copy Path")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8).frame(height: 22)
-                            .background(Capsule().fill(Color.blue.opacity(0.32)))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        NSWorkspace.shared.open(session.folderURL)
-                    } label: {
-                        Image(systemName: "arrow.up.forward.square")
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Reveal folder in Finder")
-                }
-                .padding(.horizontal, 10).frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.06)))
-
-                checklistStep(number: "3", text: "Press ⌘V to paste the copied prompt and start!")
             }
 
             if case .editPersonal(let snap) = session.kind, let snap {
@@ -522,6 +515,7 @@ struct SlopperView: View {
                         onCancelHandoff(session)
                     }
                     .help("Cancel this build, delete the draft folder, and remove the Slop In Progress card")
+                    Spacer(minLength: 4)
                 }
 
                 ShelfCapsuleButton(copiedPrompt ? "Copied" : "Copy Prompt", symbol: "doc.on.doc") {
@@ -530,8 +524,8 @@ struct SlopperView: View {
                     copiedPrompt = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedPrompt = false }
                 }
-                Spacer()
-                ShelfCapsuleButton("Open \(session.agent.kind.displayName)", symbol: "arrow.up.forward.app", tint: .purple) {
+                Spacer(minLength: 4)
+                ShelfCapsuleButton("Open \(session.agent.kind.displayName)", symbol: "arrow.up.forward.app", tint: .blue) {
                     SlopperEngine.launchDesktopAgent(session.agent, folderURL: session.folderURL, prompt: session.prompt)
                 }
             }
@@ -547,19 +541,6 @@ struct SlopperView: View {
         case .updateStore(let issue):
             if let issue { return "Store update fork for Issue #\(issue.number)" }
             return "Store update fork · live Store version stays untouched"
-        }
-    }
-
-    private func checklistStep(number: String, text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(number)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(.white)
-                .frame(width: 18, height: 18)
-                .background(Circle().fill(Color.purple.opacity(0.55)))
-            Text(text)
-                .font(.system(size: 11.5, weight: .medium))
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -590,6 +571,28 @@ struct SlopperView: View {
             tool.makeView()
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.04)))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            HStack(spacing: 8) {
+                let isTesting = model.testingInShelfDraftIDs.contains(draft.id)
+                Image(systemName: "hammer.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(isTesting ? .orange : .secondary)
+                Text("Test in shelf")
+                    .font(.system(size: 11.5, weight: .medium))
+                if isTesting {
+                    ShelfDevBadge(compact: true)
+                }
+                Spacer()
+                Toggle("Test in shelf", isOn: Binding(
+                    get: { model.testingInShelfDraftIDs.contains(draft.id) },
+                    set: { onToggleTestInShelf(draft, $0) }
+                ))
+                .toggleStyle(ShelfSwitchStyle())
+                .labelsHidden()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.05)))
 
             HStack(spacing: 8) {
                 ShelfCapsuleButton("Back to Agent", symbol: "arrow.up.forward.app") {
