@@ -340,6 +340,206 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertFalse(res2.relatedArtifacts.contains { $0.id == support4K2.standardizedFileURL.path })
     }
 
+    func testAppCleanseLauncherStubCompanionAppsAndSoleVendorScan() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-launcher-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let homeDir = root.appendingPathComponent("Home", isDirectory: true)
+        let sysLib = root.appendingPathComponent("SysLib", isDirectory: true)
+        let darwinCache = root.appendingPathComponent("DarwinCache", isDirectory: true)
+
+        func makeAppBundle(at url: URL, plist: [String: Any], script: String? = nil) throws {
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
+            try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            if let script, let exec = plist["CFBundleExecutable"] as? String {
+                let execURL = macOS.appendingPathComponent(exec)
+                try Data(script.utf8).write(to: execURL)
+            }
+        }
+
+        func touchDir(_ base: URL, _ rel: String) throws -> URL {
+            let u = base.appendingPathComponent(rel, isDirectory: true)
+            try fm.createDirectory(at: u, withIntermediateDirectories: true)
+            try Data("payload".utf8).write(to: u.appendingPathComponent("data.bin"))
+            return u
+        }
+
+        func touchFile(_ base: URL, _ rel: String) throws -> URL {
+            let u = base.appendingPathComponent(rel)
+            try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("plist".utf8).write(to: u)
+            return u
+        }
+
+        // 1. Real target .app hidden deep in Application Support/Acme/webdeploy/production/<hash>/
+        let prodHashDir = homeDir.appendingPathComponent("Library/Application Support/Acme/webdeploy/production/abc123", isDirectory: true)
+        let realApp = prodHashDir.appendingPathComponent("Acme Studio.app", isDirectory: true)
+        try makeAppBundle(at: realApp, plist: [
+            "CFBundleIdentifier": "com.acme.studio360",
+            "CFBundleName": "Studio",
+            "CFBundleExecutable": "Acme Studio"
+        ])
+        // Embedded helper inside real app's Contents/Helpers
+        let embeddedHelper = realApp.appendingPathComponent("Contents/Helpers/Acme Identity.app", isDirectory: true)
+        try makeAppBundle(at: embeddedHelper, plist: [
+            "CFBundleIdentifier": "com.acme.AcmeIdentity",
+            "CFBundleName": "Acme Identity",
+            "CFBundleExecutable": "Acme Identity"
+        ])
+
+        // 2. Thin shell-script launcher in ~/Applications plus companion utility & uninstaller
+        let stubApp = appsDir.appendingPathComponent("Acme Studio.app", isDirectory: true)
+        try makeAppBundle(
+            at: stubApp,
+            plist: [
+                "CFBundleIdentifier": "com.acme.dls.streamer.scriptapp.Acme-Studio",
+                "CFBundleName": "Acme Studio",
+                "CFBundleDisplayName": "Acme Studio",
+                "CFBundleExecutable": "Acme Studio"
+            ],
+            script: """
+            #!/bin/sh
+            realApp="Acme Studio"
+            destfolder="\(prodHashDir.path)"
+            STREAMERPATH="$destfolder/$realApp.app"
+            open "$STREAMERPATH" --args "$@"
+            """
+        )
+
+        let serviceUtilApp = appsDir.appendingPathComponent("Acme Studio Service Utility.app", isDirectory: true)
+        try makeAppBundle(
+            at: serviceUtilApp,
+            plist: [
+                "CFBundleIdentifier": "com.acme.dls.streamer.scriptapp.Acme-Studio-Service-Utility",
+                "CFBundleName": "Acme Studio Service Utility",
+                "CFBundleExecutable": "Acme Studio Service Utility"
+            ],
+            script: """
+            #!/bin/sh
+            realApp="Acme Studio"
+            destfolder="\(prodHashDir.path)"
+            exec "$destfolder/$realApp.app/Contents/MacOS/$realApp" "-serviceUtil" "$@"
+            """
+        )
+
+        let removeApp = appsDir.appendingPathComponent("Remove Acme Studio.app", isDirectory: true)
+        try makeAppBundle(
+            at: removeApp,
+            plist: [
+                "CFBundleIdentifier": "com.acme.dls.streamer.scriptapp.Remove-Acme-Studio",
+                "CFBundleName": "Remove Acme Studio",
+                "CFBundleExecutable": "Remove Acme Studio"
+            ],
+            script: """
+            #!/bin/sh
+            STREAMERSDIR="$HOME/Library/Application Support/Acme/webdeploy/meta/streamer"
+            "$STREAMERSDIR/streamer" -p uninstall
+            """
+        )
+
+        // 3. Direct & related leftovers across Library, Darwin cache, and ~/.config
+        let directSupport = try touchDir(homeDir, "Library/Application Support/Studio")
+        let directCache = try touchDir(homeDir, "Library/Caches/Studio")
+        let directHelperWebKit = try touchDir(homeDir, "Library/WebKit/com.acme.AcmeIdentity")
+        let directPref = try touchFile(homeDir, "Library/Preferences/com.acme.studio360.plist")
+        let directDarwin = try touchDir(darwinCache, "com.acme.studio360")
+
+        let relatedMeta = try touchDir(homeDir, "Library/Application Support/Acme/webdeploy/meta")
+        let relatedCommon = try touchDir(homeDir, "Library/Application Support/Acme/Common")
+        let relatedLegacy = try touchDir(homeDir, "Library/Application Support/Acme/Acme Studio 360")
+        let relatedProductCAM = try touchDir(homeDir, "Library/Application Support/Studio 360 CAM")
+        let relatedStreamerCache = try touchDir(homeDir, "Library/Caches/com.Acme.streamer")
+        let relatedStreamerLog = try touchFile(homeDir, "Library/Logs/acme.webdeploy.streamer.log")
+        let relatedExtraPref = try touchFile(homeDir, "Library/Preferences/com.acme.StudioApp.plist")
+        let relatedDotConfig = homeDir.appendingPathComponent(".config/Acme", isDirectory: true)
+        try fm.createDirectory(at: relatedDotConfig, withIntermediateDirectories: true)
+
+        let unrelatedDir = try touchDir(homeDir, "Library/Application Support/TotallyOtherApp")
+        let unrelatedPref = try touchFile(homeDir, "Library/Preferences/com.apple.Finder.plist")
+
+        let roots = AppCleanseEngine.ScanRoots(
+            homeDirectory: homeDir,
+            systemLibrary: sysLib,
+            applicationsDirs: [appsDir],
+            darwinUserCacheDir: darwinCache
+        )
+
+        // --- Case A: Sole Acme app installed ---
+        let res = await AppCleanseEngine.scan(appURL: stubApp, roots: roots)
+        let directPaths = Set(res.directArtifacts.map(\.id))
+        let relatedPaths = Set(res.relatedArtifacts.map(\.id))
+        let allPaths = res.artifacts.map(\.id)
+
+        // Direct checks
+        XCTAssertTrue(directPaths.contains(stubApp.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(realApp.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(serviceUtilApp.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(removeApp.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(directSupport.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(directCache.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(directHelperWebKit.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(directPref.standardizedFileURL.path))
+        XCTAssertTrue(directPaths.contains(directDarwin.standardizedFileURL.path))
+
+        // Related checks
+        XCTAssertTrue(relatedPaths.contains(relatedMeta.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedCommon.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedLegacy.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedProductCAM.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedStreamerCache.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedStreamerLog.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedExtraPref.standardizedFileURL.path))
+        XCTAssertTrue(relatedPaths.contains(relatedDotConfig.standardizedFileURL.path))
+
+        // Unrelated items never matched
+        XCTAssertFalse(allPaths.contains(unrelatedDir.standardizedFileURL.path))
+        XCTAssertFalse(allPaths.contains(unrelatedPref.standardizedFileURL.path))
+
+        // Strict non-overlapping invariant: no artifact may be an ancestor of another artifact
+        for a in allPaths {
+            for b in allPaths where a != b {
+                XCTAssertFalse(b.hasPrefix(a + "/"), "Overlapping artifacts: \(a) contains \(b)")
+            }
+        }
+
+        // --- Case B: Another distinct Acme product (Acme CAD.app) is installed ---
+        let siblingSuiteApp = appsDir.appendingPathComponent("Acme CAD.app", isDirectory: true)
+        try makeAppBundle(at: siblingSuiteApp, plist: [
+            "CFBundleIdentifier": "com.acme.cad",
+            "CFBundleName": "Acme CAD",
+            "CFBundleExecutable": "Acme CAD"
+        ])
+        let resWithSibling = await AppCleanseEngine.scan(appURL: stubApp, roots: roots)
+        let allWithSibling = Set(resWithSibling.artifacts.map(\.id))
+
+        // Must NOT touch Acme CAD.app or sole-vendor shared files when another Acme app is installed
+        XCTAssertFalse(allWithSibling.contains(siblingSuiteApp.standardizedFileURL.path))
+        XCTAssertFalse(allWithSibling.contains(relatedStreamerCache.standardizedFileURL.path))
+        XCTAssertFalse(allWithSibling.contains(relatedStreamerLog.standardizedFileURL.path))
+        XCTAssertFalse(allWithSibling.contains(relatedExtraPref.standardizedFileURL.path))
+        XCTAssertFalse(allWithSibling.contains(relatedDotConfig.standardizedFileURL.path))
+        // Direct target app & companions of Acme Studio are still caught
+        XCTAssertTrue(resWithSibling.directArtifacts.contains { $0.id == realApp.standardizedFileURL.path })
+        XCTAssertTrue(resWithSibling.directArtifacts.contains { $0.id == serviceUtilApp.standardizedFileURL.path })
+        XCTAssertTrue(resWithSibling.directArtifacts.contains { $0.id == removeApp.standardizedFileURL.path })
+
+        // Verify Deletr stays open during an active scan so the island never collapses mid-scan
+        let tool = await MainActor.run { AppCleanseTool() }
+        await MainActor.run {
+            XCTAssertFalse(tool.keepsOpen)
+            tool.model.scanning = true
+            XCTAssertTrue(tool.keepsOpen)
+            tool.model.scanning = false
+            XCTAssertFalse(tool.keepsOpen)
+        }
+    }
+
     func testAppCleanseRecentlyDeletedReconcilesWithBinAndRecoversFiles() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("deletr-recover-test-\(UUID().uuidString)", isDirectory: true)
@@ -1455,6 +1655,40 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertTrue(brief.contains("window.slopShelf.copyFiles"))
         XCTAssertTrue(brief.contains("window.slopShelf.shareFile"))
         XCTAssertTrue(brief.contains("slopshelf:lifecycle"))
+    }
+
+    @MainActor
+    func testAgentInspectionIsEphemeralAndFiresCallback() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "shelf.agentInspection")
+
+        let model = ShelfModel()
+        XCTAssertFalse(model.agentInspection)
+
+        var changes: [Bool] = []
+        model.onAgentInspectionChanged = { changes.append(model.agentInspection) }
+
+        model.agentInspection = true
+        XCTAssertEqual(changes, [true])
+        XCTAssertNil(defaults.object(forKey: "shelf.agentInspection"))
+        // Fresh instance must never inherit inspection mode from UserDefaults
+        XCTAssertFalse(ShelfModel().agentInspection)
+
+        // Setting the same value is a no-op
+        model.agentInspection = true
+        XCTAssertEqual(changes, [true])
+
+        model.agentInspection = false
+        XCTAssertEqual(changes, [true, false])
+    }
+
+    @MainActor
+    func testShouldStartAgentInspectionParsesFlagAndEnv() {
+        XCTAssertFalse(ShelfModel.shouldStartAgentInspection(arguments: ["SlopShelf"], environment: [:]))
+        XCTAssertTrue(ShelfModel.shouldStartAgentInspection(arguments: ["SlopShelf", "--agent-inspect"], environment: [:]))
+        XCTAssertTrue(ShelfModel.shouldStartAgentInspection(arguments: ["SlopShelf"], environment: ["SLOPSHELF_AGENT_INSPECT": "1"]))
+        XCTAssertTrue(ShelfModel.shouldStartAgentInspection(arguments: ["SlopShelf"], environment: ["SLOPSHELF_AGENT_INSPECT": "true"]))
+        XCTAssertFalse(ShelfModel.shouldStartAgentInspection(arguments: ["SlopShelf"], environment: ["SLOPSHELF_AGENT_INSPECT": "0"]))
     }
 }
 

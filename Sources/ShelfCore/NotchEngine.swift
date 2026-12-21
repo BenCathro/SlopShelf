@@ -697,13 +697,36 @@ public final class NotchController: NSObject {
     private func placeClosed(_ p: NotchPanel) {
         let showPill = model.nonNotchActivePill && model.activeBadge != nil
         let belowMenuBar = !p.state.hasNotch && (p.state.dragging || showPill)
-        if !p.state.hasNotch {
+        if model.agentInspection {
+            p.level = .normal
+        } else if !p.state.hasNotch {
             // 4pt idle edge trigger stays over the menu bar so bezel hover/drag always fires;
             // visible floating pills sit cleanly underneath the menu bar level.
             p.level = belowMenuBar ? NotchPanel.underMenuBarLevel : NotchPanel.overMenuBarLevel
+        } else {
+            p.level = NotchPanel.overMenuBarLevel
         }
         let size = p.state.closedWindowSize(badge: model.activeBadge, showNonNotchPill: model.nonNotchActivePill)
         p.place(size, belowMenuBar: belowMenuBar)
+    }
+
+    /// Applies ephemeral agent inspection mode: when on, opens the shelf and drops every panel
+    /// (both notched and non-notched) to `.normal` window level (`isHeld` keeps it open without hover);
+    /// when off, restores the normal menu-bar levels and lets the shelf auto-close as usual.
+    public func applyAgentInspection() {
+        ShelfLogger.shared.log("applyAgentInspection: \(model.agentInspection ? "ON" : "OFF")", category: "Agent")
+        if model.agentInspection {
+            for p in panels { p.level = .normal }
+            if openPanel == nil { open(byHand: false, notify: false) }
+        } else {
+            for p in panels {
+                if p === openPanel {
+                    p.level = p.state.hasNotch ? NotchPanel.overMenuBarLevel : NotchPanel.underMenuBarLevel
+                } else {
+                    placeClosed(p)
+                }
+            }
+        }
     }
 
     // MARK: - Badge & Reminder Bounce
@@ -912,9 +935,13 @@ public final class NotchController: NSObject {
             p.state.retainedExtraHeight = 0
             p.state.isOpen = true
             p.state.showContent = true
-            if !p.state.hasNotch {
+            if model.agentInspection {
+                p.level = .normal
+            } else if !p.state.hasNotch {
                 // Place under the menu bar, anchored to screen top so the island glides down underneath the glass menu bar!
                 p.level = NotchPanel.underMenuBarLevel
+            } else {
+                p.level = NotchPanel.overMenuBarLevel
             }
             // Keep the open transparent canvas at full maxBody height & wide width while open so switching between
             // Settings, Slop Manager, and tools NEVER calls setFrame() — zero vertical jump and zero clipping!
@@ -1080,7 +1107,7 @@ public final class NotchController: NSObject {
     }
 
     private var isHeld: Bool {
-        hold || menuOpen || model.pinned || NSApp.modalWindow != nil || model.activeSystemPane == .feedback
+        hold || menuOpen || model.pinned || model.agentInspection || NSApp.modalWindow != nil || model.activeSystemPane == .feedback
     }
 
     private var activeToolKeepsOpen: Bool {

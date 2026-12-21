@@ -71,3 +71,15 @@ Slop Shelf is a modular Swift Package (`arm64`, macOS 13.0+):
 - Test on both a **notched display** and a **non-notch display** (verify zero menu-bar overlap when idle and when an active pill is showing).
 - Verify **Cancel** and **Quit while active** leave zero orphaned child processes (`ps aux`).
 - **Always prompt the user to run `./scripts/release.sh <version> "<notes>"`** after completing a new tool build or release-ready update so friends and colleagues receive it automatically.
+
+---
+
+## 5. Agent Visual Inspection (Peekaboo)
+
+Slop Shelf's island normally floats at macOS menu-bar/notch overlay window levels, which capture tools ignore by default. An **ephemeral** inspection mode (`ShelfModel.agentInspection`) is wired into `NotchController` and `AppDelegate`:
+
+- **Never persisted to `UserDefaults`** and hidden from Release Settings (`#if DEBUG` only), so users never get stuck in test mode across launches.
+- **Live toggle (no relaunch needed):** Post `DistributedNotificationCenter` notification `local.slopshelf.agentInspection` with object `"on"` or `"off"` (handled automatically by `peekaboo_open_app(app="SlopShelf")` and `peekaboo_end_inspection(app="SlopShelf")`).
+- **Launch flag / env var (for fresh test builds):** Launch with `--agent-inspect` or `SLOPSHELF_AGENT_INSPECT=1`.
+- **Workflow:** Call `peekaboo_open_app` → `peekaboo_see` (inspect screenshot) → always call `peekaboo_end_inspection` when done so normal menu-bar levels and auto-close behavior are restored.
+- **Note:** Only `SlopShelf` builds containing this refactor respond to `local.slopshelf.agentInspection`—rebuild/relaunch Slop Shelf once after pulling or modifying `ShelfCore` / `SlopShelfApp`.

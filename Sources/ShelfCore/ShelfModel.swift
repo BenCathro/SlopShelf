@@ -63,6 +63,33 @@ public final class ShelfModel: ObservableObject {
     @Published public var smartAutoSwitch: Bool {
         didSet { UserDefaults.standard.set(smartAutoSwitch, forKey: "shelf.smartAutoSwitch") }
     }
+    /// Distributed notification name for live cross-process toggling of agent inspection mode.
+    /// Send with object `"on"` / `"off"` (or nil / `"toggle"`).
+    public static let agentInspectionNotification = Notification.Name("local.slopshelf.agentInspection")
+
+    /// Ephemeral test mode for external visual inspection (e.g. Peekaboo): keeps the shelf open and
+    /// drops island panels to `.normal` window level so capture tools can grab them. Never persisted
+    /// to `UserDefaults` so the app can never get stuck in inspection mode across launches.
+    @Published public var agentInspection: Bool = false {
+        didSet {
+            if agentInspection != oldValue {
+                onAgentInspectionChanged()
+            }
+        }
+    }
+
+    /// Returns true when launched with `--agent-inspect` or `SLOPSHELF_AGENT_INSPECT=1|true`.
+    public static func shouldStartAgentInspection(
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if arguments.contains("--agent-inspect") { return true }
+        if let raw = environment["SLOPSHELF_AGENT_INSPECT"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           raw == "1" || raw == "true" || raw == "yes" {
+            return true
+        }
+        return false
+    }
 
     @Published public private(set) var disabledToolIDs: Set<String>
     @Published public private(set) var pinnedToolIDs: [String]
@@ -70,6 +97,7 @@ public final class ShelfModel: ObservableObject {
     public var onDisplaysPreferenceChanged: () -> Void = {}
     public var onBadgeChanged: () -> Void = {}
     public var onMenuBarNeedsRefresh: () -> Void = {}
+    public var onAgentInspectionChanged: () -> Void = {}
 
     private var toolCancellables: [AnyCancellable] = []
     private var lastClipboardCount = -1

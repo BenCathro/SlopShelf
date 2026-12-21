@@ -1642,6 +1642,9 @@ public struct ShelfSettingsView: View {
                 }
                 row("Smart auto-switch on clipboard / drop") { Toggle("", isOn: $model.smartAutoSwitch) }
                 row("Play sound on alerts") { Toggle("", isOn: $model.soundEnabled) }
+                #if DEBUG
+                row("Agent inspection (debug capture)") { Toggle("", isOn: $model.agentInspection) }
+                #endif
                 row("Open at login") {
                     Toggle("", isOn: Binding(
                         get: { atLogin },

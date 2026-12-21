@@ -291,7 +291,7 @@ public final class AppCleanseTool: ShelfTool {
         updateTrashMonitoring()
     }
 
-    public override var keepsOpen: Bool { model.scanResult != nil || model.cleansing || model.recoveringID != nil }
+    public override var keepsOpen: Bool { model.scanning || model.scanResult != nil || model.cleansing || model.recoveringID != nil }
     public override var hasActiveWork: Bool { model.scanning || model.cleansing || model.recoveringID != nil }
 
     public override func cancelAllWork() {
@@ -433,7 +433,16 @@ public final class AppCleanseTool: ShelfTool {
             self.model.scanning = false
             self.model.scanResult = res
             self.model.artifacts = res.artifacts
-            self.badge = nil
+            if self.host?.isToolVisible(self.id) == false {
+                self.badge = .ready
+                self.host?.notifyClosedShelf(
+                    toolID: self.id,
+                    badge: .ready,
+                    message: "\(res.appName) scan ready (\(res.artifacts.count) \(res.artifacts.count == 1 ? "item" : "items"))"
+                )
+            } else {
+                self.badge = nil
+            }
         }
     }
 

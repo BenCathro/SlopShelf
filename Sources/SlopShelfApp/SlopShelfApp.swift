@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
 
     var notch: NotchController!
     var statusItem: NSStatusItem!
+    private var agentInspectionObserver: NSObjectProtocol?
 
     // MARK: - App Lifecycle
 
@@ -55,6 +56,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
                 AnyView(ShelfNudgeView(tool: tool, badge: badge, text: text, state: state, onHover: onHover, onClick: onClick, onDismiss: onDismiss))
             }
         )
+
+        model.onAgentInspectionChanged = { [weak self] in self?.notch.applyAgentInspection() }
+        if ShelfModel.shouldStartAgentInspection() {
+            model.agentInspection = true
+        }
+        agentInspectionObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ShelfModel.agentInspectionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let raw = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch raw {
+                case "on", "1", "true": self.model.agentInspection = true
+                case "off", "0", "false": self.model.agentInspection = false
+                default: self.model.agentInspection.toggle()
+                }
+            }
+        }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = makeShelfMenuBarIcon()
@@ -109,6 +130,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let obs = agentInspectionObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+            agentInspectionObserver = nil
+        }
         for tool in model.allTools where tool.hasActiveWork {
             tool.cancelAllWork()
         }
