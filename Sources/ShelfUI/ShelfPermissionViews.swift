@@ -230,6 +230,17 @@ public final class ShelfPermissionsUIState: ObservableObject {
             requestFilesAndFolders()
             return
         }
+        if ShelfPermissions.requestDirectPromptIfAvailable(for: kind, completion: { [weak self] _ in
+            guard let self else { return }
+            withAnimation(.easeOut(duration: 0.18)) {
+                self.promptKind = nil
+                self.awaitingConfirmKind = nil
+                self.awaitingRevokeKind = nil
+            }
+            self.refresh()
+        }) {
+            return
+        }
         ShelfPermissions.openSystemSettings(for: kind)
         withAnimation(.easeInOut(duration: 0.2)) {
             awaitingRevokeKind = nil
@@ -304,8 +315,8 @@ public final class ShelfPermissionsUIState: ObservableObject {
         if status(for: kind) == .granted {
             // macOS does not allow an app to programmatically revoke an already-granted permission.
             // Open System Settings to the exact pane so the user can toggle Slop Shelf off first.
-            if kind == .fullDiskAccess {
-                ShelfPermissions.markRefused(.fullDiskAccess)
+            if kind.supportsLiveProbe {
+                ShelfPermissions.markRefused(kind)
             }
             ShelfPermissions.openSystemSettings(for: kind)
             withAnimation(.easeInOut(duration: 0.2)) {

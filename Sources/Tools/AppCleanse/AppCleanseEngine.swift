@@ -103,6 +103,10 @@ public struct RecentlyDeletedApp: Identifiable, Codable, Equatable, Sendable {
     public let iconFileName: String?
     public var trashedItems: [TrashedArtifactRecord]
     public let permanentlyRemovedCount: Int
+    /// True if the app's `.app` bundle itself was moved to the Bin (as opposed to permanently removed via Admin).
+    /// When true and the `.app` bundle is later confirmed emptied from the Bin, the whole entry is pruned
+    /// so orphaned cache/container leftovers don't linger as unrecoverable ghost entries.
+    public let hadTrashedAppBundle: Bool
 
     public init(
         id: UUID = UUID(),
@@ -111,7 +115,8 @@ public struct RecentlyDeletedApp: Identifiable, Codable, Equatable, Sendable {
         deletedAt: Date = Date(),
         iconFileName: String? = nil,
         trashedItems: [TrashedArtifactRecord],
-        permanentlyRemovedCount: Int = 0
+        permanentlyRemovedCount: Int = 0,
+        hadTrashedAppBundle: Bool? = nil
     ) {
         self.id = id
         self.appName = appName
@@ -120,6 +125,25 @@ public struct RecentlyDeletedApp: Identifiable, Codable, Equatable, Sendable {
         self.iconFileName = iconFileName
         self.trashedItems = trashedItems
         self.permanentlyRemovedCount = permanentlyRemovedCount
+        self.hadTrashedAppBundle = hadTrashedAppBundle ?? trashedItems.contains { $0.categoryRaw == AppArtifactCategory.appBundle.rawValue }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, appName, bundleID, deletedAt, iconFileName, trashedItems, permanentlyRemovedCount, hadTrashedAppBundle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.appName = try c.decode(String.self, forKey: .appName)
+        self.bundleID = try c.decode(String.self, forKey: .bundleID)
+        self.deletedAt = try c.decode(Date.self, forKey: .deletedAt)
+        self.iconFileName = try c.decodeIfPresent(String.self, forKey: .iconFileName)
+        let items = try c.decode([TrashedArtifactRecord].self, forKey: .trashedItems)
+        self.trashedItems = items
+        self.permanentlyRemovedCount = try c.decodeIfPresent(Int.self, forKey: .permanentlyRemovedCount) ?? 0
+        self.hadTrashedAppBundle = try c.decodeIfPresent(Bool.self, forKey: .hadTrashedAppBundle)
+            ?? items.contains { $0.categoryRaw == AppArtifactCategory.appBundle.rawValue }
     }
 
     public var totalBytes: Int64 {
@@ -131,6 +155,87 @@ public struct RecentlyDeletedApp: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct DeletionLogItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { originalPath }
+    public let originalPath: String
+    public let categoryRaw: String
+    public let sizeBytes: Int64
+    public let permanentlyRemoved: Bool
+
+    public init(originalPath: String, categoryRaw: String, sizeBytes: Int64, permanentlyRemoved: Bool) {
+        self.originalPath = originalPath
+        self.categoryRaw = categoryRaw
+        self.sizeBytes = sizeBytes
+        self.permanentlyRemoved = permanentlyRemoved
+    }
+
+    public var displayName: String {
+        URL(fileURLWithPath: originalPath).lastPathComponent
+    }
+
+    public var displayPath: String {
+        ShelfLogger.redact(originalPath)
+    }
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
+public struct DeletionLogEntry: Identifiable, Codable, Equatable, Sendable {
+    public enum Status: String, Codable, Equatable, Sendable {
+        case inBin
+        case emptied
+        case recovered
+        case permanentlyDeleted
+    }
+
+    public let id: UUID
+    public let recentlyDeletedID: UUID?
+    public let appName: String
+    public let bundleID: String
+    public let deletedAt: Date
+    public var statusUpdatedAt: Date?
+    public let removedCount: Int
+    public let freedBytes: Int64
+    public let trashedCount: Int
+    public let permanentlyRemovedCount: Int
+    public var status: Status
+    public let items: [DeletionLogItem]
+
+    public init(
+        id: UUID = UUID(),
+        recentlyDeletedID: UUID? = nil,
+        appName: String,
+        bundleID: String,
+        deletedAt: Date = Date(),
+        statusUpdatedAt: Date? = nil,
+        removedCount: Int,
+        freedBytes: Int64,
+        trashedCount: Int,
+        permanentlyRemovedCount: Int,
+        status: Status,
+        items: [DeletionLogItem] = []
+    ) {
+        self.id = id
+        self.recentlyDeletedID = recentlyDeletedID
+        self.appName = appName
+        self.bundleID = bundleID
+        self.deletedAt = deletedAt
+        self.statusUpdatedAt = statusUpdatedAt
+        self.removedCount = removedCount
+        self.freedBytes = freedBytes
+        self.trashedCount = trashedCount
+        self.permanentlyRemovedCount = permanentlyRemovedCount
+        self.status = status
+        self.items = items
+    }
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
+    }
+}
+
 public struct CleanseReport: Sendable {
     public let removedCount: Int
     public let freedBytes: Int64
@@ -138,6 +243,25 @@ public struct CleanseReport: Sendable {
     public let needsAppManagementPermission: Bool
     public let trashedRecords: [TrashedArtifactRecord]
     public let permanentlyRemovedCount: Int
+    public let removedItems: [DeletionLogItem]
+
+    public init(
+        removedCount: Int,
+        freedBytes: Int64,
+        failedItems: [(url: URL, reason: String)],
+        needsAppManagementPermission: Bool,
+        trashedRecords: [TrashedArtifactRecord],
+        permanentlyRemovedCount: Int,
+        removedItems: [DeletionLogItem] = []
+    ) {
+        self.removedCount = removedCount
+        self.freedBytes = freedBytes
+        self.failedItems = failedItems
+        self.needsAppManagementPermission = needsAppManagementPermission
+        self.trashedRecords = trashedRecords
+        self.permanentlyRemovedCount = permanentlyRemovedCount
+        self.removedItems = removedItems
+    }
 }
 
 public struct RecoverReport: Sendable {
@@ -152,6 +276,13 @@ public struct RecoverReport: Sendable {
 public struct TrashReconcileResult: Sendable {
     public let records: [RecentlyDeletedApp]
     public let trashAccessBlocked: Bool
+    public let prunedIDs: [UUID]
+
+    public init(records: [RecentlyDeletedApp], trashAccessBlocked: Bool, prunedIDs: [UUID] = []) {
+        self.records = records
+        self.trashAccessBlocked = trashAccessBlocked
+        self.prunedIDs = prunedIDs
+    }
 }
 
 // MARK: - Recently Deleted Persistence & Bin Reconciliation ----------------------
@@ -281,19 +412,25 @@ public enum AppCleanseTrashStore {
 
     /// Checks every stored item against the Bin (`lstat`).
     /// - Removes items that are confirmed gone (`ENOENT`, e.g., Bin emptied or manually removed).
+    /// - If the app's `.app` bundle was trashed and is now confirmed gone, prunes the entire record so
+    ///   unrecoverable leftover caches/containers don't linger in Recently Deleted.
+    /// - Updates matching `DeletionLogEntry` statuses to `.emptied` when records are pruned.
     /// - Preserves items if TCC blocks inspecting `~/.Trash` (`EPERM` / `EACCES`) and reports `trashAccessBlocked = true`.
     public static func reconcileWithTrash(in dir: URL = defaultDirectory) -> TrashReconcileResult {
         let original = load(in: dir)
         guard !original.isEmpty else {
-            return TrashReconcileResult(records: [], trashAccessBlocked: false)
+            return TrashReconcileResult(records: [], trashAccessBlocked: false, prunedIDs: [])
         }
 
         var kept: [RecentlyDeletedApp] = []
+        var prunedIDs: [UUID] = []
         var changed = false
         var trashBlocked = false
 
         for var rec in original {
             var remainingItems: [TrashedArtifactRecord] = []
+            var appBundleConfirmedGone = false
+
             for item in rec.trashedItems {
                 var st = stat()
                 if lstat(item.trashedPath, &st) == 0 {
@@ -303,6 +440,9 @@ public enum AppCleanseTrashStore {
                     if err == ENOENT || err == ENOTDIR {
                         // Confirmed removed from the Bin
                         changed = true
+                        if item.categoryRaw == AppArtifactCategory.appBundle.rawValue {
+                            appBundleConfirmedGone = true
+                        }
                     } else if err == EPERM || err == EACCES {
                         // TCC blocked reading ~/.Trash — keep record so we don't falsely wipe it
                         trashBlocked = true
@@ -313,8 +453,10 @@ public enum AppCleanseTrashStore {
                 }
             }
 
-            if remainingItems.isEmpty {
+            let shouldPrune = remainingItems.isEmpty || (rec.hadTrashedAppBundle && appBundleConfirmedGone)
+            if shouldPrune {
                 deleteIcon(for: rec, in: dir)
+                prunedIDs.append(rec.id)
                 changed = true
             } else {
                 if remainingItems.count != rec.trashedItems.count {
@@ -328,12 +470,85 @@ public enum AppCleanseTrashStore {
         if changed {
             save(kept, in: dir)
         }
-        return TrashReconcileResult(records: kept, trashAccessBlocked: trashBlocked)
+        if !prunedIDs.isEmpty {
+            AppCleanseHistoryStore.markStatus(forRecentlyDeletedIDs: prunedIDs, status: .emptied, in: dir)
+        }
+        return TrashReconcileResult(records: kept, trashAccessBlocked: trashBlocked, prunedIDs: prunedIDs)
     }
 
     private static func deleteIcon(for record: RecentlyDeletedApp, in dir: URL) {
         guard let name = record.iconFileName else { return }
         try? FileManager.default.removeItem(at: iconsDir(in: dir).appendingPathComponent(name))
+    }
+}
+
+// MARK: - Deletion History Log Store ---------------------------------------------
+
+public enum AppCleanseHistoryStore {
+    public static let defaultMaxEntries = 100
+
+    private static func logURL(in dir: URL) -> URL {
+        dir.appendingPathComponent("deletion_log.json")
+    }
+
+    public static func load(in dir: URL = AppCleanseTrashStore.defaultDirectory) -> [DeletionLogEntry] {
+        let url = logURL(in: dir)
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([DeletionLogEntry].self, from: data)) ?? []
+    }
+
+    public static func save(_ entries: [DeletionLogEntry], in dir: URL = AppCleanseTrashStore.defaultDirectory) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(entries) {
+            try? data.write(to: logURL(in: dir), options: .atomic)
+        }
+    }
+
+    @discardableResult
+    public static func append(
+        _ entry: DeletionLogEntry,
+        maxEntries: Int = defaultMaxEntries,
+        in dir: URL = AppCleanseTrashStore.defaultDirectory
+    ) -> [DeletionLogEntry] {
+        var current = load(in: dir)
+        current.insert(entry, at: 0)
+        if current.count > maxEntries {
+            current = Array(current.prefix(maxEntries))
+        }
+        save(current, in: dir)
+        return current
+    }
+
+    public static func markStatus(
+        forRecentlyDeletedIDs ids: [UUID],
+        status: DeletionLogEntry.Status,
+        at date: Date = Date(),
+        in dir: URL = AppCleanseTrashStore.defaultDirectory
+    ) {
+        guard !ids.isEmpty else { return }
+        let targetSet = Set(ids)
+        var current = load(in: dir)
+        var changed = false
+        for i in current.indices {
+            if let linkedID = current[i].recentlyDeletedID, targetSet.contains(linkedID), current[i].status != status {
+                current[i].status = status
+                current[i].statusUpdatedAt = date
+                changed = true
+            }
+        }
+        if changed {
+            save(current, in: dir)
+        }
+    }
+
+    public static func clear(in dir: URL = AppCleanseTrashStore.defaultDirectory) {
+        save([], in: dir)
     }
 }
 
@@ -1093,6 +1308,7 @@ public enum AppCleanseEngine {
         var failed: [(URL, String)] = []
         var needsAdminBatch: [AppArtifact] = []
         var trashedRecords: [TrashedArtifactRecord] = []
+        var removedItems: [DeletionLogItem] = []
         var permanentlyRemovedCount = 0
 
         // 2. User-writable items → unload user LaunchAgents + move to Bin (reversible!)
@@ -1113,6 +1329,12 @@ public enum AppCleanseEngine {
                 try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
                 removedCount += 1
                 freedBytes += item.sizeBytes
+                removedItems.append(DeletionLogItem(
+                    originalPath: item.url.path,
+                    categoryRaw: item.category.rawValue,
+                    sizeBytes: item.sizeBytes,
+                    permanentlyRemoved: false
+                ))
                 if let dest = resultingURL as URL? {
                     trashedRecords.append(TrashedArtifactRecord(
                         originalPath: item.url.path,
@@ -1159,6 +1381,12 @@ public enum AppCleanseEngine {
                     removedCount += 1
                     freedBytes += item.sizeBytes
                     permanentlyRemovedCount += 1
+                    removedItems.append(DeletionLogItem(
+                        originalPath: item.url.path,
+                        categoryRaw: item.category.rawValue,
+                        sizeBytes: item.sizeBytes,
+                        permanentlyRemoved: true
+                    ))
                 } else {
                     if item.category == .appBundle { needsAppMgmt = true }
                     failed.append((item.url, "Protected by macOS permissions or SIP"))
@@ -1173,7 +1401,8 @@ public enum AppCleanseEngine {
             failedItems: failed,
             needsAppManagementPermission: needsAppMgmt,
             trashedRecords: trashedRecords,
-            permanentlyRemovedCount: permanentlyRemovedCount
+            permanentlyRemovedCount: permanentlyRemovedCount,
+            removedItems: removedItems
         )
     }
 
@@ -1264,6 +1493,11 @@ public enum AppCleanseEngine {
         var updatedRecord: RecentlyDeletedApp? = nil
         if remainingItems.isEmpty {
             AppCleanseTrashStore.removeRecord(id: record.id, in: storeDir)
+            AppCleanseHistoryStore.markStatus(
+                forRecentlyDeletedIDs: [record.id],
+                status: restoredCount > 0 ? .recovered : .emptied,
+                in: storeDir
+            )
         } else {
             var next = record
             next.trashedItems = remainingItems

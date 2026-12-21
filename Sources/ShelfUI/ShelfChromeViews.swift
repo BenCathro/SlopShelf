@@ -240,28 +240,45 @@ public struct ShelfShellView: View {
 
     private func floatingActivePill(badge: ShelfBadge, toolID: String?) -> some View {
         let badgeTool = model.allTools.first { $0.id == toolID }
-        return HStack(spacing: 8) {
-            if let badgeTool {
-                badgeTool.makeIconView(size: 12)
-            } else {
-                ShelfLogoView(size: 13)
+        let isRecording: Bool = {
+            if case .recording = badge { return true }
+            return false
+        }()
+        return ZStack(alignment: .bottom) {
+            HStack(spacing: 8) {
+                if let badgeTool {
+                    badgeTool.makeIconView(size: 12)
+                } else {
+                    ShelfLogoView(size: 13)
+                }
+                if case .recording(let text) = badge {
+                    Text(text)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                } else if case .live(let text) = badge {
+                    Text(text)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                } else {
+                    ShelfTabProgressBar(badge: badge)
+                }
+                if case .progress = badge {
+                    EmptyView()
+                } else {
+                    ShelfBadgeView(badge: badge)
+                }
             }
-            if case .live(let text) = badge {
-                Text(text)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-            } else {
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if isRecording {
                 ShelfTabProgressBar(badge: badge)
-            }
-            if case .progress = badge {
-                EmptyView()
-            } else {
-                ShelfBadgeView(badge: badge)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Open Shelf Chrome (Notch-Safe Header + Top Animated Picker & Notification Dots)
@@ -421,7 +438,7 @@ public struct ShelfShellView: View {
                         ForEach(pinned) { tool in
                             if hasRegularAndDev && tool.id == firstDevID {
                                 Capsule()
-                                    .fill(Color.orange.opacity(0.40))
+                                    .fill(ShelfTheme.slopprDevColor.opacity(0.45))
                                     .frame(width: 1.5, height: 28)
                             }
                             let selected = model.selectedToolID == tool.id
@@ -433,14 +450,14 @@ public struct ShelfShellView: View {
                                     ZStack {
                                         Circle()
                                             .fill(isDev
-                                                  ? Color.orange.opacity(selected ? 0.24 : 0.10)
+                                                  ? ShelfTheme.slopprDevColor.opacity(selected ? 0.28 : 0.14)
                                                   : Color.white.opacity(selected ? 0.20 : 0.08))
                                             .frame(width: 34, height: 34)
                                             .overlay(
                                                 Group {
                                                     if isDev {
                                                         Circle().stroke(
-                                                            Color.orange.opacity(selected ? 0.90 : 0.50),
+                                                            ShelfTheme.slopprDevColor.opacity(selected ? 0.95 : 0.58),
                                                             style: StrokeStyle(lineWidth: selected ? 1.3 : 1.0, dash: [3, 2])
                                                         )
                                                     } else {
@@ -457,15 +474,15 @@ public struct ShelfShellView: View {
                                         if isDev {
                                             Image(systemName: "hammer.fill")
                                                 .font(.system(size: 7.5, weight: .bold))
-                                                .foregroundColor(.black)
+                                                .foregroundColor(.white)
                                                 .frame(width: 13, height: 13)
-                                                .background(Circle().fill(Color.orange))
+                                                .background(Circle().fill(ShelfTheme.slopprDevColor))
                                                 .offset(x: 2, y: 2)
                                         }
                                     }
                                     Text(tool.manifest.name)
                                         .font(.system(size: 10, weight: selected ? .semibold : .medium))
-                                        .foregroundColor(selected ? .white : (isDev ? .orange.opacity(0.9) : .secondary))
+                                        .foregroundColor(selected ? .white : (isDev ? ShelfTheme.slopprDevColor.opacity(0.92) : .secondary))
                                         .lineLimit(1)
                                     ToolNotificationDot(tool: tool, isSelected: selected)
                                         .matchedGeometryEffect(id: tool.id, in: pickerNamespace)
@@ -474,8 +491,8 @@ public struct ShelfShellView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(ShelfPressStyle())
-                            .help(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
-                            .accessibilityLabel(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
+                            .help(toolStripTooltip(for: tool))
+                            .accessibilityLabel(toolStripTooltip(for: tool))
                         }
                     }
                     .padding(.horizontal, 18)
@@ -488,12 +505,11 @@ public struct ShelfShellView: View {
                     ForEach(pinned) { tool in
                         if hasRegularAndDev && tool.id == firstDevID {
                             Capsule()
-                                .fill(Color.orange.opacity(0.45))
+                                .fill(ShelfTheme.slopprDevColor.opacity(0.50))
                                 .frame(width: 1.5, height: 8)
                                 .padding(.horizontal, 3)
                         }
                         let selected = model.selectedToolID == tool.id
-                        let isDev = tool.manifest.isDevelopment
                         Button {
                             controller?.selectTool(id: tool.id, collapsePicker: true)
                         } label: {
@@ -503,14 +519,28 @@ public struct ShelfShellView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
-                        .accessibilityLabel(isDev ? "\(tool.manifest.name) (In Development)" : tool.manifest.name)
+                        .help(toolStripTooltip(for: tool))
+                        .accessibilityLabel(toolStripTooltip(for: tool))
                     }
                 }
                 .padding(.top, 2)
                 .padding(.bottom, 2)
                 .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    private func toolStripTooltip(for tool: ShelfTool) -> String {
+        let base = tool.manifest.isDevelopment ? "\(tool.manifest.name) (In Development)" : tool.manifest.name
+        guard let badge = tool.badge else { return base }
+        switch badge {
+        case .recording(let text): return "\(base) — \(text)"
+        case .progress(.some(let f)): return "\(base) — \(Int(min(max(f, 0), 1) * 100))%"
+        case .progress(.none): return "\(base) — Running"
+        case .ready: return "\(base) — Ready"
+        case .done: return "\(base) — Done"
+        case .failed: return "\(base) — Error"
+        case .live(let text): return "\(base) — \(text)"
         }
     }
 
@@ -565,7 +595,7 @@ public struct ShelfShellView: View {
                 if tool.manifest.isDevelopment {
                     VStack(spacing: 0) {
                         tool.makeView()
-                        devToolStatusBar(for: tool)
+                        DevToolStatusBarView(tool: tool)
                     }
                 } else {
                     tool.makeView()
@@ -591,71 +621,168 @@ public struct ShelfShellView: View {
         }
     }
 
-    private func devToolStatusBar(for tool: ShelfTool) -> some View {
-        let draftID = DropInTool.draftID(fromDevToolID: tool.id)
-        return HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Image(systemName: "hammer.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.orange)
-                Text("In Development · live draft")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(.orange)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
+}
 
-            Button {
-                if let dropIn = tool as? DropInTool {
-                    dropIn.reloadWebView()
+// MARK: - Sloppr Test Build Footer + General Notes -------------------------------
+
+private struct DevToolStatusBarView: View {
+    let tool: ShelfTool
+    @State private var generalNote = ""
+
+    private var draftID: String? {
+        DropInTool.draftID(fromDevToolID: tool.id)
+    }
+
+    var body: some View {
+        let hasNote = !generalNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "hammer.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(ShelfTheme.slopprDevColor)
+                    Text("Sloppr Test Build · live draft")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(ShelfTheme.slopprDevColor)
+                        .lineLimit(1)
                 }
-                tool.host?.reloadDropInTools()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 22, height: 20)
-                    .background(Capsule().fill(Color.white.opacity(0.10)))
+                Spacer(minLength: 4)
+
+                Button {
+                    if let dropIn = tool as? DropInTool {
+                        dropIn.reloadWebView()
+                    }
+                    tool.host?.reloadDropInTools()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .frame(width: 22, height: 20)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("Reload test tool")
+                .accessibilityLabel("Reload test tool")
+
+                if let draftID {
+                    Button {
+                        tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: false)
+                    } label: {
+                        Text("Checklist")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(Capsule().fill(ShelfTheme.slopprDevColor.opacity(0.38)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back to Sloppr testing checklist")
+
+                    Button {
+                        tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: true)
+                    } label: {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 22, height: 20)
+                            .background(
+                                Capsule().fill(
+                                    hasNote
+                                        ? ShelfTheme.slopprDevColor
+                                        : ShelfTheme.slopprDevColor.opacity(0.28)
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(hasNote ? "Send notes & fix in Sloppr" : "Edit / Fix in Sloppr")
+                    .accessibilityLabel("Edit / Fix in Sloppr")
+
+                    Button {
+                        tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop testing in shelf (keeps draft in Sloppr)")
+                    .accessibilityLabel("Stop testing in shelf")
+                }
             }
-            .buttonStyle(.plain)
-            .help("Reload development tool")
-            .accessibilityLabel("Reload development tool")
 
             if let draftID {
-                Button {
-                    tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: false)
-                } label: {
-                    Text("Sloppr")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8)
-                        .frame(height: 20)
-                        .background(Capsule().fill(Color.orange.opacity(0.28)))
-                }
-                .buttonStyle(.plain)
-                .help("Open this draft in Sloppr")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(ShelfTheme.slopprDevColor.opacity(0.9))
+                        Text("General Notes")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.8))
+                        Spacer()
+                        if hasNote {
+                            Button("Clear") {
+                                generalNote = ""
+                                DropInDevTestChecklistRegistry.setGeneralNote("", forDraftID: draftID)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .help("Clear general testing notes")
+                        }
+                    }
 
-                Button {
-                    tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
+                    TextField(
+                        "",
+                        text: Binding(
+                            get: { generalNote },
+                            set: { newVal in
+                                generalNote = newVal
+                                DropInDevTestChecklistRegistry.setGeneralNote(newVal, forDraftID: draftID)
+                            }
+                        ),
+                        prompt: Text("Jot down little issues or feature ideas while testing…").foregroundColor(.gray.opacity(0.8)),
+                        axis: .vertical
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundColor(.white)
+                    .lineLimit(2...4)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.24))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(ShelfTheme.slopprDevColor.opacity(0.28), lineWidth: 0.75)
+                    )
                 }
-                .buttonStyle(.plain)
-                .help("Stop testing in shelf (keeps draft in Sloppr)")
-                .accessibilityLabel("Stop testing in shelf")
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.10))
+        .padding(.vertical, 8)
+        .background(ShelfTheme.slopprDevColor.opacity(0.12))
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.orange.opacity(0.24)).frame(height: 0.75)
+            Rectangle().fill(ShelfTheme.slopprDevColor.opacity(0.28)).frame(height: 0.75)
         }
         .frame(width: tool.manifest.preferredSize.width)
+        .onAppear {
+            if let draftID {
+                generalNote = DropInDevTestChecklistRegistry.generalNote(forDraftID: draftID)
+            }
+        }
+        .onChange(of: tool.id) { _ in
+            if let draftID {
+                generalNote = DropInDevTestChecklistRegistry.generalNote(forDraftID: draftID)
+            } else {
+                generalNote = ""
+            }
+        }
     }
 }
 
@@ -673,13 +800,14 @@ private struct ToolNotificationDot: View {
 
     private var dotColor: Color {
         switch tool.badge {
+        case .recording: return Color(red: 1, green: 0.27, blue: 0.23)
         case .failed: return .red
         case .progress: return .blue
         case .done, .ready: return .green
         case .live: return tool.manifest.accent.color
         case nil:
             if isDev {
-                return Color.orange.opacity(isSelected ? 1.0 : 0.85)
+                return ShelfTheme.slopprDevColor.opacity(isSelected ? 1.0 : 0.88)
             }
             return Color.white.opacity(isSelected ? 0.95 : 0.30)
         }
@@ -695,7 +823,7 @@ private struct ToolNotificationDot: View {
             if isDev {
                 Circle()
                     .stroke(
-                        Color.orange.opacity(isSelected ? 0.95 : 0.58),
+                        ShelfTheme.slopprDevColor.opacity(isSelected ? 0.95 : 0.65),
                         style: StrokeStyle(lineWidth: 1, dash: [2, 1.5])
                     )
                     .frame(width: 10, height: 10)
@@ -1185,10 +1313,10 @@ public struct ToolLibraryView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "hammer.fill")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.orange)
-                            Text("In Development")
+                                .foregroundColor(ShelfTheme.slopprDevColor)
+                            Text("Sloppr Test Builds")
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(.orange)
+                                .foregroundColor(ShelfTheme.slopprDevColor)
                         }
                         Spacer()
                         Text("Pinned to end of shelf")
@@ -1202,13 +1330,13 @@ public struct ToolLibraryView: View {
                         HStack(spacing: 9) {
                             Image(systemName: "hammer.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.orange)
+                                .foregroundColor(ShelfTheme.slopprDevColor)
                                 .frame(width: 20, height: 24)
-                                .help("In development — stays at the end of your shelf while testing")
+                                .help("Sloppr test build — stays at the end of your shelf while testing")
 
                             tool.makeIconView(size: 15)
                                 .frame(width: 28, height: 28)
-                                .background(Circle().fill(Color.orange.opacity(0.16)))
+                                .background(Circle().fill(ShelfTheme.slopprDevColor.opacity(0.18)))
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -1244,11 +1372,11 @@ public struct ToolLibraryView: View {
                         .padding(.vertical, 7)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.orange.opacity(0.08))
+                                .fill(ShelfTheme.slopprDevColor.opacity(0.10))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.orange.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .stroke(ShelfTheme.slopprDevColor.opacity(0.40), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         )
                         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .onTapGesture { onSelectTool(tool.id) }
@@ -1384,7 +1512,7 @@ public struct ShelfSettingsView: View {
                             ForEach(Array(pinned.enumerated()), id: \.element.id) { idx, t in
                                 if hasRegularAndDev && t.id == firstDevID {
                                     Capsule()
-                                        .fill(Color.orange.opacity(0.45))
+                                        .fill(ShelfTheme.slopprDevColor.opacity(0.50))
                                         .frame(width: 1.5, height: 8)
                                         .padding(.horizontal, 3)
                                 }

@@ -329,7 +329,13 @@ public struct ShelfMaturityBadge: View {
     }
 }
 
-/// Amber capsule indicating a Sloppr draft mounted live on the shelf while in development.
+/// Purple Sloppr accent colour used for in-development / in-test tools mounted from Sloppr.
+/// Distinct from blue (running), white/grey (idle), red (error), and green (done/ready).
+public extension ShelfTheme {
+    static let slopprDevColor = Color.purple
+}
+
+/// Sloppr-purple capsule indicating a draft mounted live on the shelf while testing.
 public struct ShelfDevBadge: View {
     public var compact: Bool
 
@@ -338,16 +344,16 @@ public struct ShelfDevBadge: View {
     }
 
     public var body: some View {
-        Text(compact ? "DEV" : "In Dev")
+        Text(compact ? "TEST" : "In Test")
             .font(.system(size: compact ? 8.5 : 9.5, weight: .bold, design: compact ? .monospaced : .default))
-            .foregroundColor(.orange)
+            .foregroundColor(ShelfTheme.slopprDevColor)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, compact ? 4.5 : 6)
             .padding(.vertical, compact ? 1 : 1.5)
-            .background(Capsule().fill(Color.orange.opacity(0.20)))
-            .overlay(Capsule().stroke(Color.orange.opacity(0.40), lineWidth: 0.6))
-            .help("In Development — live draft mounted from Sloppr")
+            .background(Capsule().fill(ShelfTheme.slopprDevColor.opacity(0.22)))
+            .overlay(Capsule().stroke(ShelfTheme.slopprDevColor.opacity(0.45), lineWidth: 0.6))
+            .help("Sloppr Test Build — live draft mounted for testing")
     }
 }
 
@@ -630,6 +636,16 @@ public struct ShelfBadgeView: View {
 
     public var body: some View {
         switch badge {
+        case .recording:
+            TimelineView(.animation(minimumInterval: 1 / 20)) { t in
+                let pulse = 0.55 + 0.45 * ((sin(t.date.timeIntervalSinceReferenceDate * 4.2) + 1) / 2)
+                Circle()
+                    .fill(Color(red: 1, green: 0.27, blue: 0.23))
+                    .frame(width: 9, height: 9)
+                    .opacity(pulse)
+                    .shadow(color: Color(red: 1, green: 0.23, blue: 0.19).opacity(0.75 * pulse), radius: 4)
+            }
+            .frame(width: 14, height: 14)
         case .progress(let f):
             ZStack {
                 Circle().stroke(Color.white.opacity(0.25), lineWidth: 2.5)
@@ -661,23 +677,50 @@ public struct ShelfTabProgressBar: View {
         GeometryReader { g in
             let w = g.size.width
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.22))
                 switch badge {
+                case .recording:
+                    Capsule().fill(Color(red: 1, green: 0.23, blue: 0.19).opacity(0.20))
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { t in
+                        let phase = (sin(t.date.timeIntervalSinceReferenceDate * 2.15) + 1) / 2
+                        let beamW = max(w * 0.36, 18)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 1, green: 0.23, blue: 0.19).opacity(0.0),
+                                        Color(red: 1, green: 0.27, blue: 0.23).opacity(0.65),
+                                        Color(red: 1, green: 0.37, blue: 0.34),
+                                        Color(red: 1, green: 0.27, blue: 0.23).opacity(0.65),
+                                        Color(red: 1, green: 0.23, blue: 0.19).opacity(0.0)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: beamW)
+                            .shadow(color: Color(red: 1, green: 0.23, blue: 0.19).opacity(0.85), radius: 3)
+                            .offset(x: (w - beamW) * CGFloat(phase))
+                    }
                 case .progress(.some(let f)):
+                    Capsule().fill(Color.white.opacity(0.22))
                     Capsule()
                         .fill(Color.blue)
                         .frame(width: max(w * CGFloat(min(max(f, 0), 1)), 3))
                         .animation(.linear(duration: 0.25), value: f)
                 case .progress(.none):
+                    Capsule().fill(Color.white.opacity(0.22))
                     TimelineView(.animation(minimumInterval: 1 / 30)) { t in
                         let x = (sin(t.date.timeIntervalSinceReferenceDate * 2.6) + 1) / 2
                         Capsule().fill(Color.blue).frame(width: w * 0.3).offset(x: w * 0.7 * CGFloat(x))
                     }
                 case .ready, .live:
+                    Capsule().fill(Color.white.opacity(0.22))
                     Capsule().fill(Color.blue)
                 case .done:
+                    Capsule().fill(Color.white.opacity(0.22))
                     Capsule().fill(Color.green)
                 case .failed:
+                    Capsule().fill(Color.white.opacity(0.22))
                     Capsule().fill(Color.red)
                 }
             }

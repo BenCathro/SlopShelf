@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import CoreGraphics
 import Darwin
 import Foundation
 import ServiceManagement
@@ -10,6 +12,8 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
     case appManagement
     case filesAndFolders
     case automation
+    case screenRecording
+    case microphone
 
     public var id: String { rawValue }
 
@@ -19,6 +23,8 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
         case .appManagement: return "App Management"
         case .filesAndFolders: return "Files & Folders"
         case .automation: return "Automation"
+        case .screenRecording: return "Screen Recording"
+        case .microphone: return "Microphone"
         }
     }
 
@@ -28,6 +34,8 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
         case .appManagement: return "app.badge.checkmark"
         case .filesAndFolders: return "folder.badge.person.crop"
         case .automation: return "gearshape.2"
+        case .screenRecording: return "rectangle.dashed.badge.record"
+        case .microphone: return "mic.fill"
         }
     }
 
@@ -42,13 +50,22 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
             raw = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
         case .automation:
             raw = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+        case .screenRecording:
+            raw = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case .microphone:
+            raw = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
         return URL(string: raw)!
     }
 
     /// True when macOS allows silent live probing without popping a system dialog.
     public var supportsLiveProbe: Bool {
-        self == .fullDiskAccess
+        switch self {
+        case .fullDiskAccess, .screenRecording, .microphone:
+            return true
+        case .appManagement, .filesAndFolders, .automation:
+            return false
+        }
     }
 
     /// Plain-English overview explaining why Slop Shelf generally requests this permission.
@@ -62,6 +79,10 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
             return "Files & Folders is a child permission of Full Disk Access. It lets \(ShelfConfig.appName) read and save files inside protected folders like Desktop, Documents, and Downloads. Check the tool list below for exact per-tool details."
         case .automation:
             return "\(ShelfConfig.appName) uses Automation so tools can coordinate with other installed apps via macOS Apple Events. Check the tool list below for exact per-tool details."
+        case .screenRecording:
+            return "\(ShelfConfig.appName) uses Screen Recording so screen capture and system-audio tools can record displays, windows, or regions. Check the tool list below for exact per-tool details."
+        case .microphone:
+            return "\(ShelfConfig.appName) uses Microphone access so audio and recording tools can capture voice input and monitor live mic levels. Check the tool list below for exact per-tool details."
         }
     }
 
@@ -78,6 +99,10 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
             return "macOS only adds Desktop, Documents, and Downloads toggles to System Settings after \"\(app)\" requests access to them (or when Full Disk Access is enabled). Click Grant to trigger macOS's folder prompts, or open System Settings if you previously denied them."
         case .automation:
             return "In System Settings → Privacy & Security → Automation, expand \"\(app)\" and allow the target app (macOS grants permissions to \(app) as a whole\(toolSuffix))."
+        case .screenRecording:
+            return "In System Settings → Privacy & Security → Screen & System Audio Recording, turn on \"\(app)\" (macOS grants permissions to \(app) as a whole\(toolSuffix)). You may need to relaunch \(app) once enabled."
+        case .microphone:
+            return "In System Settings → Privacy & Security → Microphone, turn on \"\(app)\" (macOS grants permissions to \(app) as a whole\(toolSuffix))."
         }
     }
 }
@@ -170,6 +195,24 @@ public enum ShelfPermissions {
             case .refused: return .userRefused
             case nil: return .notGranted
             }
+
+        case .screenRecording:
+            if CGPreflightScreenCaptureAccess() {
+                return .granted
+            }
+            return storedDecision(for: .screenRecording) == .refused ? .userRefused : .notGranted
+
+        case .microphone:
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized:
+                return .granted
+            case .denied, .restricted:
+                return .userRefused
+            case .notDetermined:
+                return storedDecision(for: .microphone) == .refused ? .userRefused : .notGranted
+            @unknown default:
+                return .notGranted
+            }
         }
     }
 
@@ -250,6 +293,32 @@ public enum ShelfPermissions {
     @MainActor
     public static func openSystemSettings(for kind: ShelfPermissionKind) {
         NSWorkspace.shared.open(kind.settingsURL)
+    }
+
+    /// Triggers macOS's native consent prompt when applicable (Microphone if not yet determined, Screen Recording registration).
+    /// Returns true if a native prompt was presented directly (no need to jump straight to System Settings).
+    @MainActor
+    public static func requestDirectPromptIfAvailable(for kind: ShelfPermissionKind, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        switch kind {
+        case .microphone:
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    Task { @MainActor in
+                        if granted { markGranted(.microphone) } else { markRefused(.microphone) }
+                        completion(granted)
+                    }
+                }
+                return true
+            }
+            return false
+        case .screenRecording:
+            if !CGPreflightScreenCaptureAccess() {
+                CGRequestScreenCaptureAccess()
+            }
+            return false
+        default:
+            return false
+        }
     }
 
     public static var currentAppURL: URL {

@@ -72,6 +72,160 @@ public enum DropInDevShelfRegistry {
     }
 }
 
+/// Per-item testing verdict for a Sloppr draft checklist check.
+public enum DraftTestItemStatus: String, Codable, Equatable, Sendable {
+    case untested
+    case passed
+    case failed
+}
+
+/// Stored pass/fail state and optional failure explanation for a single checklist item.
+public struct DraftTestItemResult: Codable, Equatable, Sendable {
+    public var status: DraftTestItemStatus
+    public var note: String
+
+    public init(status: DraftTestItemStatus = .untested, note: String = "") {
+        self.status = status
+        self.note = note
+    }
+}
+
+/// Persists per-draft guided testing progress (pass/fail verdicts and failure explanations).
+@MainActor
+public enum DropInDevTestChecklistRegistry {
+    private static let resultsKey = "slopper.draftTestResultsV2"
+    private static let startedKey = "slopper.draftTestStartedIDs"
+    private static let generalNotesKey = "slopper.draftTestGeneralNotes"
+
+    private static func loadAll() -> [String: [String: DraftTestItemResult]] {
+        guard let data = UserDefaults.standard.data(forKey: resultsKey),
+              let decoded = try? JSONDecoder().decode([String: [String: DraftTestItemResult]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func saveAll(_ map: [String: [String: DraftTestItemResult]]) {
+        if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: resultsKey)
+        }
+    }
+
+    private static func loadGeneralNotes() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: generalNotesKey) as? [String: String] ?? [:]
+    }
+
+    public static func generalNote(forDraftID draftID: String) -> String {
+        loadGeneralNotes()[draftID] ?? ""
+    }
+
+    public static func allGeneralNotesMap() -> [String: String] {
+        loadGeneralNotes()
+    }
+
+    public static func setGeneralNote(_ note: String, forDraftID draftID: String) {
+        var map = loadGeneralNotes()
+        if note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            map.removeValue(forKey: draftID)
+        } else {
+            map[draftID] = note
+        }
+        UserDefaults.standard.set(map, forKey: generalNotesKey)
+    }
+
+    public static var startedDraftIDs: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: startedKey) ?? [])
+    }
+
+    public static func hasStartedTesting(_ draftID: String) -> Bool {
+        startedDraftIDs.contains(draftID)
+    }
+
+    public static func markStartedTesting(_ draftID: String) {
+        var set = startedDraftIDs
+        if set.insert(draftID).inserted {
+            UserDefaults.standard.set(Array(set), forKey: startedKey)
+        }
+    }
+
+    public static func results(forDraftID draftID: String) -> [String: DraftTestItemResult] {
+        loadAll()[draftID] ?? [:]
+    }
+
+    public static func allResultsMap() -> [String: [String: DraftTestItemResult]] {
+        loadAll()
+    }
+
+    @discardableResult
+    public static func setStatus(
+        _ status: DraftTestItemStatus,
+        for item: String,
+        draftID: String
+    ) -> [String: DraftTestItemResult] {
+        var map = loadAll()
+        var draftMap = map[draftID] ?? [:]
+        var entry = draftMap[item] ?? DraftTestItemResult()
+        entry.status = status
+        if status == .untested && entry.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draftMap.removeValue(forKey: item)
+        } else {
+            draftMap[item] = entry
+        }
+        map[draftID] = draftMap
+        saveAll(map)
+        return draftMap
+    }
+
+    @discardableResult
+    public static func setNote(
+        _ note: String,
+        for item: String,
+        draftID: String
+    ) -> [String: DraftTestItemResult] {
+        var map = loadAll()
+        var draftMap = map[draftID] ?? [:]
+        var entry = draftMap[item] ?? DraftTestItemResult(status: .failed, note: "")
+        entry.note = note
+        draftMap[item] = entry
+        map[draftID] = draftMap
+        saveAll(map)
+        return draftMap
+    }
+
+    public static func clear(draftID: String) {
+        var map = loadAll()
+        if map.removeValue(forKey: draftID) != nil {
+            saveAll(map)
+        }
+        var notes = loadGeneralNotes()
+        if notes.removeValue(forKey: draftID) != nil {
+            UserDefaults.standard.set(notes, forKey: generalNotesKey)
+        }
+        var started = startedDraftIDs
+        if started.remove(draftID) != nil {
+            UserDefaults.standard.set(Array(started), forKey: startedKey)
+        }
+    }
+
+    public static func prune(existingDraftFolderIDs: Set<String>) {
+        let map = loadAll()
+        let keptMap = map.filter { existingDraftFolderIDs.contains($0.key) }
+        if keptMap.count != map.count {
+            saveAll(keptMap)
+        }
+        let notes = loadGeneralNotes()
+        let keptNotes = notes.filter { existingDraftFolderIDs.contains($0.key) }
+        if keptNotes.count != notes.count {
+            UserDefaults.standard.set(keptNotes, forKey: generalNotesKey)
+        }
+        let started = startedDraftIDs
+        let keptStarted = started.intersection(existingDraftFolderIDs)
+        if keptStarted.count != started.count {
+            UserDefaults.standard.set(Array(keptStarted), forKey: startedKey)
+        }
+    }
+}
+
 // MARK: - Automatic Pre-Edit Rollback Snapshots ----------------------------------
 
 public struct ToolSnapshot: Identifiable, Equatable, Sendable {

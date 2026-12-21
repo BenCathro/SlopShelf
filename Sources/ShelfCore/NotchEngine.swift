@@ -526,7 +526,7 @@ public final class NotchController: NSObject {
         model.onBadgeChanged = { [weak self] in self?.badgeDidChange() }
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(rebuild), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        nc.addObserver(self, selector: #selector(screenParametersDidChange), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         nc.addObserver(self, selector: #selector(menuBegan), name: NSMenu.didBeginTrackingNotification, object: nil)
         nc.addObserver(self, selector: #selector(menuEnded), name: NSMenu.didEndTrackingNotification, object: nil)
         nc.addObserver(self, selector: #selector(resignedKey(_:)), name: NSWindow.didResignKeyNotification, object: nil)
@@ -566,6 +566,40 @@ public final class NotchController: NSObject {
 
     // MARK: - Display Setup
 
+    private struct ScreenGeometryKey: Equatable {
+        let displayID: UInt32
+        let frame: NSRect
+        let visibleFrame: NSRect
+        let safeTop: CGFloat
+    }
+
+    private var lastScreenGeometry: [ScreenGeometryKey] = []
+
+    private func currentTargetScreenGeometry() -> [ScreenGeometryKey] {
+        let all = NSScreen.screens
+        let notched = all.filter { $0.safeAreaInsets.top > 0 }
+        let targets = model.nonNotchEnabled || notched.isEmpty ? all : notched
+        return targets.map { s in
+            let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            return ScreenGeometryKey(
+                displayID: id,
+                frame: s.frame,
+                visibleFrame: s.visibleFrame,
+                safeTop: s.safeAreaInsets.top
+            )
+        }
+    }
+
+    @objc private func screenParametersDidChange() {
+        let geom = currentTargetScreenGeometry()
+        // Pure display refresh-rate / color-profile changes keep identical screen frames & notch geometry.
+        // Skip tearing down panels so active tools (e.g. screen recorders locking display Hz) stay intact!
+        if !panels.isEmpty && geom == lastScreenGeometry {
+            return
+        }
+        rebuild()
+    }
+
     @objc public func rebuild() {
         closeNow()
         hideNudges()
@@ -574,6 +608,7 @@ public final class NotchController: NSObject {
         let all = NSScreen.screens
         let notched = all.filter { $0.safeAreaInsets.top > 0 }
         let targets = model.nonNotchEnabled || notched.isEmpty ? all : notched
+        lastScreenGeometry = currentTargetScreenGeometry()
 
         panels = targets.map(makePanel)
         for p in panels {
@@ -842,18 +877,7 @@ public final class NotchController: NSObject {
     }
 
     public func open(on panel: NotchPanel? = nil, toolID: String? = nil, systemPane: ShelfSystemPane? = nil, byHand: Bool, notify: Bool = true) {
-        if let pane = systemPane {
-            model.activeSystemPane = pane
-        } else if let toolID {
-            model.selectTool(id: toolID)
-        } else if openPanel == nil && model.activeSystemPane == nil {
-            // Smart context switch only when returning to a tool (never hijack an open Settings / Manager / Feedback screen)
-            if let clipTool = model.checkClipboardAutoSwitch() {
-                model.selectTool(id: clipTool.id)
-            } else if let badgeToolID = model.activeBadgeToolID {
-                model.selectTool(id: badgeToolID)
-            }
-        }
+        model.prepareSelectionForOpen(toolID: toolID, systemPane: systemPane, wasAlreadyOpen: openPanel != nil)
 
         let mouse = NSEvent.mouseLocation
         guard let p = panel ?? openPanel ?? panels.first(where: { $0.hostScreen.frame.contains(mouse) }) ?? panels.first else {
@@ -940,11 +964,15 @@ public final class NotchController: NSObject {
 
     public func toggleToolPicker() {
         guard model.pinnedEnabledTools.count > 1 || model.activeSystemPane != nil else { return }
-        if model.activeSystemPane != nil {
+        let returningToTool = model.activeSystemPane != nil
+        if returningToTool {
             model.activeSystemPane = nil
         }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
             model.toolPickerOpen.toggle()
+        }
+        if returningToTool {
+            model.activeTool?.opened(byHand: false)
         }
         if let p = openPanel { fit(p) }
     }

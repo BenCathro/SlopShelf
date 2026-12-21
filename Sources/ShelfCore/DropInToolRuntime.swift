@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 // MARK: - Drop-in Tool Manifest (`tool.json`) ------------------------------------
@@ -8,10 +9,45 @@ import WebKit
 public struct DropInField: Codable, Identifiable, Sendable, Equatable {
     public let id: String
     public let label: String
-    public let type: String          // "text" | "toggle" | "picker"
+    public let type: String          // "text" | "toggle" | "picker" | "folder"
     public let placeholder: String?
     public let options: [String]?
     public let defaultValue: String?
+
+    public init(
+        id: String,
+        label: String,
+        type: String,
+        placeholder: String? = nil,
+        options: [String]? = nil,
+        defaultValue: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.type = type
+        self.placeholder = placeholder
+        self.options = options
+        self.defaultValue = defaultValue
+    }
+}
+
+public struct DropInPermission: Codable, Sendable, Equatable {
+    public let kind: ShelfPermissionKind
+    public let reason: String
+    public let withoutPermission: String?
+    public let optional: Bool?
+
+    public init(
+        kind: ShelfPermissionKind,
+        reason: String,
+        withoutPermission: String? = nil,
+        optional: Bool? = nil
+    ) {
+        self.kind = kind
+        self.reason = reason
+        self.withoutPermission = withoutPermission
+        self.optional = optional
+    }
 }
 
 public struct DropInManifest: Codable, Sendable, Equatable {
@@ -32,8 +68,56 @@ public struct DropInManifest: Codable, Sendable, Equatable {
     public let accepts: [String]?    // ["files", "urls", "text"]
     public let fileExtensions: [String]?
     public let fields: [DropInField]?
+    public let settings: [DropInField]?
+    public let permissions: [DropInPermission]?
     public let actionTitle: String?
     public let preferredHeight: Double?
+
+    public init(
+        id: String,
+        name: String,
+        version: String,
+        tagline: String,
+        details: String? = nil,
+        symbol: String,
+        category: ShelfCategory? = nil,
+        accent: ShelfAccent? = nil,
+        preferredSize: ShelfSizeClass? = nil,
+        personal: Bool? = nil,
+        kind: String,
+        entrypoint: String,
+        interpreter: String? = nil,
+        interpreterArgs: [String]? = nil,
+        accepts: [String]? = nil,
+        fileExtensions: [String]? = nil,
+        fields: [DropInField]? = nil,
+        settings: [DropInField]? = nil,
+        permissions: [DropInPermission]? = nil,
+        actionTitle: String? = nil,
+        preferredHeight: Double? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.version = version
+        self.tagline = tagline
+        self.details = details
+        self.symbol = symbol
+        self.category = category
+        self.accent = accent
+        self.preferredSize = preferredSize
+        self.personal = personal
+        self.kind = kind
+        self.entrypoint = entrypoint
+        self.interpreter = interpreter
+        self.interpreterArgs = interpreterArgs
+        self.accepts = accepts
+        self.fileExtensions = fileExtensions
+        self.fields = fields
+        self.settings = settings
+        self.permissions = permissions
+        self.actionTitle = actionTitle
+        self.preferredHeight = preferredHeight
+    }
 }
 
 // MARK: - Remote GitHub Tool Registry (`registry.json`) --------------------------
@@ -241,7 +325,11 @@ public final class DropInTool: ShelfTool {
     public let isDevelopment: Bool
     public let draftID: String?
 
+    private let store: ShelfStore
+    private static let extraSettingKeysStoreKey = "setting.__extraKeys"
+
     @Published public var fieldValues: [String: String] = [:]
+    @Published public var settingValues: [String: String] = [:]
     @Published public var droppedFiles: [URL] = []
     @Published public var droppedText: String = ""
     @Published public var running = false
@@ -251,9 +339,14 @@ public final class DropInTool: ShelfTool {
     @Published public var resultFile: URL?
     @Published public var errorText = ""
     @Published public var webErrorText = ""
+    @Published public var webHeight: CGFloat
+    @Published public var webKeepsOpen = false
     @Published public var reloadToken = UUID()
 
     private var runTask: Task<Void, Never>?
+    private var activeWebTasks: [String: Task<Void, Never>] = [:]
+    private weak var folderPicker: NSOpenPanel?
+    fileprivate var webScriptDispatcher: ((String) -> Void)?
 
     public init(
         definition: DropInManifest,
@@ -266,6 +359,8 @@ public final class DropInTool: ShelfTool {
         self.folderURL = folderURL
         self.graduatedToStore = graduatedToStore
         self.isDevelopment = isDevelopment
+        self.store = ShelfStore(toolID: definition.id)
+        self.webHeight = Self.clampedWebHeight(CGFloat(definition.preferredHeight ?? 240))
         let resolvedDraftID = isDevelopment ? (draftID ?? definition.id) : nil
         self.draftID = resolvedDraftID
         let runtimeID = resolvedDraftID.map(Self.devToolID(forDraftID:)) ?? definition.id
@@ -289,11 +384,79 @@ public final class DropInTool: ShelfTool {
         for f in definition.fields ?? [] {
             fieldValues[f.id] = f.defaultValue ?? ""
         }
+        loadPersistedSettings()
+    }
+
+    public static func clampedWebHeight(_ raw: CGFloat) -> CGFloat {
+        min(max(raw.isFinite ? raw : 240, 120), 640)
+    }
+
+    private func loadPersistedSettings() {
+        var loaded: [String: String] = [:]
+        for s in definition.settings ?? [] {
+            if let saved = store.string("setting.\(s.id)") {
+                loaded[s.id] = saved
+            } else {
+                loaded[s.id] = s.defaultValue ?? ""
+            }
+        }
+        if let rawKeys = store.string(Self.extraSettingKeysStoreKey),
+           let data = rawKeys.data(using: .utf8),
+           let extraKeys = try? JSONDecoder().decode([String].self, from: data) {
+            for key in extraKeys where loaded[key] == nil {
+                if let saved = store.string("setting.\(key)") {
+                    loaded[key] = saved
+                }
+            }
+        }
+        settingValues = loaded
+    }
+
+    /// Updates a tool setting, persists it in `ShelfStore`, and notifies any live WebView immediately.
+    public func setSetting(_ id: String, value: String) {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return }
+        settingValues[trimmedID] = value
+        store.set(value, for: "setting.\(trimmedID)")
+
+        let declaredIDs = Set((definition.settings ?? []).map(\.id))
+        if !declaredIDs.contains(trimmedID) {
+            var extraKeys: [String] = []
+            if let raw = store.string(Self.extraSettingKeysStoreKey),
+               let data = raw.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([String].self, from: data) {
+                extraKeys = decoded
+            }
+            if !extraKeys.contains(trimmedID) {
+                extraKeys.append(trimmedID)
+                if let encoded = try? JSONEncoder().encode(extraKeys),
+                   let str = String(data: encoded, encoding: .utf8) {
+                    store.set(str, for: Self.extraSettingKeysStoreKey)
+                }
+            }
+        }
+        dispatchWebEvent(name: "slopshelf:settings", payload: settingValues)
     }
 
     public func reloadWebView() {
+        cancelAllWebProcesses()
         webErrorText = ""
+        webKeepsOpen = false
+        badge = nil
+        menuBarTitle = nil
+        host?.updateMenuBarSummary()
         reloadToken = UUID()
+    }
+
+    public override var permissionRequirements: [ShelfPermissionRequirement] {
+        (definition.permissions ?? []).map { p in
+            ShelfPermissionRequirement(
+                kind: p.kind,
+                reason: p.reason,
+                withoutPermission: p.withoutPermission ?? "",
+                optional: p.optional ?? false
+            )
+        }
     }
 
     public override func makeIconView(size: CGFloat) -> AnyView {
@@ -346,18 +509,34 @@ public final class DropInTool: ShelfTool {
         ))
     }
 
-    public override var hasActiveWork: Bool { running }
-    public override var keepsOpen: Bool { !droppedFiles.isEmpty || !droppedText.isEmpty }
+    public override var hasActiveWork: Bool { running || !activeWebTasks.isEmpty }
+    public override var keepsOpen: Bool { webKeepsOpen || !droppedFiles.isEmpty || !droppedText.isEmpty }
 
     public override func opened(byHand: Bool) {
-        if badge == .done { badge = nil }
+        if badge == .done || badge == .ready || badge == .failed { badge = nil }
+        dispatchWebEvent(name: "slopshelf:lifecycle", payload: ["event": "opened", "byHand": byHand])
+    }
+
+    public override func closed() {
+        dispatchWebEvent(name: "slopshelf:lifecycle", payload: ["event": "closed"])
     }
 
     public override func cancelAllWork() {
         runTask?.cancel()
         runTask = nil
         running = false
+        cancelAllWebProcesses()
+        webKeepsOpen = false
         badge = nil
+        menuBarTitle = nil
+        host?.updateMenuBarSummary()
+    }
+
+    private func cancelAllWebProcesses() {
+        for task in activeWebTasks.values {
+            task.cancel()
+        }
+        activeWebTasks.removeAll()
     }
 
     public func clearError() {
@@ -394,13 +573,585 @@ public final class DropInTool: ShelfTool {
         switch input {
         case .files(let urls):
             droppedFiles = urls
-            return true
         case .webURL(let url):
             droppedText = url.absoluteString
-            return true
         case .text(let s):
             droppedText = s
-            return true
+        }
+        dispatchWebEvent(name: "slopshelf:input", payload: currentInputPayload())
+        return true
+    }
+
+    /// Resolves a relative script/executable inside `folderURL`, strictly rejecting path traversal or external paths.
+    public func resolveToolExecutable(relativePath: String) throws -> (executable: URL, prefixArgs: [String]) {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ShelfError("Script path cannot be empty.")
+        }
+        guard !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") else {
+            throw ShelfError("Script path must be relative to the tool folder.")
+        }
+        let rootPath = folderURL.standardizedFileURL.path
+        let candidate = folderURL.appendingPathComponent(trimmed).standardizedFileURL
+        guard candidate.path.hasPrefix(rootPath + "/") else {
+            throw ShelfError("Script path escapes the tool folder.")
+        }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: candidate.path) else {
+            throw ShelfError("Script '\(trimmed)' not found in tool folder.")
+        }
+        if fm.isExecutableFile(atPath: candidate.path) {
+            return (candidate, [])
+        }
+        switch candidate.pathExtension.lowercased() {
+        case "py":
+            return (URL(fileURLWithPath: "/usr/bin/env"), ["python3", candidate.path])
+        case "sh", "zsh":
+            return (URL(fileURLWithPath: "/bin/zsh"), [candidate.path])
+        default:
+            throw ShelfError("Script '\(trimmed)' is not executable (run chmod +x or use .py / .sh / .zsh).")
+        }
+    }
+
+    public func currentInputPayload() -> [String: Any] {
+        [
+            "files": droppedFiles.map(\.path),
+            "text": droppedText
+        ]
+    }
+
+    public func toolEnvironment(extra: [String: String] = [:]) -> [String: String] {
+        var env: [String: String] = [
+            "SLOP_TOOL_DIR": folderURL.path,
+            "SLOP_TOOL_ID": definition.id
+        ]
+        for (k, v) in settingValues {
+            env["SLOP_SETTING_\(k.uppercased())"] = v
+        }
+        if let json = try? JSONSerialization.data(withJSONObject: settingValues),
+           let str = String(data: json, encoding: .utf8) {
+            env["SLOP_SETTINGS_JSON"] = str
+        }
+        for (k, v) in fieldValues {
+            env["SLOP_FIELD_\(k.uppercased())"] = v
+        }
+        if let json = try? JSONSerialization.data(withJSONObject: currentInputPayload()),
+           let str = String(data: json, encoding: .utf8) {
+            env["SLOP_INPUT_JSON"] = str
+        }
+        for (k, v) in extra {
+            env[k] = v
+        }
+        return env
+    }
+
+    public func pickFolder(prompt: String? = nil, message: String? = nil, initialPath: String? = nil, completion: @escaping @MainActor (String?) -> Void) {
+        if let existing = folderPicker {
+            existing.makeKeyAndOrderFront(nil)
+            completion(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = (prompt?.isEmpty == false) ? prompt! : "Choose"
+        if let message, !message.isEmpty { panel.message = message }
+        if let initialPath, !initialPath.isEmpty {
+            let expanded = (initialPath as NSString).expandingTildeInPath
+            if FileManager.default.fileExists(atPath: expanded) {
+                panel.directoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+
+        folderPicker = panel
+        host?.setHold(true)
+        if let n = host?.activePanelWindow, let screen = host?.activeHostScreen {
+            panel.level = NSWindow.Level(rawValue: n.level.rawValue + 1)
+            let f = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.midY - panel.frame.height / 2))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] resp in
+            Task { @MainActor in
+                guard let self else { return }
+                self.folderPicker = nil
+                self.host?.releaseHold(for: 1.5)
+                if resp == .OK, let url = panel.url {
+                    completion(url.path)
+                } else {
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    fileprivate func dispatchWebEvent(name: String, payload: Any) {
+        guard definition.kind == "web", let dispatcher = webScriptDispatcher else { return }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: data, encoding: .utf8),
+              let nameData = try? JSONEncoder().encode(name),
+              let nameJSON = String(data: nameData, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent(\(nameJSON), { detail: \(jsonStr) }));"
+        dispatcher(js)
+    }
+
+    fileprivate func resolveWebRequest(reqId: String, ok: Bool, payload: Any) {
+        guard let dispatcher = webScriptDispatcher else { return }
+        guard let idData = try? JSONEncoder().encode(reqId),
+              let idJSON = String(data: idData, encoding: .utf8) else { return }
+        let payloadJSON: String
+        if payload is NSNull {
+            payloadJSON = "null"
+        } else if let b = payload as? Bool {
+            payloadJSON = b ? "true" : "false"
+        } else if let s = payload as? String,
+                  let d = try? JSONEncoder().encode(s),
+                  let j = String(data: d, encoding: .utf8) {
+            payloadJSON = j
+        } else if JSONSerialization.isValidJSONObject(payload),
+                  let d = try? JSONSerialization.data(withJSONObject: payload),
+                  let j = String(data: d, encoding: .utf8) {
+            payloadJSON = j
+        } else {
+            payloadJSON = "null"
+        }
+        dispatcher("window.__slopResolve && window.__slopResolve(\(idJSON), \(ok ? "true" : "false"), \(payloadJSON));")
+    }
+
+    fileprivate func applyWebBadge(_ dict: [String: Any]?) {
+        guard let dict, let type = dict["type"] as? String else {
+            badge = nil
+            return
+        }
+        switch type {
+        case "recording":
+            let text = (dict["text"] as? String ?? "REC").trimmingCharacters(in: .whitespacesAndNewlines)
+            badge = .recording(String((text.isEmpty ? "REC" : text).prefix(24)))
+        case "live":
+            let text = (dict["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            badge = text.isEmpty ? nil : .live(String(text.prefix(24)))
+        case "progress":
+            if let v = dict["value"] as? Double {
+                badge = .progress(min(max(v, 0), 1))
+            } else {
+                badge = .progress(nil)
+            }
+        case "ready": badge = .ready
+        case "done": badge = .done
+        case "failed": badge = .failed
+        default: badge = nil
+        }
+    }
+
+    private func existingFileURLs(from raw: Any?) -> [URL] {
+        var paths: [String] = []
+        if let s = raw as? String, !s.isEmpty {
+            paths = [s]
+        } else if let arr = raw as? [String] {
+            paths = arr.filter { !$0.isEmpty }
+        }
+        let fm = FileManager.default
+        return paths.compactMap { p in
+            let expanded = (p as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded).standardizedFileURL
+            return fm.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
+    public func pickFiles(
+        multiple: Bool = false,
+        extensions: [String] = [],
+        prompt: String? = nil,
+        message: String? = nil,
+        initialPath: String? = nil,
+        completion: @escaping @MainActor ([String]) -> Void
+    ) {
+        if let existing = folderPicker {
+            existing.makeKeyAndOrderFront(nil)
+            completion([])
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = multiple
+        panel.prompt = (prompt?.isEmpty == false) ? prompt! : "Choose"
+        if let message, !message.isEmpty { panel.message = message }
+        let types = extensions.compactMap { UTType(filenameExtension: $0.trimmingCharacters(in: CharacterSet(charactersIn: "."))) }
+        if !types.isEmpty { panel.allowedContentTypes = types }
+        if let initialPath, !initialPath.isEmpty {
+            let expanded = (initialPath as NSString).expandingTildeInPath
+            if FileManager.default.fileExists(atPath: expanded) {
+                panel.directoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        folderPicker = panel
+        host?.setHold(true)
+        if let n = host?.activePanelWindow, let screen = host?.activeHostScreen {
+            panel.level = NSWindow.Level(rawValue: n.level.rawValue + 1)
+            let f = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.midY - panel.frame.height / 2))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] resp in
+            Task { @MainActor in
+                guard let self else { return }
+                self.folderPicker = nil
+                self.host?.releaseHold(for: 1.5)
+                if resp == .OK {
+                    completion(panel.urls.map(\.path))
+                } else {
+                    completion([])
+                }
+            }
+        }
+    }
+
+    fileprivate func handleWebMessage(_ dict: [String: Any]) {
+        guard let action = dict["action"] as? String else { return }
+        let reqId = dict["reqId"] as? String
+
+        switch action {
+        case "copy":
+            if let value = dict["value"] as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(value, forType: .string)
+            }
+        case "copyFiles":
+            let urls = existingFileURLs(from: dict["paths"])
+            if !urls.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects(urls as [NSURL])
+            }
+        case "readClipboard":
+            guard let reqId else { return }
+            let pb = NSPasteboard.general
+            let text = pb.string(forType: .string) ?? ""
+            let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+            resolveWebRequest(reqId: reqId, ok: true, payload: [
+                "text": text,
+                "files": urls.map(\.path)
+            ])
+        case "openURL":
+            if let value = dict["value"] as? String,
+               let url = URL(string: value),
+               ["http", "https"].contains(url.scheme?.lowercased()) {
+                NSWorkspace.shared.open(url)
+            }
+        case "openFile":
+            if let url = existingFileURLs(from: dict["path"]).first {
+                NSWorkspace.shared.open(url)
+            }
+        case "shareFile":
+            let urls = existingFileURLs(from: dict["paths"])
+            if !urls.isEmpty, let win = host?.activePanelWindow, let contentView = win.contentView {
+                host?.setHold(true)
+                let picker = NSSharingServicePicker(items: urls)
+                let anchor = NSRect(x: contentView.bounds.midX - 1, y: max(24, contentView.bounds.minY + 32), width: 2, height: 2)
+                picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.host?.releaseHold(for: 2.0)
+                }
+            }
+        case "error":
+            if let value = dict["value"] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    webErrorText = String(trimmed.prefix(300))
+                }
+            }
+        case "setBadge":
+            applyWebBadge(dict["badge"] as? [String: Any])
+        case "setMenuBarTitle":
+            if let raw = dict["value"] as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                menuBarTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(20))
+            } else {
+                menuBarTitle = nil
+            }
+            host?.updateMenuBarSummary()
+        case "notify":
+            let msg = (dict["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !msg.isEmpty {
+                let badgeKind: ShelfBadge
+                if let b = dict["badge"] as? [String: Any], let t = b["type"] as? String {
+                    switch t {
+                    case "recording": badgeKind = .recording(b["text"] as? String ?? msg)
+                    case "failed": badgeKind = .failed
+                    case "ready": badgeKind = .ready
+                    case "live": badgeKind = .live(b["text"] as? String ?? msg)
+                    default: badgeKind = .done
+                    }
+                } else {
+                    badgeKind = .done
+                }
+                host?.notifyClosedShelf(toolID: id, badge: badgeKind, message: msg)
+            }
+        case "setKeepsOpen":
+            webKeepsOpen = (dict["value"] as? Bool) ?? false
+        case "hold":
+            if (dict["value"] as? Bool) == true {
+                host?.setHold(true)
+            } else {
+                host?.releaseHold(for: 1.5)
+            }
+        case "closeShelf":
+            host?.closeShelfNow()
+        case "openTool":
+            if let targetID = dict["toolId"] as? String, !targetID.isEmpty {
+                host?.openTool(id: targetID, byHand: true)
+            }
+        case "openSettings":
+            host?.openToolSettings(id: id)
+        case "sendToDroppr":
+            let urls = existingFileURLs(from: dict["paths"])
+            let open = (dict["open"] as? Bool) ?? false
+            let ok = !urls.isEmpty && (host?.routeInput(.files(urls), toToolID: "dropzone", open: open) ?? false)
+            if let reqId {
+                resolveWebRequest(reqId: reqId, ok: true, payload: ["ok": ok, "count": ok ? urls.count : 0])
+            }
+        case "sendToTool":
+            let targetID = dict["toolId"] as? String
+            let open = (dict["open"] as? Bool) ?? true
+            var routed = false
+            let urls = existingFileURLs(from: dict["files"])
+            if !urls.isEmpty {
+                routed = host?.routeInput(.files(urls), toToolID: targetID, open: open) ?? false
+            } else if let urlStr = dict["url"] as? String, let u = URL(string: urlStr) {
+                routed = host?.routeInput(.webURL(u), toToolID: targetID, open: open) ?? false
+            } else if let text = dict["text"] as? String, !text.isEmpty {
+                routed = host?.routeInput(.text(text), toToolID: targetID, open: open) ?? false
+            }
+            if let reqId {
+                resolveWebRequest(reqId: reqId, ok: true, payload: ["ok": routed])
+            }
+        case "playSound":
+            let name = (dict["name"] as? String) ?? "pop"
+            host?.playSound(name)
+        case "haptic":
+            let style = (dict["style"] as? String ?? "tap").lowercased()
+            let pattern: NSHapticFeedbackManager.FeedbackPattern = {
+                switch style {
+                case "success", "level": return .levelChange
+                case "warning", "alignment": return .alignment
+                default: return .generic
+                }
+            }()
+            NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .default)
+        case "getPermissions":
+            guard let reqId else { return }
+            var map: [String: String] = [:]
+            for req in permissionRequirements {
+                let status = ShelfPermissions.status(for: req.kind)
+                let val: String
+                switch status {
+                case .granted: val = "granted"
+                case .userRefused: val = "userRefused"
+                case .notGranted: val = "notGranted"
+                }
+                map[req.kind.rawValue] = val
+            }
+            resolveWebRequest(reqId: reqId, ok: true, payload: map)
+        case "requestPermission":
+            if let raw = dict["kind"] as? String, let kind = ShelfPermissionKind(rawValue: raw) {
+                let prompted = ShelfPermissions.requestDirectPromptIfAvailable(for: kind) { _ in }
+                if !prompted {
+                    ShelfPermissions.openSystemSettings(for: kind)
+                }
+            }
+        case "confirm":
+            guard let reqId else { return }
+            let title = (dict["title"] as? String) ?? manifest.name
+            let message = (dict["message"] as? String) ?? ""
+            let confirmTitle = (dict["confirmTitle"] as? String) ?? "OK"
+            let cancelTitle = (dict["cancelTitle"] as? String) ?? "Cancel"
+            let confirmed = host?.confirmModal(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle) ?? false
+            resolveWebRequest(reqId: reqId, ok: true, payload: confirmed)
+        case "alert":
+            let title = (dict["title"] as? String) ?? manifest.name
+            let message = (dict["message"] as? String) ?? ""
+            host?.alertModal(title: title, message: message)
+        case "setHeight":
+            if let h = dict["value"] as? Double {
+                webHeight = Self.clampedWebHeight(CGFloat(h))
+            } else if let h = dict["value"] as? Int {
+                webHeight = Self.clampedWebHeight(CGFloat(h))
+            }
+        case "revealInFinder":
+            if let raw = dict["path"] as? String, !raw.isEmpty {
+                let expanded = (raw as NSString).expandingTildeInPath
+                let url = URL(fileURLWithPath: expanded)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+        case "getSettings":
+            if let reqId {
+                resolveWebRequest(reqId: reqId, ok: true, payload: settingValues)
+            }
+        case "setSetting":
+            if let key = dict["id"] as? String, let val = dict["value"] as? String {
+                setSetting(key, value: val)
+                if let reqId { resolveWebRequest(reqId: reqId, ok: true, payload: settingValues) }
+            } else if let reqId {
+                resolveWebRequest(reqId: reqId, ok: false, payload: "Missing id or value")
+            }
+        case "getInput":
+            if let reqId {
+                resolveWebRequest(reqId: reqId, ok: true, payload: currentInputPayload())
+            }
+        case "clearInput":
+            droppedFiles = []
+            droppedText = ""
+            if let reqId { resolveWebRequest(reqId: reqId, ok: true, payload: currentInputPayload()) }
+        case "pickFolder":
+            guard let reqId else { return }
+            pickFolder(
+                prompt: dict["prompt"] as? String,
+                message: dict["message"] as? String,
+                initialPath: dict["initialPath"] as? String
+            ) { [weak self] path in
+                self?.resolveWebRequest(reqId: reqId, ok: true, payload: path ?? NSNull())
+            }
+        case "pickFiles":
+            guard let reqId else { return }
+            pickFiles(
+                multiple: (dict["multiple"] as? Bool) ?? false,
+                extensions: (dict["extensions"] as? [String]) ?? [],
+                prompt: dict["prompt"] as? String,
+                message: dict["message"] as? String,
+                initialPath: dict["initialPath"] as? String
+            ) { [weak self] paths in
+                self?.resolveWebRequest(reqId: reqId, ok: true, payload: paths)
+            }
+        case "run":
+            guard let reqId else { return }
+            let script = dict["script"] as? String ?? ""
+            let args = dict["args"] as? [String] ?? []
+            let extraEnv = dict["env"] as? [String: String] ?? [:]
+            runWebScript(reqId: reqId, script: script, args: args, extraEnv: extraEnv)
+        case "spawn":
+            guard let reqId else { return }
+            let script = dict["script"] as? String ?? ""
+            let args = dict["args"] as? [String] ?? []
+            let extraEnv = dict["env"] as? [String: String] ?? [:]
+            spawnWebScript(reqId: reqId, script: script, args: args, extraEnv: extraEnv)
+        case "kill":
+            if let runId = dict["runId"] as? String, let task = activeWebTasks.removeValue(forKey: runId) {
+                task.cancel()
+            }
+        default:
+            break
+        }
+    }
+
+    private func runWebScript(reqId: String, script: String, args: [String], extraEnv: [String: String]) {
+        do {
+            let resolved = try resolveToolExecutable(relativePath: script)
+            let env = toolEnvironment(extra: extraEnv)
+            let workingDir = folderURL
+            let category = "Tool:\(id)"
+            Task { [weak self] in
+                guard let self else { return }
+                let errBox = ThreadSafeLineBuffer()
+                do {
+                    let stdout = try await ProcessRunner.run(
+                        resolved.executable,
+                        resolved.prefixArgs + args,
+                        extraEnv: env,
+                        workingDirectory: workingDir,
+                        logCategory: category,
+                        onErrLine: { line in errBox.append(line) }
+                    )
+                    self.resolveWebRequest(reqId: reqId, ok: true, payload: [
+                        "ok": true,
+                        "code": 0,
+                        "stdout": stdout,
+                        "stderr": errBox.joined()
+                    ])
+                } catch is CancellationError {
+                    self.resolveWebRequest(reqId: reqId, ok: false, payload: "Cancelled")
+                } catch {
+                    self.resolveWebRequest(reqId: reqId, ok: true, payload: [
+                        "ok": false,
+                        "code": 1,
+                        "stdout": "",
+                        "stderr": errBox.joined(),
+                        "error": error.localizedDescription
+                    ])
+                }
+            }
+        } catch {
+            resolveWebRequest(reqId: reqId, ok: false, payload: error.localizedDescription)
+        }
+    }
+
+    private func spawnWebScript(reqId: String, script: String, args: [String], extraEnv: [String: String]) {
+        do {
+            let resolved = try resolveToolExecutable(relativePath: script)
+            let runId = UUID().uuidString
+            let env = toolEnvironment(extra: extraEnv)
+            let workingDir = folderURL
+            let category = "Tool:\(id)"
+
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    _ = try await ProcessRunner.run(
+                        resolved.executable,
+                        resolved.prefixArgs + args,
+                        extraEnv: env,
+                        workingDirectory: workingDir,
+                        logCategory: category,
+                        onErrLine: { [weak self] line in
+                            Task { @MainActor [weak self] in
+                                self?.dispatchWebEvent(name: "slopshelf:proc", payload: [
+                                    "runId": runId,
+                                    "event": "stderr",
+                                    "line": line
+                                ])
+                            }
+                        },
+                        onLine: { [weak self] line in
+                            Task { @MainActor [weak self] in
+                                self?.dispatchWebEvent(name: "slopshelf:proc", payload: [
+                                    "runId": runId,
+                                    "event": "stdout",
+                                    "line": line
+                                ])
+                            }
+                        }
+                    )
+                    self.activeWebTasks.removeValue(forKey: runId)
+                    self.dispatchWebEvent(name: "slopshelf:proc", payload: [
+                        "runId": runId,
+                        "event": "exit",
+                        "code": 0
+                    ])
+                } catch is CancellationError {
+                    self.activeWebTasks.removeValue(forKey: runId)
+                    self.dispatchWebEvent(name: "slopshelf:proc", payload: [
+                        "runId": runId,
+                        "event": "exit",
+                        "code": -1,
+                        "cancelled": true
+                    ])
+                } catch {
+                    self.activeWebTasks.removeValue(forKey: runId)
+                    self.dispatchWebEvent(name: "slopshelf:proc", payload: [
+                        "runId": runId,
+                        "event": "exit",
+                        "code": 1,
+                        "error": error.localizedDescription
+                    ])
+                }
+            }
+            activeWebTasks[runId] = task
+            resolveWebRequest(reqId: reqId, ok: true, payload: ["runId": runId])
+        } catch {
+            resolveWebRequest(reqId: reqId, ok: false, payload: error.localizedDescription)
         }
     }
 
@@ -420,18 +1171,7 @@ public final class DropInTool: ShelfTool {
         resultFile = nil
         badge = .progress(nil)
 
-        var env: [String: String] = [:]
-        for (k, v) in fieldValues {
-            env["SLOP_FIELD_\(k.uppercased())"] = v
-        }
-        let payload: [String: Any] = [
-            "files": droppedFiles.map(\.path),
-            "text": droppedText
-        ]
-        if let json = try? JSONSerialization.data(withJSONObject: payload),
-           let str = String(data: json, encoding: .utf8) {
-            env["SLOP_INPUT_JSON"] = str
-        }
+        let env = toolEnvironment()
 
         let exe: URL
         var args: [String] = []
@@ -476,7 +1216,7 @@ public final class DropInTool: ShelfTool {
                 self.running = false
                 self.progress = 1
                 self.statusText = "Done"
-                self.badge = .done
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .done
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .done, message: "\(self.manifest.name) finished")
             } catch is CancellationError {
                 self.running = false
@@ -485,7 +1225,7 @@ public final class DropInTool: ShelfTool {
             } catch {
                 self.running = false
                 self.errorText = error.localizedDescription
-                self.badge = .failed
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .failed, message: "\(self.manifest.name) failed")
             }
         }
@@ -494,10 +1234,28 @@ public final class DropInTool: ShelfTool {
     public override func makeView() -> AnyView {
         if definition.kind == "web" {
             let htmlURL = folderURL.appendingPathComponent(definition.entrypoint)
-            let h = CGFloat(definition.preferredHeight ?? 240)
-            return AnyView(DropInWebToolContainerView(tool: self, htmlURL: htmlURL, folderURL: folderURL, height: h))
+            return AnyView(DropInWebToolContainerView(tool: self, htmlURL: htmlURL, folderURL: folderURL))
         }
         return AnyView(DropInScriptToolView(tool: self))
+    }
+}
+
+private final class ThreadSafeLineBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        lines.append(line)
+        if lines.count > 400 { lines.removeFirst() }
+        lock.unlock()
+    }
+
+    func joined() -> String {
+        lock.lock()
+        let out = lines.joined(separator: "\n")
+        lock.unlock()
+        return out
     }
 }
 
@@ -675,7 +1433,75 @@ private struct DropInToolSettingsView: View {
     @State private var snapshots: [ToolSnapshot] = []
 
     var body: some View {
+        let declaredSettings = tool.definition.settings ?? []
         VStack(alignment: .leading, spacing: 6) {
+            if !declaredSettings.isEmpty {
+                ForEach(declaredSettings) { field in
+                    HStack(spacing: 8) {
+                        Text(field.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.white.opacity(0.92))
+                        Spacer()
+                        switch field.type {
+                        case "toggle":
+                            Toggle("", isOn: Binding(
+                                get: { tool.settingValues[field.id] == "true" },
+                                set: { tool.setSetting(field.id, value: $0 ? "true" : "false") }
+                            ))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                        case "picker":
+                            Picker(field.label, selection: Binding(
+                                get: { tool.settingValues[field.id] ?? field.options?.first ?? "" },
+                                set: { tool.setSetting(field.id, value: $0) }
+                            )) {
+                                ForEach(field.options ?? [], id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(maxWidth: 170)
+                        case "folder":
+                            let rawPath = tool.settingValues[field.id] ?? field.defaultValue ?? ""
+                            let displayPath = rawPath.isEmpty
+                                ? (field.placeholder ?? "Choose…")
+                                : (rawPath as NSString).abbreviatingWithTildeInPath
+                            Button {
+                                tool.pickFolder(prompt: "Select", message: field.label, initialPath: rawPath) { chosen in
+                                    if let chosen { tool.setSetting(field.id, value: chosen) }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(displayPath)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .foregroundColor(.white.opacity(0.9))
+                                .padding(.horizontal, 9)
+                                .frame(maxWidth: 185, minHeight: 24, maxHeight: 24)
+                                .background(Capsule().fill(Color.white.opacity(0.11)))
+                            }
+                            .buttonStyle(.plain)
+                            .help(rawPath.isEmpty ? "Choose folder for \(field.label)" : rawPath)
+                        default:
+                            TextField(field.placeholder ?? "", text: Binding(
+                                get: { tool.settingValues[field.id] ?? "" },
+                                set: { tool.setSetting(field.id, value: $0) }
+                            ))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 9)
+                            .frame(width: 170, height: 24)
+                            .background(Capsule().fill(Color.white.opacity(0.11)))
+                        }
+                    }
+                }
+                Divider().opacity(0.25).padding(.vertical, 2)
+            }
+
             if tool.isUserMade {
                 HStack(spacing: 8) {
                     Text(tool.isDevelopment ? "Continue Building in Sloppr" : "Edit / Fix Bug in Sloppr")
@@ -685,13 +1511,13 @@ private struct DropInToolSettingsView: View {
                     Button(action: onEditInSloppr) {
                         Image(systemName: "wrench.and.screwdriver")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(tool.isDevelopment ? .orange : .purple)
+                            .foregroundColor(.purple)
                             .frame(width: 28, height: 24)
-                            .background(Capsule().fill((tool.isDevelopment ? Color.orange : Color.purple).opacity(0.22)))
+                            .background(Capsule().fill(Color.purple.opacity(0.22)))
                     }
                     .buttonStyle(.plain)
                     .help(tool.isDevelopment
-                          ? "Open this draft in Sloppr to copy its handoff prompt or publish it"
+                          ? "Describe a bug or change in Sloppr to copy a fix prompt"
                           : "Start an edit or bug-fix session in Sloppr (auto-saves a rollback snapshot)")
                 }
             }
@@ -769,21 +1595,18 @@ private struct DropInWebToolContainerView: View {
     @ObservedObject var tool: DropInTool
     let htmlURL: URL
     let folderURL: URL
-    let height: CGFloat
     @State private var copiedError = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             DropInWebToolView(
+                tool: tool,
                 htmlURL: htmlURL,
                 folderURL: folderURL,
-                height: height,
-                reloadToken: tool.reloadToken,
-                onWebError: { msg in
-                    tool.webErrorText = msg
-                }
+                height: tool.webHeight,
+                reloadToken: tool.reloadToken
             )
-            .frame(width: tool.manifest.preferredSize.width, height: height)
+            .frame(width: tool.manifest.preferredSize.width, height: tool.webHeight)
 
             if !tool.webErrorText.isEmpty {
                 HStack(spacing: 6) {
@@ -817,40 +1640,138 @@ private struct DropInWebToolContainerView: View {
 }
 
 private struct DropInWebToolView: NSViewRepresentable {
+    let tool: DropInTool
     let htmlURL: URL
     let folderURL: URL
     let height: CGFloat
     let reloadToken: UUID
-    let onWebError: @MainActor (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onWebError: onWebError) }
+    func makeCoordinator() -> Coordinator { Coordinator(tool: tool) }
+
+    private static func accentHex(for accent: ShelfAccent) -> String {
+        switch accent {
+        case .blue: return "#0A84FF"
+        case .red: return "#FF2440"
+        case .green: return "#30D158"
+        case .orange: return "#FF9F0A"
+        case .purple: return "#BF5AF2"
+        case .pink: return "#FF375F"
+        case .teal: return "#64D2FF"
+        case .indigo: return "#5E5CE6"
+        case .monochrome: return "#FFFFFF"
+        }
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let controller = WKUserContentController()
+        let accentHex = Self.accentHex(for: tool.manifest.accent)
+        let initialSettingsJSON: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: tool.settingValues),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return "{}"
+        }()
+        let initialInputJSON: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: tool.currentInputPayload()),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return "{\"files\":[],\"text\":\"\"}"
+        }()
         let themeJS = """
         (function() {
             const style = document.createElement('style');
             style.textContent = `:root {
                 --shelf-bg: transparent;
+                --shelf-card: rgba(255,255,255,0.07);
                 --shelf-surface: rgba(255,255,255,0.10);
+                --shelf-surface-hover: rgba(255,255,255,0.16);
                 --shelf-border: rgba(255,255,255,0.14);
-                --shelf-accent: #0A84FF;
+                --shelf-accent: \(accentHex);
+                --shelf-blue: #0A84FF;
+                --shelf-green: #30D158;
+                --shelf-orange: #FF9F0A;
+                --shelf-red: #FF736B;
                 --shelf-text: #FFFFFF;
                 --shelf-muted: rgba(255,255,255,0.62);
                 --shelf-radius: 12px;
+                --shelf-radius-card: 14px;
                 color-scheme: dark;
                 font-family: -apple-system, BlinkMacSystemFont, sans-serif;
             }
-            body { margin: 0; background: transparent; color: var(--shelf-text); }`;
+            * { box-sizing: border-box; }
+            body { margin: 0; background: transparent; color: var(--shelf-text); -webkit-font-smoothing: antialiased; user-select: none; }
+            input, textarea { user-select: text; }`;
             document.documentElement.appendChild(style);
+
+            const pending = new Map();
+            let seq = 1;
+            window.__slopResolve = function(reqId, ok, payload) {
+                const entry = pending.get(reqId);
+                if (!entry) return;
+                pending.delete(reqId);
+                if (ok) entry.resolve(payload);
+                else entry.reject(new Error(typeof payload === 'string' ? payload : 'Bridge error'));
+            };
             const post = (payload) => {
                 try { window.webkit.messageHandlers.slopShelf.postMessage(payload); } catch (_) {}
             };
-            window.slopShelf = {
+            const request = (action, params) => new Promise((resolve, reject) => {
+                const reqId = 'r' + (seq++);
+                pending.set(reqId, { resolve, reject });
+                post(Object.assign({ action, reqId }, params || {}));
+            });
+
+            const bridge = {
+                version: 2,
+                capabilities: [
+                    'recordingBadge', 'menuBarTitle', 'sendToDroppr', 'sendToTool',
+                    'openTool', 'openSettings', 'closeShelf', 'hold', 'lifecycle',
+                    'copyFiles', 'readClipboard', 'openFile', 'shareFile', 'pickFiles',
+                    'playSound', 'haptic', 'permissions', 'confirm', 'alert'
+                ],
+                settings: \(initialSettingsJSON),
+                input: \(initialInputJSON),
                 copy: (text) => post({ action: 'copy', value: String(text) }),
-                openURL: (url) => post({ action: 'openURL', value: String(url) })
+                copyFiles: (paths) => post({ action: 'copyFiles', paths: Array.isArray(paths) ? paths.map(String) : [String(paths)] }),
+                readClipboard: () => request('readClipboard'),
+                openURL: (url) => post({ action: 'openURL', value: String(url) }),
+                openFile: (path) => post({ action: 'openFile', path: String(path) }),
+                shareFile: (paths) => post({ action: 'shareFile', paths: Array.isArray(paths) ? paths.map(String) : [String(paths)] }),
+                notify: (message, badge) => post({ action: 'notify', message: String(message), badge: badge || null }),
+                setBadge: (badge) => post({ action: 'setBadge', badge: badge || null }),
+                setMenuBarTitle: (text) => post({ action: 'setMenuBarTitle', value: text == null ? '' : String(text) }),
+                setKeepsOpen: (val) => post({ action: 'setKeepsOpen', value: Boolean(val) }),
+                hold: (val) => post({ action: 'hold', value: Boolean(val) }),
+                closeShelf: () => post({ action: 'closeShelf' }),
+                setHeight: (px) => post({ action: 'setHeight', value: Number(px) }),
+                revealInFinder: (path) => post({ action: 'revealInFinder', path: String(path) }),
+                openTool: (toolId) => post({ action: 'openTool', toolId: String(toolId) }),
+                openSettings: () => post({ action: 'openSettings' }),
+                sendToDroppr: (paths, opts) => request('sendToDroppr', Object.assign({ paths: Array.isArray(paths) ? paths.map(String) : [String(paths)] }, opts || {})),
+                sendToTool: (toolId, payload) => request('sendToTool', Object.assign({ toolId: toolId ? String(toolId) : null }, payload || {})),
+                playSound: (name) => post({ action: 'playSound', name: String(name || 'pop') }),
+                haptic: (style) => post({ action: 'haptic', style: String(style || 'tap') }),
+                getPermissions: () => request('getPermissions'),
+                requestPermission: (kind) => post({ action: 'requestPermission', kind: String(kind) }),
+                confirm: (opts) => request('confirm', opts || {}),
+                alert: (opts) => post(Object.assign({ action: 'alert' }, opts || {})),
+                getSettings: () => request('getSettings').then((s) => { bridge.settings = s || {}; return bridge.settings; }),
+                setSetting: (id, value) => request('setSetting', { id: String(id), value: String(value) }).then((s) => { bridge.settings = s || {}; return bridge.settings; }),
+                getInput: () => request('getInput').then((inp) => { bridge.input = inp || { files: [], text: '' }; return bridge.input; }),
+                clearInput: () => request('clearInput').then((inp) => { bridge.input = inp || { files: [], text: '' }; return bridge.input; }),
+                pickFolder: (opts) => request('pickFolder', opts || {}),
+                pickFiles: (opts) => request('pickFiles', opts || {}),
+                run: (script, args, env) => request('run', { script: String(script), args: Array.isArray(args) ? args.map(String) : [], env: env || {} }),
+                spawn: (script, args, env) => request('spawn', { script: String(script), args: Array.isArray(args) ? args.map(String) : [], env: env || {} }),
+                kill: (runId) => post({ action: 'kill', runId: String(runId) })
             };
+            window.addEventListener('slopshelf:settings', (e) => { if (e && e.detail) bridge.settings = e.detail; });
+            window.addEventListener('slopshelf:input', (e) => { if (e && e.detail) bridge.input = e.detail; });
+            window.slopShelf = bridge;
+
             window.addEventListener('error', (e) => {
                 post({ action: 'error', value: (e.message || 'Script error') + (e.lineno ? ' (line ' + e.lineno + ')' : '') });
             });
@@ -868,47 +1789,56 @@ private struct DropInWebToolView: NSViewRepresentable {
         controller.add(context.coordinator, name: "slopShelf")
         config.userContentController = controller
 
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: ShelfSizeClass.standard.width, height: height), configuration: config)
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: tool.manifest.preferredSize.width, height: height), configuration: config)
         wv.setValue(false, forKey: "drawsBackground")
+        wv.navigationDelegate = context.coordinator
+        context.coordinator.webView = wv
         context.coordinator.lastReloadToken = reloadToken
+        tool.webScriptDispatcher = { [weak wv] js in
+            wv?.evaluateJavaScript(js, completionHandler: nil)
+        }
         wv.loadFileURL(htmlURL, allowingReadAccessTo: folderURL)
         return wv
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
+        context.coordinator.webView = nsView
+        tool.webScriptDispatcher = { [weak nsView] js in
+            nsView?.evaluateJavaScript(js, completionHandler: nil)
+        }
         if context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
             nsView.loadFileURL(htmlURL, allowingReadAccessTo: folderURL)
         }
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
-        let onWebError: @MainActor (String) -> Void
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.navigationDelegate = nil
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "slopShelf")
+        coordinator.tool?.webScriptDispatcher = nil
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        weak var tool: DropInTool?
+        weak var webView: WKWebView?
         var lastReloadToken: UUID?
 
-        init(onWebError: @escaping @MainActor (String) -> Void) {
-            self.onWebError = onWebError
+        init(tool: DropInTool) {
+            self.tool = tool
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor [weak self] in
+                guard let tool = self?.tool else { return }
+                tool.dispatchWebEvent(name: "slopshelf:settings", payload: tool.settingValues)
+                tool.dispatchWebEvent(name: "slopshelf:input", payload: tool.currentInputPayload())
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let dict = message.body as? [String: Any],
-                  let action = dict["action"] as? String,
-                  let value = dict["value"] as? String else { return }
-            switch action {
-            case "copy":
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(value, forType: .string)
-            case "openURL":
-                if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased()) {
-                    NSWorkspace.shared.open(url)
-                }
-            case "error":
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    Task { @MainActor in onWebError(String(trimmed.prefix(300))) }
-                }
-            default:
-                break
+            guard let dict = message.body as? [String: Any] else { return }
+            Task { @MainActor [weak self] in
+                self?.tool?.handleWebMessage(dict)
             }
         }
     }

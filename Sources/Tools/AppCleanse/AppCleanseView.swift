@@ -12,13 +12,22 @@ struct AppCleanseView: View {
     var onCleanse: () -> Void
     var onRecover: (RecentlyDeletedApp) -> Void
     var onRefreshTrash: () -> Void
+    var onClearHistory: () -> Void
     var onClear: () -> Void
     var onDismissReport: () -> Void
     var onDismissRecoverReport: () -> Void
 
+    @State private var expandedHistoryIDs: Set<UUID> = []
+
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .abbreviated
+        return f
+    }()
+
+    private static let logDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "d MMM, HH:mm"
         return f
     }()
 
@@ -45,6 +54,9 @@ struct AppCleanseView: View {
                 recoverStatusBanners
                 if !model.recentlyDeleted.isEmpty {
                     recentlyDeletedSection
+                }
+                if !model.deletionHistory.isEmpty {
+                    deletionHistorySection
                 }
             }
         }
@@ -222,6 +234,157 @@ struct AppCleanseView: View {
             }
             .frame(maxHeight: 150)
         }
+    }
+
+    // MARK: Deletion Log (Persistent History of What Was Deleted & When)
+
+    private var deletionHistorySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        model.historyExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Text("Deletion Log")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                        Text("(\(model.deletionHistory.count))")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                        Image(systemName: model.historyExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(model.historyExpanded ? "Collapse deletion log" : "Show log of deleted apps and timestamps")
+                .accessibilityLabel(model.historyExpanded ? "Collapse deletion log" : "Expand deletion log")
+
+                Spacer()
+
+                if model.historyExpanded {
+                    Button("Clear") {
+                        expandedHistoryIDs.removeAll()
+                        onClearHistory()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .help("Clear deletion log")
+                }
+            }
+
+            if model.historyExpanded {
+                ScrollView(.vertical) {
+                    VStack(spacing: 5) {
+                        ForEach(model.deletionHistory) { entry in
+                            deletionHistoryRow(entry)
+                        }
+                    }
+                }
+                .frame(maxHeight: 165)
+            }
+        }
+    }
+
+    private func deletionHistoryRow(_ entry: DeletionLogEntry) -> some View {
+        let isExpanded = expandedHistoryIDs.contains(entry.id)
+        let canExpand = !entry.items.isEmpty
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 6) {
+                        Text(entry.appName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                        historyStatusPill(entry.status)
+                    }
+                    let countText = "\(entry.removedCount) \(entry.removedCount == 1 ? "item" : "items")"
+                    let dateText = Self.logDateFormatter.string(from: entry.deletedAt)
+                    Text("\(dateText) · \(countText) · \(entry.formattedSize)")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if canExpand {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard canExpand else { return }
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if isExpanded {
+                        expandedHistoryIDs.remove(entry.id)
+                    } else {
+                        expandedHistoryIDs.insert(entry.id)
+                    }
+                }
+            }
+
+            if isExpanded && canExpand {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(entry.items) { item in
+                        HStack(spacing: 6) {
+                            Image(systemName: item.permanentlyRemoved ? "flame.fill" : "trash")
+                                .font(.system(size: 8.5))
+                                .foregroundColor(item.permanentlyRemoved ? .red.opacity(0.85) : .secondary)
+                                .frame(width: 11)
+                            VStack(alignment: .leading, spacing: 0.5) {
+                                Text(item.displayName)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                Text(item.displayPath)
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 4)
+                            Text(item.formattedSize)
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+                .padding(.top, 3)
+                .padding(.leading, 2)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShelfTheme.cardFill))
+    }
+
+    private func historyStatusPill(_ status: DeletionLogEntry.Status) -> some View {
+        let (label, color): (String, Color) = {
+            switch status {
+            case .inBin: return ("In Bin", .orange)
+            case .emptied: return ("Emptied", .secondary)
+            case .recovered: return ("Restored", .green)
+            case .permanentlyDeleted: return ("Deleted", .red)
+            }
+        }()
+        return Text(label)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(status == .emptied ? .secondary : color)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(color.opacity(status == .emptied ? 0.16 : 0.22)))
     }
 
     private func systemProtectedBanner(_ scan: AppScanResult) -> some View {

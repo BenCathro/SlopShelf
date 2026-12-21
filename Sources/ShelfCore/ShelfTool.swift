@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Visual status shown on the closed notch bar or floating mini-pill.
 public enum ShelfBadge: Equatable, Sendable {
+    case recording(String)  // active recording (red Knight Rider scanner under notch + highest priority)
     case progress(Double?)  // nil = indeterminate
     case ready              // something waiting for user action
     case done
@@ -11,11 +12,24 @@ public enum ShelfBadge: Equatable, Sendable {
 
     public var priority: Int {
         switch self {
+        case .recording: return 6
         case .failed: return 5
         case .progress: return 4
         case .ready: return 3
         case .done: return 2
         case .live: return 1
+        }
+    }
+
+    /// True when this badge represents an active task or unacknowledged notification
+    /// that should open the notifying tool on shelf mouseover.
+    /// Ambient `.live` status (e.g. background music playback) stays passive so it doesn't hijack the shelf.
+    public var autoOpensOnShelfHover: Bool {
+        switch self {
+        case .recording, .failed, .progress, .ready, .done:
+            return true
+        case .live:
+            return false
         }
     }
 }
@@ -199,6 +213,7 @@ public struct ShelfToolSummary: Equatable, Sendable {
 @MainActor
 public protocol ShelfHostContext: AnyObject {
     var isShelfOpen: Bool { get }
+    func isToolVisible(_ id: String) -> Bool
     var activePanelWindow: NSWindow? { get }
     var activeHostScreen: NSScreen? { get }
     var soundEnabled: Bool { get }
@@ -209,6 +224,9 @@ public protocol ShelfHostContext: AnyObject {
     func releaseHold(for seconds: Double)
     func closeShelfNow()
     func openTool(id: String, byHand: Bool)
+    func openToolSettings(id: String)
+    func routeInput(_ input: ShelfInput, toToolID: String?, open: Bool) -> Bool
+    func playSound(_ name: String)
     func openSlopprToEdit(toolID: String)
     func openSlopprForDraft(draftID: String, showHandoff: Bool)
     func setDraftTestingInShelf(draftID: String, enabled: Bool)
@@ -221,8 +239,13 @@ public protocol ShelfHostContext: AnyObject {
 }
 
 public extension ShelfHostContext {
+    func isToolVisible(_ id: String) -> Bool { false }
     var catalogSummaries: [ShelfToolSummary] { [] }
     var storeToolIDs: Set<String> { [] }
+    func openToolSettings(id: String) { openTool(id: id, byHand: true) }
+    @discardableResult
+    func routeInput(_ input: ShelfInput, toToolID: String?, open: Bool) -> Bool { false }
+    func playSound(_ name: String) {}
     func openSlopprToEdit(toolID: String) { openTool(id: "slopper", byHand: true) }
     func openSlopprForDraft(draftID: String, showHandoff: Bool) { openTool(id: "slopper", byHand: true) }
     func setDraftTestingInShelf(draftID: String, enabled: Bool) {}

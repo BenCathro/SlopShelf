@@ -154,6 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     // MARK: - ShelfHostContext
 
     var isShelfOpen: Bool { notch?.openPanel != nil }
+    func isToolVisible(_ id: String) -> Bool {
+        isShelfOpen && model.activeSystemPane == nil && model.selectedToolID == id
+    }
     var activePanelWindow: NSWindow? { notch?.openPanel }
     var activeHostScreen: NSScreen? { notch?.openPanel?.hostScreen }
     var soundEnabled: Bool { model.soundEnabled }
@@ -195,6 +198,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
 
     func openTool(id: String, byHand: Bool) {
         notch?.open(toolID: id, byHand: byHand)
+    }
+
+    func openToolSettings(id: String) {
+        notch?.openToolSettings(id: id)
+    }
+
+    @discardableResult
+    func routeInput(_ input: ShelfInput, toToolID: String?, open: Bool) -> Bool {
+        if let targetID = toToolID, !targetID.isEmpty {
+            guard let tool = model.allTools.first(where: { $0.id == targetID }) else { return false }
+            if !model.isEnabled(tool.id) {
+                model.setEnabled(tool.id, enabled: true)
+            }
+            let accepted = tool.handle(input)
+            if accepted && open {
+                notch?.open(toolID: tool.id, byHand: true)
+            }
+            return accepted
+        }
+        guard let routed = model.bestTool(for: input) else { return false }
+        let accepted = routed.tool.handle(input)
+        if accepted && open {
+            notch?.open(toolID: routed.tool.id, byHand: true)
+        }
+        return accepted
+    }
+
+    func playSound(_ name: String) {
+        guard model.soundEnabled else { return }
+        let soundName: NSSound.Name
+        switch name.lowercased() {
+        case "done", "success", "glass": soundName = "Glass"
+        case "error", "failed", "basso": soundName = "Basso"
+        case "tick", "tink": soundName = "Tink"
+        default: soundName = "Pop"
+        }
+        let s = NSSound(named: soundName)
+        s?.volume = 0.6
+        s?.play()
     }
 
     func openSlopprToEdit(toolID: String) {

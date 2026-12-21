@@ -11,11 +11,13 @@ struct SlopperView: View {
     var onStartBuild: () -> Void
     var onCancelHandoff: (HandoffSession) -> Void
     var onReopenHandoff: (SlopDraftItem) -> Void
-    var onTestDraft: (SlopDraftItem) -> Void
     var onToggleTestInShelf: (SlopDraftItem, Bool) -> Void
     var onOpenDevToolOnShelf: (SlopDraftItem) -> Void
-    var onReloadPreview: () -> Void
-    var onClosePreview: () -> Void
+    var onSetTestItemStatus: (SlopDraftItem, String, DraftTestItemStatus) -> Void
+    var onSetTestItemNote: (SlopDraftItem, String, String) -> Void
+    var onOpenFixDraft: (SlopDraftItem) -> Void
+    var onCopyAndOpenFixAgent: () -> Void
+    var onCloseFixDraft: () -> Void
     var onPublishDraft: (SlopDraftItem) -> Void
     var onDiscardDraft: (SlopDraftItem) -> Void
     var onOpenShippedTool: (String) -> Void
@@ -26,19 +28,20 @@ struct SlopperView: View {
     var onRefreshIssues: () -> Void
     var onSendCLI: () -> Void
     var onCancelCLI: () -> Void
+    var onClearError: () -> Void
     var onCloudSetup: () -> Void
     var onLocalSetup: () -> Void
 
     @State private var expandedIssueToolID: String? = nil
     @State private var copiedPrompt = false
+    @State private var copiedFixPrompt = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let target = model.submittingTarget {
                 storeSubmissionSheet(target)
-            } else if let previewTool = model.previewTool,
-                      let draft = model.drafts.first(where: { $0.id == model.previewingDraftID }) {
-                draftPreviewWorkspace(draft: draft, tool: previewTool)
+            } else if let fixing = model.fixingDraft {
+                fixDraftChatView(fixing)
             } else if let handoff = model.activeHandoff {
                 handoffGuidedOverlay(handoff)
             } else if model.showAgentPicker || (model.selectedDesktopApp == nil && !model.useCLIBackup) {
@@ -94,7 +97,7 @@ struct SlopperView: View {
                 ShelfBanner(model.statusBanner, style: .success) { model.statusBanner = "" }
             }
             if !model.errorText.isEmpty {
-                ShelfErrorBanner(model.errorText, onDismiss: { model.errorText = "" })
+                ShelfErrorBanner(model.errorText, onDismiss: onClearError)
             }
 
             switch model.selectedTab {
@@ -185,106 +188,305 @@ struct SlopperView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 220)
+                    .frame(maxHeight: 300)
                 }
             }
         }
     }
 
     private func draftCard(_ draft: SlopDraftItem) -> some View {
+        let isTestingInShelf = model.testingInShelfDraftIDs.contains(draft.id)
+        let checklist = draft.resolvedTestChecklist
+        let results = model.testResultsByDraftID[draft.id] ?? [:]
+        let hasGeneralNote = !(model.generalNotesByDraftID[draft.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let passedCount = checklist.filter { results[$0]?.status == .passed }.count
+        let failedCount = checklist.filter { results[$0]?.status == .failed }.count
+        let allPassed = !checklist.isEmpty && passedCount == checklist.count && failedCount == 0
+        let isExpanded = draft.isReadyToTest && model.expandedDraftIDs.contains(draft.id)
+
+        let badgeText: String = {
+            if draft.isStoreUpdate { return "Store Update" }
+            if draft.isReadyToTest && allPassed { return "Ready to Publish" }
+            return draft.effectivePhase.label
+        }()
+
         let phaseColor: Color = {
             switch draft.effectivePhase {
             case .planning: return .blue
-            case .building: return .purple
+            case .building: return ShelfTheme.slopprDevColor
             case .readyToTest: return .green
             case .needsFix: return .orange
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 7) {
+        let bodyLine: String = {
+            guard draft.isReadyToTest else { return draft.status.step }
+            if allPassed {
+                return "All tests passed — ready for your shelf"
+            }
+            return "Test with the hammer & fix with the spanner"
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Top tool bar (fixed, always visible)
             HStack(spacing: 9) {
                 draftIcon(draft)
                     .frame(width: 28, height: 28)
-                    .background(Circle().fill(draft.displayAccent.color.opacity(0.20)))
+                    .background(Circle().fill((isTestingInShelf ? ShelfTheme.slopprDevColor : draft.displayAccent.color).opacity(0.22)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(draft.displayName)
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        Text(draft.isStoreUpdate ? "Store Update" : draft.effectivePhase.label)
+                        Text(badgeText)
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundColor(phaseColor)
                             .padding(.horizontal, 6)
                             .frame(height: 16)
                             .background(Capsule().fill(phaseColor.opacity(0.18)))
                     }
-                    Text(draft.status.step)
+                    Text(bodyLine)
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 4)
 
-                ShelfSymbolButton(symbol: "arrow.up.forward.app", tooltip: "Show handoff instructions & re-copy prompt") {
-                    onReopenHandoff(draft)
-                }
-                ShelfSymbolButton(symbol: "trash", tooltip: "Discard draft") {
-                    onDiscardDraft(draft)
+                HStack(spacing: 6) {
+                    if draft.isReadyToTest {
+                        // Hammer button: mounts & launches test in shelf (toggles Sloppr purple test mode)
+                        Button {
+                            onToggleTestInShelf(draft, !isTestingInShelf)
+                        } label: {
+                            Image(systemName: "hammer.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(isTestingInShelf ? .white : ShelfTheme.slopprDevColor)
+                                .frame(width: 28, height: 26)
+                                .background(
+                                    Capsule().fill(
+                                        isTestingInShelf
+                                            ? ShelfTheme.slopprDevColor
+                                            : ShelfTheme.slopprDevColor.opacity(0.22)
+                                    )
+                                )
+                                .overlay(
+                                    Capsule().stroke(
+                                        ShelfTheme.slopprDevColor.opacity(isTestingInShelf ? 0.95 : 0.45),
+                                        lineWidth: 0.75
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(isTestingInShelf
+                              ? "Testing in shelf — click to stop testing"
+                              : "Test \(draft.displayName) live in your shelf")
+                        .accessibilityLabel(isTestingInShelf ? "Stop testing \(draft.displayName)" : "Test \(draft.displayName) in shelf")
+
+                        // Spanner / Edit-Fix button directly beside the hammer
+                        Button {
+                            onOpenFixDraft(draft)
+                        } label: {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor((failedCount > 0 || hasGeneralNote) ? .white : .white.opacity(0.88))
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    Circle().fill(
+                                        failedCount > 0
+                                            ? Color.red.opacity(0.75)
+                                            : (hasGeneralNote ? ShelfTheme.slopprDevColor.opacity(0.65) : Color.white.opacity(0.11))
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(failedCount > 0
+                              ? "Fix \(failedCount) failed \(failedCount == 1 ? "test" : "tests") in chat"
+                              : (hasGeneralNote ? "Send your general testing notes to fix/tweak in chat" : "Describe a problem or tweak and open your agent to fix"))
+                        .accessibilityLabel("Fix \(draft.displayName)")
+                    } else {
+                        ShelfSymbolButton(symbol: "arrow.up.forward.app", tooltip: "Show handoff instructions & re-copy prompt") {
+                            onReopenHandoff(draft)
+                        }
+                    }
+
+                    ShelfSymbolButton(symbol: "trash", tooltip: "Discard draft") {
+                        onDiscardDraft(draft)
+                    }
                 }
             }
 
             if draft.isReadyToTest {
-                let isTestingInShelf = model.testingInShelfDraftIDs.contains(draft.id)
-                HStack(spacing: 8) {
-                    Image(systemName: "hammer.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(isTestingInShelf ? .orange : .secondary)
-                    Text("Test in shelf")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.white)
-                    if isTestingInShelf {
-                        ShelfDevBadge(compact: true)
+                // Collapsible Testing Checklist box (collapsed by default; clicking bar expands/collapses items)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Testing Checklist")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(ShelfTheme.slopprDevColor)
+                                Text("\(passedCount)/\(checklist.count)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                if failedCount > 0 {
+                                    Text("· \(failedCount) failed")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(Color(red: 1, green: 0.45, blue: 0.42))
+                                }
+                            }
+                            Text("Complete all tests. Fix the issues. Put on your shelf when done.")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
-                    Spacer()
-                    Toggle("Test in shelf", isOn: Binding(
-                        get: { model.testingInShelfDraftIDs.contains(draft.id) },
-                        set: { onToggleTestInShelf(draft, $0) }
-                    ))
-                    .toggleStyle(ShelfSwitchStyle())
-                    .labelsHidden()
-                    .help("Place this in-development tool at the end of your shelf so you can test it live")
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            if isExpanded {
+                                model.expandedDraftIDs.remove(draft.id)
+                            } else {
+                                model.expandedDraftIDs.insert(draft.id)
+                            }
+                        }
+                    }
+
+                    if isExpanded {
+                        Divider().opacity(0.18)
+
+                        ForEach(checklist, id: \.self) { item in
+                            let itemResult = results[item] ?? DraftTestItemResult()
+                            let status = itemResult.status
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(alignment: .top, spacing: 7) {
+                                    Text(item)
+                                        .font(.system(size: 11, weight: status == .passed ? .regular : .medium))
+                                        .foregroundColor(
+                                            status == .passed
+                                                ? .secondary
+                                                : (status == .failed ? Color(red: 1, green: 0.58, blue: 0.55) : .white.opacity(0.92))
+                                        )
+                                        .strikethrough(status == .passed, color: .secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    HStack(spacing: 4) {
+                                        // Pass toggle button
+                                        Button {
+                                            onSetTestItemStatus(draft, item, .passed)
+                                        } label: {
+                                            Image(systemName: status == .passed ? "checkmark.circle.fill" : "checkmark.circle")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundColor(status == .passed ? .green : .secondary.opacity(0.7))
+                                                .frame(width: 22, height: 22)
+                                                .contentShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(status == .passed ? "Passed (click to reset)" : "Mark test as passed")
+                                        .accessibilityLabel("Pass: \(item)")
+
+                                        // Fail toggle button
+                                        Button {
+                                            onSetTestItemStatus(draft, item, .failed)
+                                        } label: {
+                                            Image(systemName: status == .failed ? "xmark.circle.fill" : "xmark.circle")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundColor(status == .failed ? Color(red: 1, green: 0.36, blue: 0.34) : .secondary.opacity(0.7))
+                                                .frame(width: 22, height: 22)
+                                                .contentShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(status == .failed ? "Failed (click to reset)" : "Mark test as failed")
+                                        .accessibilityLabel("Fail: \(item)")
+                                    }
+                                }
+
+                                if status == .failed {
+                                    TextField(
+                                        "",
+                                        text: Binding(
+                                            get: { model.testResultsByDraftID[draft.id]?[item]?.note ?? "" },
+                                            set: { onSetTestItemNote(draft, item, $0) }
+                                        ),
+                                        prompt: Text("Explain failure then move on to next test.").foregroundColor(.gray.opacity(0.85))
+                                    )
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.red.opacity(0.12))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(Color.red.opacity(0.32), lineWidth: 0.75)
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(
+                                        status == .failed
+                                            ? Color.red.opacity(0.07)
+                                            : Color.white.opacity(status == .passed ? 0.03 : 0.06)
+                                    )
+                            )
+                        }
+                    }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(8)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(isTestingInShelf ? Color.orange.opacity(0.12) : Color.white.opacity(0.05))
+                        .fill(ShelfTheme.slopprDevColor.opacity(0.08))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(isTestingInShelf ? Color.orange.opacity(0.32) : Color.clear, lineWidth: 0.75)
+                        .stroke(ShelfTheme.slopprDevColor.opacity(0.24), lineWidth: 0.75)
                 )
 
-                HStack(spacing: 6) {
-                    if isTestingInShelf {
-                        ShelfCapsuleButton("Open on Shelf", symbol: "arrow.right.circle.fill", tint: .orange) {
-                            onOpenDevToolOnShelf(draft)
+                // Publish prompt unlocks ONLY once every test item is marked Passed
+                if allPassed {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(draft.isStoreUpdate
+                                 ? "Ready to push update?"
+                                 : "Publish to your Slop Shelf?")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("All tests passed — graduate out of testing.")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
                         }
-                    } else {
-                        ShelfCapsuleButton("Preview", symbol: "play.fill", tint: .blue) {
-                            onTestDraft(draft)
+                        Spacer(minLength: 4)
+                        if draft.isStoreUpdate {
+                            ShelfCapsuleButton("Push Update PR", symbol: "arrow.up.circle.fill", tint: .green) {
+                                onBeginSubmitToStore(draft.folderURL, true, draft.status.issueNumber, draft.id)
+                            }
+                        } else {
+                            ShelfCapsuleButton("Publish", symbol: "checkmark.circle.fill", tint: .green) {
+                                onPublishDraft(draft)
+                            }
                         }
                     }
-                    if draft.isStoreUpdate {
-                        ShelfCapsuleButton("Push Update PR", symbol: "arrow.up.circle.fill", tint: .green) {
-                            onBeginSubmitToStore(draft.folderURL, true, draft.status.issueNumber, draft.id)
-                        }
-                    } else {
-                        ShelfCapsuleButton("Publish to My Slop", symbol: "checkmark.circle.fill", tint: .green) {
-                            onPublishDraft(draft)
-                        }
-                    }
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.green.opacity(0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Color.green.opacity(0.30), lineWidth: 0.75)
+                    )
                 }
             } else {
                 HStack(spacing: 6) {
@@ -303,6 +505,10 @@ struct SlopperView: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ShelfTheme.cardFill))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(isTestingInShelf ? ShelfTheme.slopprDevColor.opacity(0.38) : Color.clear, lineWidth: 0.9)
+        )
     }
 
     // MARK: Tab 2 — Shipped Slop (Personal + Store-Graduated Creator Tools)
@@ -544,12 +750,20 @@ struct SlopperView: View {
         }
     }
 
-    // MARK: Inline Draft Test Preview
+    // MARK: Edit / Fix Chat Prompt Composer
 
-    private func draftPreviewWorkspace(draft: SlopDraftItem, tool: DropInTool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func fixDraftChatView(_ draft: SlopDraftItem) -> some View {
+        let agentName = model.selectedDesktopApp?.kind.displayName ?? "your agent"
+        let buttonTitle: String = {
+            if copiedFixPrompt {
+                return model.selectedDesktopApp != nil ? "Copied · Opening \(agentName)…" : "Copied!"
+            }
+            return model.selectedDesktopApp != nil ? "Copy & Open \(agentName)" : "Copy Fix Prompt"
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Button(action: onClosePreview) {
+                Button(action: onCloseFixDraft) {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
                         Text("Back")
@@ -560,56 +774,77 @@ struct SlopperView: View {
                 .buttonStyle(.plain)
 
                 Spacer()
-                Text("Testing: \(draft.displayName)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                Spacer()
-
-                ShelfSymbolButton(symbol: "arrow.clockwise", tooltip: "Reload draft preview", action: onReloadPreview)
-            }
-
-            tool.makeView()
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.04)))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            HStack(spacing: 8) {
-                let isTesting = model.testingInShelfDraftIDs.contains(draft.id)
-                Image(systemName: "hammer.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(isTesting ? .orange : .secondary)
-                Text("Test in shelf")
-                    .font(.system(size: 11.5, weight: .medium))
-                if isTesting {
-                    ShelfDevBadge(compact: true)
+                HStack(spacing: 5) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(ShelfTheme.slopprDevColor)
+                    Text("Edit / Fix \(draft.displayName)")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
                 }
                 Spacer()
-                Toggle("Test in shelf", isOn: Binding(
-                    get: { model.testingInShelfDraftIDs.contains(draft.id) },
-                    set: { onToggleTestInShelf(draft, $0) }
-                ))
-                .toggleStyle(ShelfSwitchStyle())
-                .labelsHidden()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.05)))
 
-            HStack(spacing: 8) {
-                ShelfCapsuleButton("Back to Agent", symbol: "arrow.up.forward.app") {
-                    onReopenHandoff(draft)
+            Text("Describe the problem or tweak below if required. Hit the button, start a new chat in \(agentName) and paste in the prompt. Sloppr sets the local folder path and fix instructions automatically.")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !model.fixPrefillBanner.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "note.text")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(ShelfTheme.slopprDevColor)
+                    Text(model.fixPrefillBanner)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.9))
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ShelfTheme.slopprDevColor.opacity(0.16)))
+            }
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $model.fixProblemText)
+                    .font(.system(size: 11.5))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 112)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(ShelfTheme.slopprDevColor.opacity(0.32), lineWidth: 0.75)
+                    )
+
+                if model.fixProblemText.isEmpty {
+                    Text("Describe the problem or tweak below if required…")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.gray.opacity(0.8))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 10)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            HStack {
                 Spacer()
-                if draft.isStoreUpdate {
-                    ShelfCapsuleButton("Push Update PR", symbol: "arrow.up.circle.fill", tint: .green) {
-                        onBeginSubmitToStore(draft.folderURL, true, draft.status.issueNumber, draft.id)
-                    }
-                } else {
-                    ShelfCapsuleButton("Publish to My Slop", symbol: "checkmark.circle.fill", tint: .green) {
-                        onPublishDraft(draft)
-                    }
+                ShelfCapsuleButton(
+                    buttonTitle,
+                    symbol: copiedFixPrompt ? "checkmark" : "arrow.up.forward.app",
+                    tint: ShelfTheme.slopprDevColor
+                ) {
+                    onCopyAndOpenFixAgent()
+                    copiedFixPrompt = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedFixPrompt = false }
                 }
             }
         }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(ShelfTheme.cardFill))
     }
 
     // MARK: Slop Store GitHub PR Submission Sheet
@@ -657,7 +892,7 @@ struct SlopperView: View {
             }
 
             if !model.errorText.isEmpty {
-                ShelfErrorBanner(model.errorText, onDismiss: { model.errorText = "" })
+                ShelfErrorBanner(model.errorText, onDismiss: onClearError)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -866,7 +1101,7 @@ struct SlopperView: View {
             }
 
             if !model.errorText.isEmpty {
-                ShelfErrorBanner(model.errorText, onDismiss: { model.errorText = "" })
+                ShelfErrorBanner(model.errorText, onDismiss: onClearError)
             }
 
             HStack(spacing: 8) {

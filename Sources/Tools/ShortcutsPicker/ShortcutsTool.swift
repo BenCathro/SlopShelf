@@ -247,6 +247,7 @@ public final class ShortcutsPickerTool: ShelfTool {
     }
 
     public override func opened(byHand: Bool) {
+        if badge == .done || badge == .ready || badge == .failed { badge = nil }
         if model.allShortcuts.isEmpty || Date().timeIntervalSince(lastLoadedAt) > 60 {
             refreshList(force: false)
         }
@@ -366,15 +367,9 @@ public final class ShortcutsPickerTool: ShelfTool {
                 self.model.runningName = nil
                 self.model.lastOutput = output
                 self.model.clearInput()
-                self.badge = .done
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .done
                 self.menuBarTitle = nil
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .done, message: "Ran \(name)")
-                // Auto-clear done badge after a few seconds if shelf is open
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                    if self?.badge == .done && self?.host?.isShelfOpen == true {
-                        self?.badge = nil
-                    }
-                }
             } catch is CancellationError {
                 self.model.runningName = nil
                 self.badge = nil
@@ -382,7 +377,7 @@ public final class ShortcutsPickerTool: ShelfTool {
             } catch {
                 self.model.runningName = nil
                 self.model.lastError = "“\(name)” failed: \(error.localizedDescription)"
-                self.badge = .failed
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
                 self.menuBarTitle = nil
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .failed, message: "Shortcut failed: \(name)")
             }

@@ -168,6 +168,7 @@ public struct DraftBuildStatus: Codable, Equatable, Sendable {
     public var isStoreUpdate: Bool?
     public var baseVersion: String?
     public var issueNumber: Int?
+    public var testChecklist: [String]?
     public var updatedAt: String?
 
     public init(
@@ -180,6 +181,7 @@ public struct DraftBuildStatus: Codable, Equatable, Sendable {
         isStoreUpdate: Bool? = nil,
         baseVersion: String? = nil,
         issueNumber: Int? = nil,
+        testChecklist: [String]? = nil,
         updatedAt: String? = nil
     ) {
         self.name = name
@@ -191,6 +193,7 @@ public struct DraftBuildStatus: Codable, Equatable, Sendable {
         self.isStoreUpdate = isStoreUpdate
         self.baseVersion = baseVersion
         self.issueNumber = issueNumber
+        self.testChecklist = testChecklist
         self.updatedAt = updatedAt
     }
 }
@@ -239,6 +242,21 @@ public struct SlopDraftItem: Identifiable, Equatable, Sendable {
 
     public var customIconURL: URL? {
         hasCustomIcon ? folderURL.appendingPathComponent("icon.svg") : nil
+    }
+
+    /// Concrete test steps supplied by the agent in `build-status.json` (or sensible fallback checks).
+    public var resolvedTestChecklist: [String] {
+        let cleaned = (status.testChecklist ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleaned.isEmpty {
+            return cleaned
+        }
+        return [
+            "Open \(displayName) from the purple test dot on your shelf",
+            "Run its main action and verify the output",
+            "Confirm layout, edge cases, and cancel/close work cleanly"
+        ]
     }
 }
 
@@ -707,6 +725,25 @@ public enum SlopperEngine {
         return manifest
     }
 
+    /// Refreshes `SLOP_BRIEF.md` inside an existing draft folder so resumed or Edit/Fix sessions always get the latest architecture brief.
+    public static func refreshBrief(
+        for draft: SlopDraftItem,
+        catalog: [ShelfToolSummary],
+        issue: ToolIssue? = nil
+    ) {
+        let brief = buildBriefMarkdown(
+            folderURL: draft.folderURL,
+            slug: draft.manifest?.id ?? draft.id,
+            roughIdea: draft.status.tagline ?? draft.displayName,
+            catalog: catalog,
+            isEdit: draft.isStoreUpdate,
+            isStoreUpdate: draft.isStoreUpdate,
+            existingManifest: draft.manifest,
+            issue: issue
+        )
+        try? brief.write(to: draft.folderURL.appendingPathComponent("SLOP_BRIEF.md"), atomically: true, encoding: .utf8)
+    }
+
     // MARK: Compact Handoff Prompts & Desktop App Activation
 
     public static func handoffPrompt(
@@ -718,16 +755,81 @@ public enum SlopperEngine {
     ) -> String {
         let briefPath = folderURL.appendingPathComponent("SLOP_BRIEF.md").path
         let setupPrefix = "Set chat to local and use project folder `\(folderURL.path)`. "
+        let islandReminder = "Follow the Island-Only UI rules and Design System in `SLOP_BRIEF.md` (keep the entire tool self-contained inside Slop Shelf's 460px island — never spawn a separate desktop window — and put persistent preferences in `tool.json`'s `settings` so they appear in Slop Shelf's Settings page)."
         if let issue {
-            return "\(setupPrefix)Read `\(briefPath)` and the existing files in this folder. Please help me fix GitHub Issue #\(issue.number) (\"\(issue.title)\") — ask any quick clarifying questions first, update `build-status.json` as you work, set `phase` to `ready_to_test` when usable so I can toggle \"Test in shelf\" in Sloppr, and bump `version` in `tool.json`."
+            return "\(setupPrefix)Read `\(briefPath)` and the existing files in this folder. \(islandReminder) Please help me fix GitHub Issue #\(issue.number) (\"\(issue.title)\") — ask any quick clarifying questions first, update `build-status.json` as you work, set `phase` to `ready_to_test` with a `testChecklist` when usable so I can hit the hammer in Sloppr to test it live, and bump `version` in `tool.json`."
         }
         if isEdit && isStoreUpdate {
-            return "\(setupPrefix)Read `\(briefPath)` and the existing tool files in this folder. I want to update this Slop Store tool — start by asking me what bug I want to fix or feature I want to add, keep `build-status.json` updated (set `ready_to_test` when usable so I can toggle \"Test in shelf\" in Sloppr), and bump `version` in `tool.json` when ready."
+            return "\(setupPrefix)Read `\(briefPath)` and the existing tool files in this folder. \(islandReminder) I want to update this Slop Store tool — start by asking me what bug I want to fix or feature I want to add, keep `build-status.json` updated (set `ready_to_test` with a `testChecklist` when usable so I can hit the hammer in Sloppr to test it live), and bump `version` in `tool.json` when ready."
         }
         if isEdit {
-            return "\(setupPrefix)Read `\(briefPath)` and inspect the existing tool files in this folder. Start by asking me what I want to change, add, or fix in this tool before editing."
+            return "\(setupPrefix)Read `\(briefPath)` and inspect the existing tool files in this folder. \(islandReminder) Start by asking me what I want to change, add, or fix in this tool before editing."
         }
-        return "\(setupPrefix)Read `\(briefPath)` first, then start a quick planning interview with me to flesh out my rough Slop Shelf tool idea: \"\(roughIdea)\" Once we have a usable build, update `build-status.json` to `ready_to_test` so I can toggle \"Test in shelf\" in Sloppr and test it live."
+        return "\(setupPrefix)Read `\(briefPath)` completely first (especially the Island-Only UI rules, Settings page separation, and Design System), then start a quick planning interview with me to flesh out my rough Slop Shelf tool idea: \"\(roughIdea)\" Cover what belongs on the compact island face vs. tucked into Settings, domain/technical must-haves, and finish the grill by asking what's wrong with normal tools or what I want mine to do differently. Once we have a usable build, update `build-status.json` to `ready_to_test` with a concise `testChecklist` so I can hit the hammer in Sloppr and test it live."
+    }
+
+    /// Formats any failed checklist items, failure explanations, and general testing notes for pre-filling the Edit / Fix chat box.
+    public static func failedTestsSummary(
+        checklist: [String],
+        results: [String: DraftTestItemResult],
+        generalNotes: String = ""
+    ) -> String {
+        var sections: [String] = []
+
+        var failLines: [String] = []
+        for item in checklist {
+            guard let res = results[item], res.status == .failed else { continue }
+            failLines.append("- Failed test: \(item)")
+            let note = res.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !note.isEmpty {
+                failLines.append("  Details: \(note)")
+            }
+        }
+        if !failLines.isEmpty {
+            sections.append(failLines.joined(separator: "\n"))
+        }
+
+        let trimmedNotes = generalNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            sections.append("General testing notes / ideas:\n\(trimmedNotes)")
+        }
+
+        guard !sections.isEmpty else { return "" }
+        return sections.joined(separator: "\n\n") + "\n\nOther notes / tweaks: "
+    }
+
+    /// Wraps a user's bug report or tweak description into a self-contained fix prompt to paste into a new AI chat.
+    public static func fixPrompt(
+        folderURL: URL,
+        toolName: String,
+        problemDescription: String,
+        isStoreUpdate: Bool
+    ) -> String {
+        let briefPath = folderURL.appendingPathComponent("SLOP_BRIEF.md").path
+        let cleaned = problemDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let versionNote = isStoreUpdate ? " Bump `version` in `tool.json` if appropriate." : ""
+        let problemBlock: String
+        if cleaned.isEmpty {
+            problemBlock = "Start by asking me what bug I want to fix or what tweak I want to make to **\(toolName)** before editing."
+        } else {
+            problemBlock = """
+            ## Problem / Change Requested
+            \(cleaned)
+            """
+        }
+        return """
+        Set chat to local and use project folder `\(folderURL.path)`.
+
+        Read `\(briefPath)` completely (including the Island-Only UI rules, Settings page separation, and `window.slopShelf` bridge) and inspect the existing files for **\(toolName)** in this folder.
+
+        \(problemBlock)
+
+        ## How to Fix & Hand Back
+        1. Set `build-status.json` to `"phase": "building"` while making edits inside `\(folderURL.path)` (Slop Shelf hot-reloads the mounted test tool automatically).
+        2. Keep the entire tool self-contained inside Slop Shelf's 460px island (never spawn a separate desktop window) and put persistent preferences in `tool.json`'s `"settings"` so they appear in Slop Shelf's Settings page.
+        3. Ask 1–2 quick clarifying questions first only if the request is ambiguous; otherwise implement the fix cleanly and verify it.\(versionNote)
+        4. When verified, update `build-status.json` to `"phase": "ready_to_test"`, update `"step"` briefly, and refresh `"testChecklist"` with the specific things I should test to confirm the fix works.
+        """
     }
 
     /// Copies the compact handoff prompt to the clipboard and launches/activates the chosen desktop agent app.
@@ -829,19 +931,36 @@ public enum SlopperEngine {
                - Point it out immediately!
                - If it's missing a feature, ask whether they'd like to **(a)** submit a feature request for the existing tool via Slop Shelf's Feedback button, or **(b)** build a custom personal tool/fork tailored to their workflow.
             2. **Run a short, friendly planning interview (3–5 concise questions)** to nail down:
-               - Exact inputs (drag-and-drop files, URLs, clipboard text, or interactive UI controls)
-               - Core workflow & output (copy text, save file, preview, show in Finder)
-               - Visual style, tool name, and icon idea
-               - Edge cases / macOS dependencies
-            3. Once the user confirms the plan, update `build-status.json` to `"phase": "building"` and build the tool!
+               - **Island face vs. Settings page:** Which 2–4 primary controls belong on the compact island face, and which defaults/preferences belong tucked away in Slop Shelf's Settings page?
+               - **Domain & technical must-haves:** Exact standards, formats, devices, or workflows (e.g. PAL 25/50/100fps vs NTSC, display refresh matching, specific audio/mic input selection & gain levels, output folder, post-run actions) — don't assume generic defaults!
+               - **Inputs & output:** Drag-and-drop files/URLs/text vs. interactive controls, closed-notch live badge/status, Finder/clipboard output.
+               - **Visual style, tool name, icon idea & macOS permissions/dependencies.**
+               - **Always end the grill with an open-ended tailoring question:** *"What's frustrating about the normal/existing tools for this, or what do you want your tool to do differently?"* — do not skip this, as it uncovers the user's specific must-haves!
+            3. Present a quick 1-paragraph plan (main island controls, Settings-page items, and whether any headless helper script is needed). Once the user confirms, update `build-status.json` to `"phase": "building"` and build the tool!
             """
         }
 
         return """
         # Slop Shelf Tool Build Brief
 
-        You are building or updating a drop-in tool for **Slop Shelf**, a native macOS Dynamic Island utility shelf.
+        You are building or updating a drop-in tool for **Slop Shelf**, a native macOS Dynamic Island utility shelf (`460px` wide dark Liquid Glass notch / floating island).
         **Working Folder (stay strictly inside this folder):** `\(folderURL.path)`
+
+        ---
+
+        ## NON-NEGOTIABLE Island Architecture Rules (Read First!)
+        1. **Self-Contained Inside the Island — NEVER Spawn a Separate App Window:**
+           - Your tool's **entire UI** must live inside Slop Shelf's `460px` island panel.
+           - **DO NOT** create or launch a separate standalone desktop window, floating "Studio" window, or `.app` GUI bundle as the tool's interface!
+           - The *only* acceptable transient UI outside the island is an ephemeral full-screen selection crosshair (e.g. picking a screen crop region) or subtle passive capture indicator while recording — never a control/settings window.
+        2. **Main Island Face vs. Settings Page (Strict Separation):**
+           - **Main Island Face:** Action-first and uncluttered. Show ONLY the controls the user touches every run (e.g. source toggle, Record/Start/Pause/Stop button, live timer/level meter, quick status). **Never dump a tall stack of configuration toggles/pickers onto the main island face!**
+           - **Settings Page (`"settings"` in `tool.json`):** Put persistent defaults and infrequently changed preferences (save folder, default format/codec, default framerate/PAL presets, default microphone/device, post-recording action, behavior toggles) into `"settings": [...]` in `tool.json`. Slop Shelf renders them natively in its swipeable **`<Tool> Settings`** card, persists them across restarts, injects them as `SLOP_SETTING_<UPPER_ID>` / `SLOP_SETTINGS_JSON`, and syncs them live into web tools via `window.slopShelf.settings` and the `slopshelf:settings` event.
+        3. **Pick `"kind": "web"` vs. `"kind": "script"` Correctly:**
+           - **Use `"kind": "web"` (Default for ALL interactive & native-powered tools):** Whenever the tool needs custom layout, interactive buttons, live meters/timers, device pickers, or multi-step workflows — **even when it needs macOS APIs, Python, ffmpeg, ScreenCaptureKit, CoreAudio, or a small compiled Swift CLI helper** — build the UI in `index.html` inside the island and invoke headless local helpers via `window.slopShelf.run(...)` and `window.slopShelf.spawn(...)`!
+           - **Use `"kind": "script"` ONLY for ultra-simple one-shot utilities:** Use `"kind": "script"` *only* when 0–3 quick per-run fields + a single "Run" button + optional drag-and-drop files is genuinely the entire UX (e.g., drop PDF → compress, count words). **Never use `"kind": "script"` as a launcher for another window!**
+
+        ---
 
         \(modeBlock)
 
@@ -852,8 +971,22 @@ public enum SlopperEngine {
 
         ---
 
+        ## Slop Shelf Visual Design System (Apple HIG + Dynamic Island)
+        Match Slop Shelf's native macOS Dynamic Island look so your tool feels built-in:
+        - **Sizing:** Design cleanly for **`460px` width** (`"preferredSize": "standard"` default; use `"compact"` `380px` or `"wide"` `560px` only if genuinely required). Keep height concise (`180–380px` ideal, clamped `120–640px`), zero horizontal overflow, and avoid internal scrollbars on the main face. Call `window.slopShelf.setHeight(px)` whenever your UI expands/collapses so the island glides smoothly.
+        - **Spacing & Rhythm:** Outer padding `8px 18px 16px 18px`; `10px` between sections; `8px` between controls in a row; `4px` between tightly related labels.
+        - **Surfaces & Controls (injected CSS variables):**
+          - Page background MUST stay `transparent` (`var(--shelf-bg)`) so Slop Shelf's pure-black/charcoal Liquid Glass shell shows through.
+          - Section cards: `background: var(--shelf-card)` (`rgba(255,255,255,0.07)`), `border-radius: var(--shelf-radius-card)` (`14px`), `padding: 10px 12px`.
+          - Interactive buttons/pills/selects: `background: var(--shelf-surface)` (`rgba(255,255,255,0.10)`), hover `var(--shelf-surface-hover)` (`rgba(255,255,255,0.16)`), `border: 1px solid var(--shelf-border)` (`rgba(255,255,255,0.14)`), capsule radius (`999px`) for buttons/segmented pills or `var(--shelf-radius)` (`12px`) for inputs.
+        - **Typography:** `-apple-system, BlinkMacSystemFont, sans-serif`; `13px` semibold card headlines; `12px` medium labels; `11px` `var(--shelf-muted)` captions/hints. Always apply `font-variant-numeric: tabular-nums` to timers, percentages, framerates, audio levels, and counters.
+        - **Semantic Colours:** `var(--shelf-accent)` (your tool's accent), `var(--shelf-blue)` (`#0A84FF` primary action), `var(--shelf-green)` (`#30D158` ready/success), `var(--shelf-orange)` (`#FF9F0A` warning/caution), `var(--shelf-red)` (`#FF736B` recording/destructive/error).
+        - **Custom Icon (`icon.svg`):** Optional clean square SVG (`viewBox="0 0 100 100"`, transparent background, `12..88` bounds for square icons / `8..92` for circular or tapered icons, true transparent cutouts — never paint a solid black background).
+
+        ---
+
         ## Live Status Protocol (`build-status.json`)
-        Sloppr watches `\(folderURL.path)/build-status.json` live to show a **Slop In Progress** card (tool name, icon, phase, and running step).
+        Sloppr watches `\(folderURL.path)/build-status.json` live to show a **Slop In Progress** card (tool name, icon, phase, running step, and guided testing checklist).
         Update `build-status.json` whenever the name, icon, or build stage changes:
         ```json
         {
@@ -863,25 +996,30 @@ public enum SlopperEngine {
           "accent": "purple",
           "phase": "planning | building | ready_to_test | needs_fix",
           "step": "Short human-friendly status (e.g. Writing index.html…)",
+          "testChecklist": [
+            "Open the tool in the island and verify its compact layout",
+            "Open Settings and verify tool preferences appear and persist",
+            "Run the main workflow and check the output",
+            "Test an edge case or cancel mid-run"
+          ],
           "isStoreUpdate": \(isStoreUpdate ? "true" : "false")
         }
         ```
         - Valid `accent` values: `blue`, `red`, `green`, `orange`, `purple`, `pink`, `teal`, `indigo`, `monochrome`.
-        - Optional custom logo: drop a clean square `icon.svg` (transparent background, `viewBox="0 0 100 100"`) in this folder and Slop Shelf will display it automatically!
-        - Set `"phase": "ready_to_test"` and `"step": "Ready to test in shelf"` once `tool.json` and the entrypoint are verified.
+        - When `tool.json` and the entrypoint are verified, set `"phase": "ready_to_test"` and populate `"testChecklist"` with 3–6 concise, specific checks tailored to what the user needs to test (Sloppr displays these as checkboxes and unlocks publishing once they're all ticked off).
 
         ---
 
-        ## Live Testing Workflow (`Test in shelf`)
-        Sloppr gives the user a live **Test in shelf** loop once your draft reaches a usable state:
-        1. **Unlocking the toggle:** As soon as a valid `tool.json` and working entrypoint exist in `\(folderURL.path)` (and `build-status.json` is set to `"phase": "ready_to_test"`), Sloppr automatically reveals a **"Test in shelf"** toggle on the user's **Slop In Progress** card.
-        2. **Where the dev tool appears:** When the user turns **"Test in shelf"** ON, Slop Shelf mounts this draft directly at the **far right of the top tool dot bar** and the **bottom of "Your Slop Shelf"** in Slop Manager. It is clearly marked as in development with an **amber dashed-ring dot**, an amber **`DEV` / `In Dev`** badge, and an **In Development** footer bar.
-        3. **Real shelf testing:** While mounted in shelf, the user can test real two-finger swiping, Dynamic Island / floating-island sizing, drag-and-drop, clipboard routing, and live notifications without publishing yet.
-        4. **Automatic live hot-reload:** Whenever you save edits inside `\(folderURL.path)` (`index.html`, scripts, `icon.svg`, or `tool.json`), Slop Shelf automatically reloads the mounted dev tool on the shelf. Set `"phase": "building"` while making edits, then set `"phase": "ready_to_test"` once your changes are saved and verified.
+        ## Guided Shelf Testing Workflow (Hammer + Checklist)
+        Sloppr gives the user a guided live testing loop right on their shelf once your draft reaches `ready_to_test`:
+        1. **Launching the test:** When `tool.json`, the entrypoint, and `"phase": "ready_to_test"` exist in `\(folderURL.path)`, Sloppr prompts the user to **hit the purple hammer button** on their **Slop In Progress** card to mount and open the tool live on their shelf.
+        2. **Where the test tool appears:** Slop Shelf mounts this draft at the **far right of the top tool dot bar** and the **bottom of "Your Slop Shelf"** in Slop Manager, styled in **Sloppr purple** (purple dashed-ring dot, purple **`TEST` / `In Test`** badge, and a purple **Sloppr Test Build** footer bar).
+        3. **Guided testing checklist:** Sloppr walks the user through every item in your `testChecklist`. Publishing to **\(isStoreUpdate ? "Slop Store" : "My Slop Shelf")** stays hidden until the user has ticked off every check.
+        4. **Automatic live hot-reload & Edit / Fix loop:** If something isn't right, the user hits the **Edit / Fix** wrench button next to the hammer to describe the issue and paste a fix prompt into chat. Whenever you save edits inside `\(folderURL.path)` (`index.html`, scripts, `icon.svg`, or `tool.json`), Slop Shelf automatically reloads the mounted test tool on the shelf. Set `"phase": "building"` while editing, then `"phase": "ready_to_test"` with an updated `testChecklist` when verified.
         5. **Guide the user at each checkpoint:**
-           - Once your first usable build is ready, explicitly tell the user to flip **"Test in shelf"** ON in Sloppr (and look for the amber dev dot at the far right of their shelf) so they can try it live and share feedback.
-           - After each fix or iteration, tell the user the dev tool has reloaded on their shelf (or they can click the reload icon in its amber In-Development bar) and ask them to verify the change.
-           - Once the user is happy with it, remind them they can click **\(isStoreUpdate ? "Push Update PR" : "Publish to My Slop")** in Sloppr to graduate it out of development.
+           - Once your first usable build is ready, tell the user to **hit the hammer button in Sloppr** (and look for the purple test dot at the far right of their shelf) and work through the testing checklist.
+           - After each fix or iteration, tell the user the test tool has hot-reloaded on their shelf and ask them to re-check the relevant item.
+           - Once all checks are ticked off, Sloppr will ask if they'd like to **\(isStoreUpdate ? "Push Update PR" : "Publish to My Slop Shelf")**.
 
         ---
 
@@ -894,28 +1032,89 @@ public enum SlopperEngine {
           "version": "\(existingManifest?.version ?? "1.0.0")",
           "tagline": "<Concise 1-line description>",
           "details": "<2-3 sentence description of how it works>",
-          "symbol": "<valid SF Symbol name, e.g. wand.and.stars, photo, timer, curlybraces>",
+          "symbol": "<valid SF Symbol name, e.g. wand.and.stars, photo, timer, record.circle>",
           "category": "Utilities",
           "accent": "purple",
+          "preferredSize": "standard",
           "personal": \(isStoreUpdate ? "false" : "true"),
-          "kind": "web" or "script",
-          "entrypoint": "index.html" or "run.py",
-          "preferredHeight": 260
+          "kind": "web",
+          "entrypoint": "index.html",
+          "preferredHeight": 260,
+          "accepts": ["files", "urls", "text"],
+          "settings": [
+            { "id": "save_folder", "label": "Save Folder", "type": "folder", "defaultValue": "~/Desktop" },
+            { "id": "preset", "label": "Default Preset", "type": "picker", "options": ["Fast", "Balanced", "Quality"], "defaultValue": "Balanced" },
+            { "id": "auto_copy", "label": "Copy Result", "type": "toggle", "defaultValue": "true" }
+          ],
+          "permissions": [
+            { "kind": "filesAndFolders", "reason": "Saves output files directly to your chosen folder.", "optional": true }
+          ]
         }
         ```
+        - Valid `category` values: `Media`, `Files`, `Automation`, `Utilities`, `Community`.
+        - Valid `settings` / `fields` types: `"toggle"` (`"true"`/`"false"`), `"picker"` (`options` array), `"folder"` (native macOS folder chooser), `"text"` (single-line input).
+        - Valid `permissions` `kind` values: `screenRecording`, `microphone`, `filesAndFolders`, `automation`, `fullDiskAccess`, `appManagement`. Declaring permissions surfaces them cleanly inside Slop Shelf's centralized Permissions UI and `<Tool> Settings` header!
 
-        ### Choosing `"kind": "web"` vs `"kind": "script"`
-        - **Use `"kind": "web"`** (self-contained HTML/CSS/JS `index.html`, zero build step) for interactive mini-apps, calculators, timers, converters, formatters, color pickers, scratchpads, or visual utilities.
-          - Slop Shelf automatically injects dark-mode CSS variables: `--shelf-bg`, `--shelf-surface`, `--shelf-border`, `--shelf-accent`, `--shelf-text`, `--shelf-muted`, `--shelf-radius`.
-          - JS bridge available: `window.slopShelf.copy(text)` and `window.slopShelf.openURL(url)`.
-          - **Layout rules:** Design cleanly for **`460px` width**, transparent background, rounded Apple-style dark controls, zero horizontal overflow, concise vertical height (200–380px).
-        - **Use `"kind": "script"`** (Python 3 or zsh) when processing local files or running macOS commands.
-          - Include `"interpreter": "/usr/bin/env"`, `"interpreterArgs": ["python3"]`, `"accepts": ["files"]` (or `"urls"`, `"text"`), optional `"fileExtensions"`, `"fields"` (`type`: `"text" | "toggle" | "picker"`), and `"actionTitle"`.
-          - Inputs arrive via `SLOP_INPUT_JSON` (`{"files": [...], "text": "..."}`) and `SLOP_FIELD_<UPPER_ID>`.
-          - Print `SLOP_PROGRESS <0.0-1.0> <status>` for live progress and `SLOP_RESULT_FILE <path>` to expose a **Show in Finder** button.
+        ---
 
-        ## Hard Safety & Quality Rules
-        - Never modify files outside `\(folderURL.path)`.
+        ## Runtime APIs (`"kind": "web"` Bridge & `"kind": "script"` Protocol)
+
+        ### A. `"kind": "web"` (`window.slopShelf` JS Bridge — Preferred for Interactive & Hybrid Tools)
+        Slop Shelf injects `window.slopShelf` and all `--shelf-*` CSS variables at document start:
+        - **Settings (synced live with Slop Shelf's Settings page):**
+          - `window.slopShelf.settings` — synchronous initial object `{ [id]: value }`
+          - `await window.slopShelf.getSettings()` — fetches latest persisted settings
+          - `await window.slopShelf.setSetting(id, value)` — persists a setting (works for both declared `"settings"` and extra tool state like selected mic/preset!) and syncs the Settings page live
+          - `window.addEventListener('slopshelf:settings', (e) => { /* e.detail is updated settings map */ })`
+        - **Running Local Headless Scripts & Native Helpers (stays strictly inside your tool folder):**
+          - `const res = await window.slopShelf.run('helper.py', ['--list-mics'], { EXTRA_VAR: '1' })` → `{ ok, code, stdout, stderr, error? }`
+          - `const { runId } = await window.slopShelf.spawn('recorder.sh', ['--start'])` — long-running helper tracked by Slop Shelf (automatically terminated cleanly on Cancel, Quit, or Hot-reload!)
+          - `window.slopShelf.kill(runId)` — cleanly terminates a spawned helper (`SIGTERM` → `SIGKILL`)
+          - `window.addEventListener('slopshelf:proc', (e) => { /* { runId, event: 'stdout'|'stderr'|'exit', line?, code?, cancelled?, error? } */ })`
+          - Every script run/spawned automatically receives `SLOP_TOOL_DIR`, `SLOP_TOOL_ID`, `SLOP_SETTINGS_JSON`, `SLOP_SETTING_<UPPER_ID>`, and `SLOP_INPUT_JSON`.
+        - **Dynamic Island Chrome, Live Status & Under-Notch Bar:**
+          - `window.slopShelf.setBadge(badge)` — updates the closed-notch bar / floating mini-pill (`null` to clear):
+            - `{ type: 'recording', text: 'REC 00:12' }` — **highest priority**, renders a glowing crimson **Knight Rider sliding scanner light** under the notch (and red live pill on non-notch displays) and automatically focuses this tool when reopening the shelf!
+            - `{ type: 'live', text: '00:12' }` — ambient live status text
+            - `{ type: 'progress', value: 0.4 }` (`value: null` for indeterminate sliding blue bar)
+            - `{ type: 'ready' }`, `{ type: 'done' }`, `{ type: 'failed' }`
+          - `window.slopShelf.setMenuBarTitle('REC 00:12')` — shows concise live status right next to Slop Shelf's macOS menu bar icon (pass `null` or `''` to clear)
+          - `window.slopShelf.notify('Saved clip.mov', { type: 'done' })` — flashes closed-shelf notification pill (with sound if enabled)
+          - `window.slopShelf.setKeepsOpen(true | false)` — keeps the island open during active interaction
+          - `window.slopShelf.hold(true | false)` — temporarily holds the island open during interactive menus/pickers
+          - `window.slopShelf.closeShelf()` — cleanly glides the island closed (e.g. when starting a screen recording)
+          - `window.slopShelf.setHeight(px)` — smoothly resizes island height (`120–640px`)
+          - `window.addEventListener('slopshelf:lifecycle', (e) => { /* { event: 'opened' | 'closed', byHand?: boolean } */ })`
+        - **Inter-Tool Handoff (Droppr & Other Shelf Tools):**
+          - `await window.slopShelf.sendToDroppr(paths, { open: false })` — parks one or more local file paths straight into **Droppr** (auto-enabling Droppr if needed) → `{ ok, count }`
+          - `await window.slopShelf.sendToTool(toolId, { files?, text?, url?, open: true })` — hands output files/text/URLs to another Slop Shelf tool (or `null` for smart routing) → `{ ok }`
+          - `window.slopShelf.openTool(toolId)` and `window.slopShelf.openSettings()` (opens this tool's native Settings card)
+        - **Native macOS Files, Clipboard, Share Sheet, Sounds, Haptics & Permissions:**
+          - `window.slopShelf.revealInFinder(path)` / `window.slopShelf.openFile(path)` (opens in default macOS app)
+          - `window.slopShelf.shareFile(paths)` — opens native macOS AirDrop / Share sheet anchored to the island
+          - `window.slopShelf.copy(text)` / `window.slopShelf.copyFiles(paths)` (copies real file objects to clipboard so `Cmd+V` pastes files into Finder/NLEs/Slack!) / `await window.slopShelf.readClipboard()` → `{ text, files }`
+          - `await window.slopShelf.pickFolder({ prompt, message, initialPath })` and `await window.slopShelf.pickFiles({ multiple, extensions, prompt, message, initialPath })`
+          - `window.slopShelf.playSound('done' | 'pop' | 'error' | 'tick')` (respects Slop Shelf's Sound setting) & `window.slopShelf.haptic('tap' | 'success' | 'warning')`
+          - `await window.slopShelf.getPermissions()` → `{ [kind]: 'granted' | 'notGranted' | 'userRefused' }` and `window.slopShelf.requestPermission(kind)`
+          - `await window.slopShelf.confirm({ title, message, confirmTitle, cancelTitle })` → `boolean` and `window.slopShelf.alert({ title, message })`
+          - `await window.slopShelf.getInput()` / `clearInput()` + `slopshelf:input` event (`{ files: [...], text: "..." }`)
+          - `window.slopShelf.openURL(url)` (http/https)
+          - Feature detection: `window.slopShelf.version` (`2`) and `window.slopShelf.capabilities` array.
+
+        ### B. `"kind": "script"` (Simple One-Shot File/Command Utilities Only)
+        - Include `"interpreter": "/usr/bin/env"`, `"interpreterArgs": ["python3"]` (or `"/bin/zsh"`), `"accepts": ["files"]` / `"urls"` / `"text"`, optional `"fileExtensions"`, minimal per-run `"fields"` (0–3 max — put defaults in `"settings"`!), and `"actionTitle"`.
+        - Inputs arrive via `SLOP_INPUT_JSON`, `SLOP_FIELD_<UPPER_ID>`, `SLOP_SETTINGS_JSON`, and `SLOP_SETTING_<UPPER_ID>`.
+        - Print `SLOP_PROGRESS <0.0-1.0> <status>` for live progress and `SLOP_RESULT_FILE <path>` to expose a **Show in Finder** button.
+
+        ### C. Native macOS Helpers (ScreenCaptureKit, CoreAudio, Display Modes, etc.)
+        - Need native Swift frameworks? Put compact `.swift` source files inside this folder and **compile a headless CLI binary lazily on first run into `~/Library/Caches/SlopShelf/\(slug)/`** (checking source mtimes so edits recompile automatically) — **NEVER store a compiled binary or `.app` bundle inside `\(folderURL.path)`!**
+        - Headless helpers launched via `window.slopShelf.run` / `spawn` inherit Slop Shelf's TCC permissions (Screen Recording, Microphone, Files & Folders) automatically — no separate `.app` bundle or duplicate permission prompt needed!
+
+        ---
+
+        ## Hard Safety, Packaging & Quality Rules
+        - Never modify files outside `\(folderURL.path)` (except compiling runtime caches under `~/Library/Caches/SlopShelf/` or saving user-requested outputs).
+        - Keep the tool folder lightweight (**max 500 KB per file, 1.5 MB total** so it passes Slop Store preflight checks) — never commit compiled binaries, `.app` bundles, `node_modules`, or downloaded third-party binaries inside the tool folder.
         - Never hardcode personal paths like `/Users/<username>/...` or API keys/secrets (use `~` or relative paths so the tool can be safely shared to the Slop Store later).
         - Make scripts executable (`chmod +x`) and validate `tool.json` is valid JSON before marking `"ready_to_test"`.
         """
@@ -925,11 +1124,16 @@ public enum SlopperEngine {
     public static func buildVibeCodePrompt(userRequest: String, conversationContext: String) -> String {
         let toolsDir = ShelfPaths.dropInTools.path
         return """
-        You are building a personal drop-in tool for the macOS app **Slop Shelf** (it will appear in the user's "My Slop" tab).
+        You are building a personal drop-in tool for the macOS app **Slop Shelf** (a 460px Dynamic Island utility shelf; the tool appears in the user's "My Slop" tab).
 
         ## Target Installation Directory
         Create a new folder inside:
         `\(toolsDir)/<short-kebab-slug>/`
+
+        ## Core Island Architecture Rules
+        - **Self-contained inside the 460px island:** NEVER spawn a separate standalone desktop window or `.app` GUI.
+        - **Separate main controls from Settings:** Keep the main island UI lean and action-first; put persistent defaults/preferences into `"settings": [...]` in `tool.json` so Slop Shelf renders them natively in its Settings page.
+        - **Prefer `"kind": "web"`** (`index.html` + optional headless local helper scripts via `window.slopShelf.run(...)` / `spawn(...)`) for interactive or native-powered tools; use `"kind": "script"` only for ultra-simple one-shot utilities.
 
         ## Required `tool.json` Manifest Schema
         Every tool MUST contain a valid `tool.json` at the root of its folder:
@@ -943,15 +1147,17 @@ public enum SlopperEngine {
           "symbol": "<valid SF Symbol name>",
           "category": "Utilities",
           "accent": "purple",
+          "preferredSize": "standard",
           "personal": true,
-          "kind": "web" or "script",
-          "entrypoint": "index.html" or "run.py",
-          "preferredHeight": 260
+          "kind": "web",
+          "entrypoint": "index.html",
+          "preferredHeight": 260,
+          "settings": []
         }
         ```
-        - Choose `"kind": "web"` (self-contained HTML/CSS/JS `index.html`, no external build step) for interactive utilities, designing cleanly for **460px width** with transparent background and `--shelf-*` CSS variables.
-        - Choose `"kind": "script"` (Python 3 or zsh) for local file/command processing (`SLOP_INPUT_JSON`, `SLOP_FIELD_<UPPER_ID>`, `SLOP_PROGRESS`, `SLOP_RESULT_FILE`).
-        - Never modify files outside `\(toolsDir)/` and never hardcode personal paths or secrets.
+        - Web tools receive `--shelf-*` CSS variables and `window.slopShelf` v2 (`settings`, `getSettings`, `setSetting`, `run`, `spawn`, `kill`, `setBadge` including `'recording'` red Knight Rider under-notch bar, `setMenuBarTitle`, `notify`, `setKeepsOpen`, `hold`, `closeShelf`, `setHeight`, `sendToDroppr`, `sendToTool`, `openTool`, `openSettings`, `revealInFinder`, `openFile`, `shareFile`, `copy`, `copyFiles`, `readClipboard`, `pickFolder`, `pickFiles`, `playSound`, `haptic`, `getPermissions`, `requestPermission`, `confirm`, `alert`, `getInput`, `openURL`, plus `slopshelf:lifecycle` events).
+        - Script tools receive `SLOP_INPUT_JSON`, `SLOP_FIELD_<UPPER_ID>`, `SLOP_SETTINGS_JSON`, `SLOP_SETTING_<UPPER_ID>`, and support `SLOP_PROGRESS` / `SLOP_RESULT_FILE`.
+        - Never modify files outside `\(toolsDir)/`, never commit compiled binaries or `.app` bundles, and never hardcode personal paths or secrets.
         - Verify `tool.json` is valid JSON and keep your final reply concise.
 
         \(conversationContext.isEmpty ? "" : "## Previous Conversation\n\(conversationContext)\n\n")## User Request

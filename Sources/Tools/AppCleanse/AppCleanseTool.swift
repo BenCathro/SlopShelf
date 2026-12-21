@@ -1,8 +1,145 @@
 import AppKit
+import Darwin
 import Foundation
 import ShelfCore
 import ShelfUI
 import SwiftUI
+
+/// Watches `~/.Trash` (or any target directory in tests) for additions/empties.
+/// Uses a zero-polling `DispatchSource` (`O_EVTONLY`) when permitted (Full Disk Access granted),
+/// and falls back to lightweight `stat()` (`st_mtimespec` + `st_nlink`) polling when FDA is absent
+/// and `allowStatPolling` is true (i.e. while Deletr is actively visible).
+@MainActor
+public final class TrashChangeMonitor {
+    public enum Mode: Equatable {
+        case stopped
+        case dispatchSource
+        case statPolling
+    }
+
+    private struct StatStamp: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let nlink: UInt16
+    }
+
+    public private(set) var mode: Mode = .stopped
+
+    private let trashURL: URL
+    private let pollInterval: TimeInterval
+    private let debounceNanoseconds: UInt64
+    private let forceStatPolling: Bool
+    private let shouldContinuePolling: (() -> Bool)?
+    private let onChange: @MainActor () -> Void
+
+    private var source: DispatchSourceFileSystemObject?
+    private var debounceTask: Task<Void, Never>?
+    private var pollTimer: Timer?
+    private var lastStamp: StatStamp?
+
+    public init(
+        trashURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"),
+        pollInterval: TimeInterval = 1.5,
+        debounceNanoseconds: UInt64 = 250_000_000,
+        forceStatPolling: Bool = false,
+        shouldContinuePolling: (() -> Bool)? = nil,
+        onChange: @escaping @MainActor () -> Void
+    ) {
+        self.trashURL = trashURL
+        self.pollInterval = pollInterval
+        self.debounceNanoseconds = debounceNanoseconds
+        self.forceStatPolling = forceStatPolling
+        self.shouldContinuePolling = shouldContinuePolling
+        self.onChange = onChange
+    }
+
+    public func start(allowStatPolling: Bool) {
+        if mode == .dispatchSource { return }
+        if mode == .statPolling {
+            if !allowStatPolling { stop() }
+            return
+        }
+
+        if !forceStatPolling {
+            let fd = open(trashURL.path, O_EVTONLY)
+            if fd >= 0 {
+                let src = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .delete, .rename, .extend, .attrib],
+                    queue: .main
+                )
+                src.setEventHandler { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.scheduleChange()
+                    }
+                }
+                src.setCancelHandler {
+                    close(fd)
+                }
+                src.resume()
+                source = src
+                mode = .dispatchSource
+                return
+            }
+        }
+
+        guard allowStatPolling else { return }
+        lastStamp = currentStatStamp()
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+        mode = .statPolling
+    }
+
+    public func stop() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        source?.cancel()
+        source = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+        lastStamp = nil
+        mode = .stopped
+    }
+
+    private func scheduleChange() {
+        debounceTask?.cancel()
+        let delay = debounceNanoseconds
+        debounceTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.onChange()
+        }
+    }
+
+    private func pollTick() {
+        if let check = shouldContinuePolling, !check() {
+            stop()
+            return
+        }
+        let stamp = currentStatStamp()
+        if stamp != lastStamp {
+            lastStamp = stamp
+            onChange()
+        }
+    }
+
+    private func currentStatStamp() -> StatStamp? {
+        var st = stat()
+        guard stat(trashURL.path, &st) == 0 else { return nil }
+        return StatStamp(
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            nlink: st.st_nlink
+        )
+    }
+}
 
 @MainActor
 public final class AppCleanseModel: ObservableObject {
@@ -14,6 +151,8 @@ public final class AppCleanseModel: ObservableObject {
     @Published public var report: CleanseReport?
     @Published public var recoverReport: RecoverReport?
     @Published public var recentlyDeleted: [RecentlyDeletedApp] = []
+    @Published public var deletionHistory: [DeletionLogEntry] = []
+    @Published public var historyExpanded = false
     @Published public var cachedIcons: [UUID: NSImage] = [:]
     @Published public var trashAccessBlocked = false
     @Published public var dismissedTrashNotice = false
@@ -61,6 +200,10 @@ public final class AppCleanseTool: ShelfTool {
     private var appPicker: NSOpenPanel?
     private var workTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var trashMonitor: TrashChangeMonitor?
+    private var activeObserver: NSObjectProtocol?
+    private var isEnabledState = false
+    private var isVisibleState = false
 
     public init() {
         super.init(manifest: ShelfToolManifest(
@@ -111,6 +254,7 @@ public final class AppCleanseTool: ShelfTool {
             onCleanse: { [weak self] in self?.runCleanse() },
             onRecover: { [weak self] record in self?.recoverDeleted(record) },
             onRefreshTrash: { [weak self] in self?.refreshRecentlyDeleted() },
+            onClearHistory: { [weak self] in self?.clearHistory() },
             onClear: { [weak self] in self?.clearAll() },
             onDismissReport: { [weak self] in self?.clearReport() },
             onDismissRecoverReport: { [weak self] in self?.model.recoverReport = nil }
@@ -122,12 +266,29 @@ public final class AppCleanseTool: ShelfTool {
     }
 
     public override func didEnable() {
+        isEnabledState = true
+        installActiveObserverIfNeeded()
         refreshRecentlyDeleted()
     }
 
+    public override func didDisable() {
+        isEnabledState = false
+        isVisibleState = false
+        trashMonitor?.stop()
+        removeActiveObserver()
+    }
+
     public override func opened(byHand: Bool) {
+        isVisibleState = true
+        if badge == .done || badge == .ready || badge == .failed { badge = nil }
         // Re-check the Bin every time Deletr is brought to the front so emptied items disappear automatically
         refreshRecentlyDeleted()
+        updateTrashMonitoring()
+    }
+
+    public override func closed() {
+        isVisibleState = false
+        updateTrashMonitoring()
     }
 
     public override var keepsOpen: Bool { model.scanResult != nil || model.cleansing || model.recoveringID != nil }
@@ -171,15 +332,18 @@ public final class AppCleanseTool: ShelfTool {
         return true
     }
 
-    /// Reconciles stored Recently Deleted entries with the macOS Bin off the main actor and refreshes cached icons.
+    /// Reconciles stored Recently Deleted entries with the macOS Bin off the main actor, loads deletion history, and refreshes cached icons.
     public func refreshRecentlyDeleted() {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                AppCleanseTrashStore.reconcileWithTrash()
+            let (result, history) = await Task.detached(priority: .utility) {
+                let res = AppCleanseTrashStore.reconcileWithTrash()
+                let hist = AppCleanseHistoryStore.load()
+                return (res, hist)
             }.value
             guard !Task.isCancelled, let self else { return }
             self.model.recentlyDeleted = result.records
+            self.model.deletionHistory = history
             self.model.trashAccessBlocked = result.trashAccessBlocked
             if !result.trashAccessBlocked {
                 self.model.dismissedTrashNotice = false
@@ -193,6 +357,63 @@ public final class AppCleanseTool: ShelfTool {
                     self.model.cachedIcons[rec.id] = img
                 }
             }
+            self.updateTrashMonitoring()
+        }
+    }
+
+    public func clearHistory() {
+        AppCleanseHistoryStore.clear()
+        model.deletionHistory = []
+        model.historyExpanded = false
+    }
+
+    private func updateTrashMonitoring() {
+        guard isEnabledState, !model.recentlyDeleted.isEmpty else {
+            trashMonitor?.stop()
+            return
+        }
+        let visible = isVisibleState && (host?.isToolVisible(id) ?? true)
+        let monitor = trashMonitor ?? {
+            let m = TrashChangeMonitor(
+                shouldContinuePolling: { [weak self] in
+                    guard let self else { return false }
+                    return self.isEnabledState
+                        && self.isVisibleState
+                        && !self.model.recentlyDeleted.isEmpty
+                        && (self.host?.isToolVisible(self.id) ?? true)
+                },
+                onChange: { [weak self] in
+                    self?.refreshRecentlyDeleted()
+                }
+            )
+            self.trashMonitor = m
+            return m
+        }()
+        monitor.start(allowStatPolling: visible)
+    }
+
+    private func installActiveObserverIfNeeded() {
+        guard activeObserver == nil else { return }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isEnabledState,
+                      self.isVisibleState,
+                      !self.model.recentlyDeleted.isEmpty,
+                      (self.host?.isToolVisible(self.id) ?? true) else { return }
+                self.refreshRecentlyDeleted()
+            }
+        }
+    }
+
+    private func removeActiveObserver() {
+        if let obs = activeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            activeObserver = nil
         }
     }
 
@@ -235,14 +456,30 @@ public final class AppCleanseTool: ShelfTool {
                 ShelfPermissions.markGranted(.appManagement)
             }
 
+            var addedRecord: RecentlyDeletedApp? = nil
             if !rep.trashedRecords.isEmpty {
-                AppCleanseTrashStore.addRecord(
+                addedRecord = AppCleanseTrashStore.addRecord(
                     appName: scan.appName,
                     bundleID: scan.bundleID,
                     iconPNG: iconPNG,
                     trashedItems: rep.trashedRecords,
                     permanentlyRemovedCount: rep.permanentlyRemovedCount
                 )
+            }
+            if rep.removedCount > 0 {
+                let entry = DeletionLogEntry(
+                    recentlyDeletedID: addedRecord?.id,
+                    appName: scan.appName,
+                    bundleID: scan.bundleID,
+                    deletedAt: addedRecord?.deletedAt ?? Date(),
+                    removedCount: rep.removedCount,
+                    freedBytes: rep.freedBytes,
+                    trashedCount: rep.trashedRecords.count,
+                    permanentlyRemovedCount: rep.permanentlyRemovedCount,
+                    status: rep.trashedRecords.isEmpty ? .permanentlyDeleted : .inBin,
+                    items: rep.removedItems
+                )
+                AppCleanseHistoryStore.append(entry)
             }
             guard let self else { return }
             self.model.cleansing = false
@@ -253,13 +490,13 @@ public final class AppCleanseTool: ShelfTool {
             if rep.failedItems.isEmpty {
                 self.model.scanResult = nil
                 self.model.artifacts = []
-                self.badge = .done
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .done
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .done, message: "Cleansed \(scan.appName)")
             } else {
                 // Keep only remaining blocked items visible so user can fix permissions in 1 click
                 let failedPaths = Set(rep.failedItems.map { $0.url.standardizedFileURL.path })
                 self.model.artifacts = self.model.artifacts.filter { failedPaths.contains($0.id) }
-                self.badge = .failed
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
             }
         }
     }
@@ -281,7 +518,7 @@ public final class AppCleanseTool: ShelfTool {
             guard let self else { return }
             self.model.recoveringID = nil
             self.model.recoverReport = rep
-            self.badge = rep.failedItems.isEmpty ? .done : .failed
+            self.badge = self.host?.isToolVisible(self.id) == true ? nil : (rep.failedItems.isEmpty ? .done : .failed)
             self.host?.releaseHold(for: 4)
             self.refreshRecentlyDeleted()
         }

@@ -45,11 +45,16 @@ public final class SlopperModel: ObservableObject {
     @Published public var ideaText = ""
     @Published public var drafts: [SlopDraftItem] = []
     @Published public var testingInShelfDraftIDs: Set<String> = Set(DropInDevShelfRegistry.testingDraftIDs)
-    @Published public var previewingDraftID: String? = nil
-    @Published public var previewTool: DropInTool? = nil
+    @Published public var startedTestingDraftIDs: Set<String> = DropInDevTestChecklistRegistry.startedDraftIDs
+    @Published public var testResultsByDraftID: [String: [String: DraftTestItemResult]] = DropInDevTestChecklistRegistry.allResultsMap()
+    @Published public var generalNotesByDraftID: [String: String] = DropInDevTestChecklistRegistry.allGeneralNotesMap()
+    @Published public var expandedDraftIDs: Set<String> = []
 
-    // Guided Handoff Pop-Up
+    // Guided Handoff & Edit / Fix Chat Composer
     @Published public var activeHandoff: HandoffSession? = nil
+    @Published public var fixingDraft: SlopDraftItem? = nil
+    @Published public var fixProblemText = ""
+    @Published public var fixPrefillBanner = ""
 
     // Shipped Slop + GitHub Issues + Store PR Submission
     @Published public var shippedTools: [ShippedSlopItem] = []
@@ -151,15 +156,22 @@ public final class SlopperTool: ShelfTool {
             onStartBuild: { [weak self] in self?.startDesktopBuild() },
             onCancelHandoff: { [weak self] session in self?.cancelHandoff(session) },
             onReopenHandoff: { [weak self] draft in self?.reopenHandoff(for: draft) },
-            onTestDraft: { [weak self] draft in self?.openDraftPreview(draft) },
             onToggleTestInShelf: { [weak self] draft, enabled in self?.toggleTestInShelf(draft, enabled: enabled) },
             onOpenDevToolOnShelf: { [weak self] draft in
                 self?.host?.openTool(id: DropInTool.devToolID(forDraftID: draft.id), byHand: true)
             },
-            onReloadPreview: { [weak self] in self?.reloadDraftPreview() },
-            onClosePreview: { [weak self] in
-                self?.model.previewingDraftID = nil
-                self?.model.previewTool = nil
+            onSetTestItemStatus: { [weak self] draft, item, status in
+                self?.setTestItemStatus(draft: draft, item: item, status: status)
+            },
+            onSetTestItemNote: { [weak self] draft, item, note in
+                self?.setTestItemNote(draft: draft, item: item, note: note)
+            },
+            onOpenFixDraft: { [weak self] draft in self?.openFixComposer(for: draft) },
+            onCopyAndOpenFixAgent: { [weak self] in self?.copyAndOpenFixAgent() },
+            onCloseFixDraft: { [weak self] in
+                self?.model.fixingDraft = nil
+                self?.model.fixProblemText = ""
+                self?.model.fixPrefillBanner = ""
             },
             onPublishDraft: { [weak self] draft in self?.publishDraft(draft) },
             onDiscardDraft: { [weak self] draft in self?.discardDraft(draft) },
@@ -173,6 +185,7 @@ public final class SlopperTool: ShelfTool {
             onRefreshIssues: { [weak self] in self?.refreshOpenIssues(force: true) },
             onSendCLI: { [weak self] in self?.sendCLIPrompt() },
             onCancelCLI: { [weak self] in self?.cancelAllWork() },
+            onClearError: { [weak self] in self?.clearError() },
             onCloudSetup: {
                 if let url = SlopperEngine.cloudSetupGuideURL() { NSWorkspace.shared.open(url) }
             },
@@ -192,7 +205,7 @@ public final class SlopperTool: ShelfTool {
                 self?.host?.openTool(id: "slopper", byHand: true)
             },
             onOpenDraftsFolder: { NSWorkspace.shared.open(ShelfPaths.draftTools) },
-            onClearChat: { [weak self] in self?.model.messages = []; self?.model.errorText = "" },
+            onClearChat: { [weak self] in self?.model.messages = []; self?.clearError() },
             onCloudSetup: {
                 if let url = SlopperEngine.cloudSetupGuideURL() { NSWorkspace.shared.open(url) }
             },
@@ -208,7 +221,7 @@ public final class SlopperTool: ShelfTool {
             || !model.inputText.isEmpty
             || model.isGenerating
             || model.activeHandoff != nil
-            || model.previewingDraftID != nil
+            || model.fixingDraft != nil
             || model.submittingTarget != nil
     }
 
@@ -225,6 +238,9 @@ public final class SlopperTool: ShelfTool {
     }
 
     public override func opened(byHand: Bool) {
+        if !model.isGenerating && (badge == .done || badge == .ready || badge == .failed) {
+            badge = nil
+        }
         scanEnvironment()
         startWatchers()
         refreshDraftsAndShipped()
@@ -237,6 +253,7 @@ public final class SlopperTool: ShelfTool {
         model.isGenerating = false
         model.liveLogLine = ""
         badge = nil
+        menuBarTitle = nil
     }
 
     public func clearError() {
@@ -264,16 +281,25 @@ public final class SlopperTool: ShelfTool {
         scanEnvironment()
         refreshDraftsAndShipped()
         model.selectedTab = .build
-        model.previewingDraftID = nil
-        model.previewTool = nil
         model.submittingTarget = nil
+        model.activeHandoff = nil
+        model.fixingDraft = nil
         if showHandoff, let draft = model.drafts.first(where: { $0.id == draftID }) {
-            reopenHandoff(for: draft)
+            if draft.isReadyToTest {
+                openFixComposer(for: draft)
+            } else {
+                reopenHandoff(for: draft)
+            }
+        } else {
+            model.expandedDraftIDs.insert(draftID)
         }
     }
 
     public func syncTestingInShelfState() {
         model.testingInShelfDraftIDs = Set(DropInDevShelfRegistry.testingDraftIDs)
+        model.startedTestingDraftIDs = DropInDevTestChecklistRegistry.startedDraftIDs
+        model.testResultsByDraftID = DropInDevTestChecklistRegistry.allResultsMap()
+        model.generalNotesByDraftID = DropInDevTestChecklistRegistry.allGeneralNotesMap()
     }
 
     // MARK: Watchers & Environment Scanning
@@ -307,27 +333,32 @@ public final class SlopperTool: ShelfTool {
         model.drafts = SlopperEngine.loadAllDrafts()
         let folderIDs = existingDraftFolderIDs()
         let activeTesting = DropInDevShelfRegistry.prune(existingDraftFolderIDs: folderIDs)
+        DropInDevTestChecklistRegistry.prune(existingDraftFolderIDs: folderIDs)
         model.testingInShelfDraftIDs = Set(activeTesting)
+        model.startedTestingDraftIDs = DropInDevTestChecklistRegistry.startedDraftIDs
+        model.testResultsByDraftID = DropInDevTestChecklistRegistry.allResultsMap()
+        model.generalNotesByDraftID = DropInDevTestChecklistRegistry.allGeneralNotesMap()
+        model.expandedDraftIDs.formIntersection(folderIDs)
+        if let fixing = model.fixingDraft, !folderIDs.contains(fixing.id) {
+            model.fixingDraft = nil
+            model.fixProblemText = ""
+        }
         updateDraftBadge()
 
-        // Live hot-reload if any draft is currently mounted via "Test in shelf" (or just pruned)
+        // Live hot-reload if any draft is currently mounted via hammer test (or just pruned)
         if !activeTesting.isEmpty || activeTesting != prevTesting {
             host?.reloadDropInTools()
         }
 
-        // Live hot-reload if user is currently previewing a draft that changed on disk
-        if let previewID = model.previewingDraftID,
-           let updated = model.drafts.first(where: { $0.id == previewID }) {
-            if let existing = model.previewTool, existing.definition == updated.manifest {
-                existing.reloadWebView()
-            } else if let m = updated.manifest, updated.hasValidEntrypoint {
-                model.previewTool = DropInTool(definition: m, folderURL: updated.folderURL)
-            }
-        }
-
-        // Gentle nudge if a draft just transitioned into Ready to Test while shelf is closed
+        // One-shot notification if a draft just transitioned into Ready to Test while Sloppr isn't open.
+        // Clears automatically as soon as the user opens Sloppr to check it.
+        var newlyReady = false
         for d in model.drafts where d.isReadyToTest && !prevReady.contains(d.id) {
+            newlyReady = true
             host?.notifyClosedShelf(toolID: id, badge: .ready, message: "\(d.displayName) ready to test")
+        }
+        if newlyReady && host?.isToolVisible(id) != true && !model.isGenerating {
+            badge = .ready
         }
     }
 
@@ -344,16 +375,12 @@ public final class SlopperTool: ShelfTool {
 
     private func updateDraftBadge() {
         guard !model.isGenerating else { return }
-        if let ready = model.drafts.first(where: \.isReadyToTest) {
-            badge = .ready
-            menuBarTitle = ready.displayName
-        } else if let active = model.drafts.first(where: { $0.effectivePhase == .building }) {
-            badge = .progress(nil)
-            menuBarTitle = active.displayName
-        } else {
+        // Never keep a permanent badge or menu bar title just because a draft folder exists on disk.
+        // One-shot `.ready` / `.done` / `.failed` notifications stay until the user opens Sloppr.
+        if badge != .ready && badge != .done && badge != .failed {
             badge = nil
-            menuBarTitle = nil
         }
+        menuBarTitle = nil
     }
 
     private func scanEnvironment() {
@@ -376,8 +403,14 @@ public final class SlopperTool: ShelfTool {
 
     private func refreshDraftsAndShipped() {
         model.drafts = SlopperEngine.loadAllDrafts()
-        let activeTesting = DropInDevShelfRegistry.prune(existingDraftFolderIDs: existingDraftFolderIDs())
+        let folderIDs = existingDraftFolderIDs()
+        let activeTesting = DropInDevShelfRegistry.prune(existingDraftFolderIDs: folderIDs)
+        DropInDevTestChecklistRegistry.prune(existingDraftFolderIDs: folderIDs)
         model.testingInShelfDraftIDs = Set(activeTesting)
+        model.startedTestingDraftIDs = DropInDevTestChecklistRegistry.startedDraftIDs
+        model.testResultsByDraftID = DropInDevTestChecklistRegistry.allResultsMap()
+        model.generalNotesByDraftID = DropInDevTestChecklistRegistry.allGeneralNotesMap()
+        model.expandedDraftIDs.formIntersection(folderIDs)
         refreshShippedTools()
         updateDraftBadge()
     }
@@ -469,10 +502,11 @@ public final class SlopperTool: ShelfTool {
             let draftID = session.folderURL.lastPathComponent
             let wasTesting = DropInDevShelfRegistry.isTesting(draftID)
             DropInDevShelfRegistry.setTesting(draftID, enabled: false)
+            DropInDevTestChecklistRegistry.clear(draftID: draftID)
             try? FileManager.default.removeItem(at: session.folderURL)
-            if model.previewingDraftID == draftID {
-                model.previewingDraftID = nil
-                model.previewTool = nil
+            if model.fixingDraft?.id == draftID {
+                model.fixingDraft = nil
+                model.fixProblemText = ""
             }
             model.activeHandoff = nil
             if wasTesting { host?.reloadDropInTools() }
@@ -490,6 +524,7 @@ public final class SlopperTool: ShelfTool {
         let issue: ToolIssue? = draft.status.issueNumber.flatMap { num in
             model.issuesByToolID[draft.id]?.first(where: { $0.number == num })
         }
+        SlopperEngine.refreshBrief(for: draft, catalog: host?.catalogSummaries ?? [], issue: issue)
         let prompt = SlopperEngine.handoffPrompt(
             folderURL: draft.folderURL,
             roughIdea: draft.status.tagline ?? draft.displayName,
@@ -507,7 +542,7 @@ public final class SlopperTool: ShelfTool {
         )
     }
 
-    // MARK: Inline Live Preview, Test in Shelf, Publish & Discard
+    // MARK: Guided Shelf Testing, Edit / Fix Composer, Publish & Discard
 
     private func toggleTestInShelf(_ draft: SlopDraftItem, enabled: Bool) {
         if enabled && !draft.isReadyToTest {
@@ -515,26 +550,76 @@ public final class SlopperTool: ShelfTool {
             return
         }
         model.errorText = ""
+        if enabled {
+            DropInDevTestChecklistRegistry.markStartedTesting(draft.id)
+        }
         host?.setDraftTestingInShelf(draftID: draft.id, enabled: enabled)
         syncTestingInShelfState()
-    }
-
-    private func openDraftPreview(_ draft: SlopDraftItem) {
-        guard let manifest = draft.manifest, draft.hasValidEntrypoint else {
-            model.errorText = "Waiting for valid tool.json and entrypoint in \(draft.folderURL.lastPathComponent)/."
-            return
+        if enabled {
+            host?.openTool(id: DropInTool.devToolID(forDraftID: draft.id), byHand: true)
         }
-        model.errorText = ""
-        model.previewingDraftID = draft.id
-        model.previewTool = DropInTool(definition: manifest, folderURL: draft.folderURL)
     }
 
-    private func reloadDraftPreview() {
-        model.drafts = SlopperEngine.loadAllDrafts()
-        guard let id = model.previewingDraftID,
-              let draft = model.drafts.first(where: { $0.id == id }),
-              let manifest = draft.manifest, draft.hasValidEntrypoint else { return }
-        model.previewTool = DropInTool(definition: manifest, folderURL: draft.folderURL)
+    private func setTestItemStatus(draft: SlopDraftItem, item: String, status: DraftTestItemStatus) {
+        DropInDevTestChecklistRegistry.markStartedTesting(draft.id)
+        let current = model.testResultsByDraftID[draft.id]?[item]?.status ?? .untested
+        let next: DraftTestItemStatus = (current == status) ? .untested : status
+        let updated = DropInDevTestChecklistRegistry.setStatus(next, for: item, draftID: draft.id)
+        model.startedTestingDraftIDs = DropInDevTestChecklistRegistry.startedDraftIDs
+        model.testResultsByDraftID[draft.id] = updated
+    }
+
+    private func setTestItemNote(draft: SlopDraftItem, item: String, note: String) {
+        let updated = DropInDevTestChecklistRegistry.setNote(note, for: item, draftID: draft.id)
+        model.testResultsByDraftID[draft.id] = updated
+    }
+
+    private func openFixComposer(for draft: SlopDraftItem) {
+        model.errorText = ""
+        model.activeHandoff = nil
+        model.submittingTarget = nil
+        model.fixingDraft = draft
+        let results = DropInDevTestChecklistRegistry.results(forDraftID: draft.id)
+        let notes = DropInDevTestChecklistRegistry.generalNote(forDraftID: draft.id)
+        model.testResultsByDraftID[draft.id] = results
+        model.generalNotesByDraftID[draft.id] = notes
+
+        let hasFailures = draft.resolvedTestChecklist.contains { results[$0]?.status == .failed }
+        let hasNotes = !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.fixProblemText = SlopperEngine.failedTestsSummary(
+            checklist: draft.resolvedTestChecklist,
+            results: results,
+            generalNotes: notes
+        )
+        if hasFailures && hasNotes {
+            model.fixPrefillBanner = "Failed tests & general notes added below — add any other input if needed."
+        } else if hasFailures {
+            model.fixPrefillBanner = "Failed tests added below — add any other input if needed."
+        } else if hasNotes {
+            model.fixPrefillBanner = "General notes added below — add any other input if needed."
+        } else {
+            model.fixPrefillBanner = ""
+        }
+    }
+
+    private func copyAndOpenFixAgent() {
+        guard let draft = model.fixingDraft else { return }
+        let issue: ToolIssue? = draft.status.issueNumber.flatMap { num in
+            model.issuesByToolID[draft.id]?.first(where: { $0.number == num })
+        }
+        SlopperEngine.refreshBrief(for: draft, catalog: host?.catalogSummaries ?? [], issue: issue)
+        let prompt = SlopperEngine.fixPrompt(
+            folderURL: draft.folderURL,
+            toolName: draft.displayName,
+            problemDescription: model.fixProblemText,
+            isStoreUpdate: draft.isStoreUpdate
+        )
+        if let app = model.selectedDesktopApp {
+            SlopperEngine.launchDesktopAgent(app, folderURL: draft.folderURL, prompt: prompt)
+        } else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(prompt, forType: .string)
+        }
     }
 
     private func publishDraft(_ draft: SlopDraftItem) {
@@ -542,13 +627,14 @@ public final class SlopperTool: ShelfTool {
         do {
             let manifest = try SlopperEngine.publishDraft(draft)
             DropInDevShelfRegistry.setTesting(draft.id, enabled: false)
-            if model.previewingDraftID == draft.id {
-                model.previewingDraftID = nil
-                model.previewTool = nil
+            DropInDevTestChecklistRegistry.clear(draftID: draft.id)
+            if model.fixingDraft?.id == draft.id {
+                model.fixingDraft = nil
+                model.fixProblemText = ""
             }
             host?.reloadDropInTools()
             refreshDraftsAndShipped()
-            model.statusBanner = "Published “\(manifest.name)” to My Slop!"
+            model.statusBanner = "Published “\(manifest.name)” to My Slop Shelf!"
         } catch {
             model.errorText = error.localizedDescription
         }
@@ -565,10 +651,11 @@ public final class SlopperTool: ShelfTool {
 
         let wasTesting = DropInDevShelfRegistry.isTesting(draft.id)
         DropInDevShelfRegistry.setTesting(draft.id, enabled: false)
+        DropInDevTestChecklistRegistry.clear(draftID: draft.id)
         try? FileManager.default.removeItem(at: draft.folderURL)
-        if model.previewingDraftID == draft.id {
-            model.previewingDraftID = nil
-            model.previewTool = nil
+        if model.fixingDraft?.id == draft.id {
+            model.fixingDraft = nil
+            model.fixProblemText = ""
         }
         if wasTesting { host?.reloadDropInTools() }
         refreshDraftsAndShipped()
@@ -708,10 +795,11 @@ public final class SlopperTool: ShelfTool {
                 if let draftID = target.draftIDToClean {
                     let wasTesting = DropInDevShelfRegistry.isTesting(draftID)
                     DropInDevShelfRegistry.setTesting(draftID, enabled: false)
+                    DropInDevTestChecklistRegistry.clear(draftID: draftID)
                     try? FileManager.default.removeItem(at: ShelfPaths.draftTools.appendingPathComponent(draftID))
-                    if self.model.previewingDraftID == draftID {
-                        self.model.previewingDraftID = nil
-                        self.model.previewTool = nil
+                    if self.model.fixingDraft?.id == draftID {
+                        self.model.fixingDraft = nil
+                        self.model.fixProblemText = ""
                     }
                     if wasTesting { self.host?.reloadDropInTools() }
                     self.refreshDraftsAndShipped()
@@ -786,7 +874,7 @@ public final class SlopperTool: ShelfTool {
                 ))
                 self.model.isGenerating = false
                 self.model.liveLogLine = ""
-                self.badge = .done
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .done
                 self.host?.notifyClosedShelf(
                     toolID: self.id,
                     badge: .done,
@@ -800,7 +888,7 @@ public final class SlopperTool: ShelfTool {
                 self.model.isGenerating = false
                 self.model.liveLogLine = ""
                 self.model.errorText = "\(agent.kind.displayName) failed: \(error.localizedDescription)"
-                self.badge = .failed
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
             }
         }
     }

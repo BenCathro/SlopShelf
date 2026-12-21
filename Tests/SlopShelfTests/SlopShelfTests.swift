@@ -400,6 +400,167 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(afterEmpty.records.count, 0)
     }
 
+    func testAppCleansePrunesGhostEntryWhenAppBundleEmptiedAndUpdatesDeletionLog() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-log-test-\(UUID().uuidString)", isDirectory: true)
+        let storeDir = root.appendingPathComponent("Store", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("FakeBin", isDirectory: true)
+        let origDir = root.appendingPathComponent("Original", isDirectory: true)
+        try fm.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+        try fm.createDirectory(at: origDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        // 1. App whose .app bundle AND cache went to Bin; later the .app is emptied while cache remains
+        let trashedApp = fakeTrash.appendingPathComponent("Ghost.app")
+        let trashedCache = fakeTrash.appendingPathComponent("com.test.ghost.cache")
+        try fm.createDirectory(at: trashedApp, withIntermediateDirectories: true)
+        try Data("cache".utf8).write(to: trashedCache)
+
+        let ghostRec = try XCTUnwrap(AppCleanseTrashStore.addRecord(
+            appName: "Ghost",
+            bundleID: "com.test.ghost",
+            iconPNG: nil,
+            trashedItems: [
+                TrashedArtifactRecord(originalPath: "/Applications/Ghost.app", trashedPath: trashedApp.path, sizeBytes: 100, categoryRaw: AppArtifactCategory.appBundle.rawValue),
+                TrashedArtifactRecord(originalPath: origDir.appendingPathComponent("cache").path, trashedPath: trashedCache.path, sizeBytes: 5, categoryRaw: AppArtifactCategory.userData.rawValue)
+            ],
+            permanentlyRemovedCount: 0,
+            in: storeDir
+        ))
+        XCTAssertTrue(ghostRec.hadTrashedAppBundle)
+        AppCleanseHistoryStore.append(
+            DeletionLogEntry(
+                recentlyDeletedID: ghostRec.id,
+                appName: "Ghost",
+                bundleID: "com.test.ghost",
+                removedCount: 2,
+                freedBytes: 105,
+                trashedCount: 2,
+                permanentlyRemovedCount: 0,
+                status: .inBin,
+                items: [
+                    DeletionLogItem(originalPath: "/Applications/Ghost.app", categoryRaw: AppArtifactCategory.appBundle.rawValue, sizeBytes: 100, permanentlyRemoved: false)
+                ]
+            ),
+            in: storeDir
+        )
+
+        // Remove only the .app from Bin — leftover cache remains
+        try fm.removeItem(at: trashedApp)
+        let reconciled = AppCleanseTrashStore.reconcileWithTrash(in: storeDir)
+        XCTAssertTrue(reconciled.records.isEmpty, "Entry should be pruned once its trashed .app bundle is emptied")
+        XCTAssertEqual(reconciled.prunedIDs, [ghostRec.id])
+
+        // Deletion log entry automatically transitions to .emptied
+        let logAfterEmpty = AppCleanseHistoryStore.load(in: storeDir)
+        XCTAssertEqual(logAfterEmpty.count, 1)
+        XCTAssertEqual(logAfterEmpty[0].status, .emptied)
+        XCTAssertNotNil(logAfterEmpty[0].statusUpdatedAt)
+
+        // 2. App whose .app was permanently removed (hadTrashedAppBundle == false) stays until data items are emptied,
+        //    and transitions to .recovered when restored.
+        let dataOnlyTrash = fakeTrash.appendingPathComponent("com.test.adminapp.plist")
+        let dataOnlyOrig = origDir.appendingPathComponent("com.test.adminapp.plist")
+        try Data("prefs".utf8).write(to: dataOnlyTrash)
+
+        let adminRec = try XCTUnwrap(AppCleanseTrashStore.addRecord(
+            appName: "AdminApp",
+            bundleID: "com.test.adminapp",
+            iconPNG: nil,
+            trashedItems: [
+                TrashedArtifactRecord(originalPath: dataOnlyOrig.path, trashedPath: dataOnlyTrash.path, sizeBytes: 5, categoryRaw: AppArtifactCategory.preferences.rawValue)
+            ],
+            permanentlyRemovedCount: 1,
+            in: storeDir
+        ))
+        XCTAssertFalse(adminRec.hadTrashedAppBundle)
+        AppCleanseHistoryStore.append(
+            DeletionLogEntry(
+                recentlyDeletedID: adminRec.id,
+                appName: "AdminApp",
+                bundleID: "com.test.adminapp",
+                removedCount: 2,
+                freedBytes: 5,
+                trashedCount: 1,
+                permanentlyRemovedCount: 1,
+                status: .inBin
+            ),
+            in: storeDir
+        )
+
+        // Still in Bin -> stays listed
+        XCTAssertEqual(AppCleanseTrashStore.reconcileWithTrash(in: storeDir).records.count, 1)
+
+        // Recovering marks log entry .recovered
+        let recReport = await AppCleanseEngine.recover(adminRec, storeDir: storeDir)
+        XCTAssertEqual(recReport.restoredCount, 1)
+        let logAfterRecover = AppCleanseHistoryStore.load(in: storeDir)
+        XCTAssertEqual(logAfterRecover.first?.appName, "AdminApp")
+        XCTAssertEqual(logAfterRecover.first?.status, .recovered)
+
+        // Clearing history empties deletion_log.json
+        AppCleanseHistoryStore.clear(in: storeDir)
+        XCTAssertTrue(AppCleanseHistoryStore.load(in: storeDir).isEmpty)
+    }
+
+    @MainActor
+    func testTrashChangeMonitorDetectsChangesInDispatchSourceAndStatPollingModes() async throws {
+        let fm = FileManager.default
+        let fakeTrash = fm.temporaryDirectory.appendingPathComponent("deletr-monitor-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeTrash) }
+
+        // 1. DispatchSource (O_EVTONLY) mode fires on deletion and stops cleanly
+        let f1 = fakeTrash.appendingPathComponent("item1.txt")
+        try Data("a".utf8).write(to: f1)
+
+        var dsChanges = 0
+        let dsMonitor = TrashChangeMonitor(
+            trashURL: fakeTrash,
+            pollInterval: 0.1,
+            debounceNanoseconds: 30_000_000,
+            forceStatPolling: false,
+            onChange: { dsChanges += 1 }
+        )
+        dsMonitor.start(allowStatPolling: false)
+        XCTAssertEqual(dsMonitor.mode, .dispatchSource)
+        try fm.removeItem(at: f1)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertGreaterThanOrEqual(dsChanges, 1)
+        dsMonitor.stop()
+        XCTAssertEqual(dsMonitor.mode, .stopped)
+
+        // 2. Stat polling fallback respects allowStatPolling, detects changes, and stops when shouldContinuePolling becomes false
+        let f2 = fakeTrash.appendingPathComponent("item2.txt")
+        try Data("b".utf8).write(to: f2)
+
+        var pollChanges = 0
+        var keepPolling = true
+        let pollMonitor = TrashChangeMonitor(
+            trashURL: fakeTrash,
+            pollInterval: 0.05,
+            forceStatPolling: true,
+            shouldContinuePolling: { keepPolling },
+            onChange: { pollChanges += 1 }
+        )
+        // When not visible (allowStatPolling: false), fallback stays stopped
+        pollMonitor.start(allowStatPolling: false)
+        XCTAssertEqual(pollMonitor.mode, .stopped)
+
+        // When visible (allowStatPolling: true), fallback runs and detects removal
+        pollMonitor.start(allowStatPolling: true)
+        XCTAssertEqual(pollMonitor.mode, .statPolling)
+        try fm.removeItem(at: f2)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertGreaterThanOrEqual(pollChanges, 1)
+
+        // Auto-stops on next tick when tool is no longer visible
+        keepPolling = false
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(pollMonitor.mode, .stopped)
+    }
+
     @MainActor
     func testCentralizedPermissionsStatesGuidanceAndToolDeclarations() {
         let deletr = AppCleanseTool()
@@ -749,7 +910,7 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertFalse(kept.contains(idB))
     }
 
-    func testSlopperBriefAndHandoffInformAgentOfTestInShelfWorkflow() {
+    func testSlopperBriefAndHandoffInformAgentOfGuidedTestingWorkflow() {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("slop-brief-dev-test")
         let brief = SlopperEngine.buildBriefMarkdown(
             folderURL: tmp,
@@ -761,7 +922,9 @@ final class SlopShelfTests: XCTestCase {
             existingManifest: nil,
             issue: nil
         )
-        XCTAssertTrue(brief.contains("Test in shelf"))
+        XCTAssertTrue(brief.contains("do differently"))
+        XCTAssertTrue(brief.contains("testChecklist"))
+        XCTAssertTrue(brief.contains("hammer"))
         XCTAssertTrue(brief.contains("Your Slop Shelf"))
         XCTAssertTrue(brief.contains("hot-reload"))
         XCTAssertTrue(brief.contains("ready_to_test"))
@@ -774,8 +937,82 @@ final class SlopShelfTests: XCTestCase {
         )
         XCTAssertTrue(prompt.contains("Set chat to local"))
         XCTAssertTrue(prompt.contains(tmp.path))
-        XCTAssertTrue(prompt.contains("Test in shelf"))
+        XCTAssertTrue(prompt.contains("do differently"))
+        XCTAssertTrue(prompt.contains("testChecklist"))
         XCTAssertTrue(prompt.contains("ready_to_test"))
+
+        let fix = SlopperEngine.fixPrompt(
+            folderURL: tmp,
+            toolName: "JSON Formatter",
+            problemDescription: "Copy button did nothing",
+            isStoreUpdate: false
+        )
+        XCTAssertTrue(fix.contains(tmp.path))
+        XCTAssertTrue(fix.contains("JSON Formatter"))
+        XCTAssertTrue(fix.contains("Copy button did nothing"))
+        XCTAssertTrue(fix.contains("testChecklist"))
+    }
+
+    @MainActor
+    func testDevTestChecklistRegistryAndFallbackItems() {
+        let draftID = "unit-test-checklist-\(UUID().uuidString.prefix(6).lowercased())"
+        defer { DropInDevTestChecklistRegistry.clear(draftID: draftID) }
+
+        let fallbackDraft = SlopDraftItem(
+            id: draftID,
+            folderURL: FileManager.default.temporaryDirectory.appendingPathComponent(draftID),
+            status: DraftBuildStatus(name: "Test Tool", phase: .readyToTest, step: "Done"),
+            manifest: nil,
+            hasValidEntrypoint: true,
+            hasCustomIcon: false,
+            modifiedAt: Date()
+        )
+        XCTAssertEqual(fallbackDraft.resolvedTestChecklist.count, 3)
+
+        let customDraft = SlopDraftItem(
+            id: draftID,
+            folderURL: FileManager.default.temporaryDirectory.appendingPathComponent(draftID),
+            status: DraftBuildStatus(
+                name: "Test Tool",
+                phase: .readyToTest,
+                step: "Done",
+                testChecklist: ["Check audio mix", "Check GIF export"]
+            ),
+            manifest: nil,
+            hasValidEntrypoint: true,
+            hasCustomIcon: false,
+            modifiedAt: Date()
+        )
+        XCTAssertEqual(customDraft.resolvedTestChecklist, ["Check audio mix", "Check GIF export"])
+
+        XCTAssertFalse(DropInDevTestChecklistRegistry.hasStartedTesting(draftID))
+        DropInDevTestChecklistRegistry.markStartedTesting(draftID)
+        XCTAssertTrue(DropInDevTestChecklistRegistry.hasStartedTesting(draftID))
+
+        DropInDevTestChecklistRegistry.setStatus(.passed, for: "Check audio mix", draftID: draftID)
+        DropInDevTestChecklistRegistry.setStatus(.failed, for: "Check GIF export", draftID: draftID)
+        DropInDevTestChecklistRegistry.setNote("GIF froze on frame 1", for: "Check GIF export", draftID: draftID)
+        DropInDevTestChecklistRegistry.setGeneralNote("Add a 5s countdown shortcut", forDraftID: draftID)
+
+        let res = DropInDevTestChecklistRegistry.results(forDraftID: draftID)
+        XCTAssertEqual(res["Check audio mix"]?.status, .passed)
+        XCTAssertEqual(res["Check GIF export"]?.status, .failed)
+        XCTAssertEqual(res["Check GIF export"]?.note, "GIF froze on frame 1")
+        XCTAssertEqual(DropInDevTestChecklistRegistry.generalNote(forDraftID: draftID), "Add a 5s countdown shortcut")
+
+        let summary = SlopperEngine.failedTestsSummary(
+            checklist: customDraft.resolvedTestChecklist,
+            results: res,
+            generalNotes: DropInDevTestChecklistRegistry.generalNote(forDraftID: draftID)
+        )
+        XCTAssertTrue(summary.contains("Check GIF export"))
+        XCTAssertTrue(summary.contains("GIF froze on frame 1"))
+        XCTAssertTrue(summary.contains("Add a 5s countdown shortcut"))
+        XCTAssertFalse(summary.contains("Check audio mix"))
+
+        DropInDevTestChecklistRegistry.clear(draftID: draftID)
+        XCTAssertTrue(DropInDevTestChecklistRegistry.results(forDraftID: draftID).isEmpty)
+        XCTAssertEqual(DropInDevTestChecklistRegistry.generalNote(forDraftID: draftID), "")
     }
 
     @MainActor
@@ -888,13 +1125,113 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(tool.model.errorText, "")
         XCTAssertNil(tool.badge)
 
-        // Opening clears completed-build .done badge (while allowing any live on-disk draft badge to remain accurate)
+        // Opening clears completed-build .done, .ready, and .failed badges without leaving a persistent draft badge
         tool.badge = .done
         tool.opened(byHand: true)
-        XCTAssertNotEqual(tool.badge, .done)
-        if tool.model.drafts.isEmpty {
-            XCTAssertNil(tool.badge)
+        XCTAssertNil(tool.badge)
+        XCTAssertNil(tool.menuBarTitle)
+
+        tool.badge = .ready
+        tool.opened(byHand: true)
+        XCTAssertNil(tool.badge)
+        XCTAssertNil(tool.menuBarTitle)
+
+        tool.badge = .failed
+        tool.opened(byHand: true)
+        XCTAssertNil(tool.badge)
+    }
+
+    @MainActor
+    func testOpenAutoSwitchesForActionableNotificationsButIgnoresAmbientLiveBadges() {
+        let model = ShelfModel()
+        let dropZone = DropZoneTool()
+        let slopper = SlopperTool()
+        let ytMusic = YTMusicTool()
+        let host = DummyHost()
+        model.setTools([dropZone, slopper, ytMusic], host: host)
+        model.setEnabled(dropZone.id, enabled: true)
+        model.setEnabled(slopper.id, enabled: true)
+        model.setEnabled(ytMusic.id, enabled: true)
+
+        // User views Droppr last
+        model.selectTool(id: dropZone.id)
+        XCTAssertEqual(model.selectedToolID, dropZone.id)
+
+        // Ambient .live badge (e.g. Playr YT playing background music) must NOT hijack mouseover
+        ytMusic.badge = .live("Midnight City")
+        model.recomputeBadge()
+        XCTAssertEqual(model.activeBadgeToolID, ytMusic.id)
+        model.prepareSelectionForOpen(toolID: nil, systemPane: nil, wasAlreadyOpen: false)
+        XCTAssertEqual(model.selectedToolID, dropZone.id)
+
+        // Actionable notifications & active work (.ready, .done, .failed, .progress, .recording) DO open the notifying tool
+        for b: ShelfBadge in [.ready, .done, .failed, .progress(0.4), .recording("REC 00:05")] {
+            model.selectTool(id: dropZone.id)
+            slopper.badge = b
+            model.recomputeBadge()
+            XCTAssertEqual(model.activeBadgeToolID, slopper.id)
+
+            model.prepareSelectionForOpen(toolID: nil, systemPane: nil, wasAlreadyOpen: false)
+            XCTAssertEqual(model.selectedToolID, slopper.id, "Actionable badge \(b) should open notifying tool on mouseover")
         }
+
+        // Once the notifying tool is opened, its one-shot notification clears so the next open stays on the last-viewed tool
+        slopper.badge = .ready
+        model.recomputeBadge()
+        model.prepareSelectionForOpen(toolID: nil, systemPane: nil, wasAlreadyOpen: false)
+        XCTAssertEqual(model.selectedToolID, slopper.id)
+        slopper.opened(byHand: false)
+        model.recomputeBadge()
+        XCTAssertNil(slopper.badge)
+
+        model.selectTool(id: dropZone.id)
+        model.prepareSelectionForOpen(toolID: nil, systemPane: nil, wasAlreadyOpen: false)
+        XCTAssertEqual(model.selectedToolID, dropZone.id)
+
+        // Open system panes (Settings / Slop Manager) are never hijacked by badges
+        slopper.badge = .ready
+        model.recomputeBadge()
+        model.prepareSelectionForOpen(toolID: nil, systemPane: .settings, wasAlreadyOpen: false)
+        XCTAssertEqual(model.activeSystemPane, .settings)
+        model.prepareSelectionForOpen(toolID: nil, systemPane: nil, wasAlreadyOpen: false)
+        XCTAssertEqual(model.activeSystemPane, .settings)
+    }
+
+    @MainActor
+    func testOpeningToolsClearsReadyDoneAndFailedBadges() {
+        let shortcuts = ShortcutsPickerTool()
+        for b: ShelfBadge in [.done, .ready, .failed] {
+            shortcuts.badge = b
+            shortcuts.opened(byHand: true)
+            XCTAssertNil(shortcuts.badge)
+        }
+
+        let cleanse = AppCleanseTool()
+        for b: ShelfBadge in [.done, .ready, .failed] {
+            cleanse.badge = b
+            cleanse.opened(byHand: true)
+            XCTAssertNil(cleanse.badge)
+        }
+
+        let manifest = DropInManifest(
+            id: "badge-clear-test",
+            name: "Badge Clear Test",
+            version: "1.0.0",
+            tagline: "Test",
+            symbol: "star",
+            kind: "web",
+            entrypoint: "index.html"
+        )
+        let dropIn = DropInTool(definition: manifest, folderURL: FileManager.default.temporaryDirectory)
+        for b: ShelfBadge in [.done, .ready, .failed] {
+            dropIn.badge = b
+            dropIn.opened(byHand: true)
+            XCTAssertNil(dropIn.badge)
+        }
+        // Active recording / progress / live badges on drop-in tools remain owned by the tool when opened
+        dropIn.badge = .recording("REC 00:03")
+        dropIn.opened(byHand: true)
+        XCTAssertEqual(dropIn.badge, .recording("REC 00:03"))
     }
 
     @MainActor
@@ -942,6 +1279,182 @@ final class SlopShelfTests: XCTestCase {
         updater.dismissAvailableUpdate()
         XCTAssertNil(updater.availableUpdate)
         XCTAssertEqual(updater.statusText, "")
+    }
+
+    @MainActor
+    func testDropInSettingsPersistencePermissionsAndEnvironment() throws {
+        let uniqueID = "unit-test-settings-\(UUID().uuidString.prefix(8).lowercased())"
+        let json = """
+        {
+          "id": "\(uniqueID)",
+          "name": "Screenr Test",
+          "version": "1.0.0",
+          "tagline": "Island recorder test",
+          "symbol": "record.circle",
+          "accent": "purple",
+          "kind": "web",
+          "entrypoint": "index.html",
+          "preferredHeight": 260,
+          "settings": [
+            { "id": "save_folder", "label": "Save Folder", "type": "folder", "defaultValue": "~/Movies" },
+            { "id": "fps", "label": "Frame Rate", "type": "picker", "options": ["25 fps", "50 fps", "100 fps"], "defaultValue": "50 fps" },
+            { "id": "match_hz", "label": "Match Display Hz", "type": "toggle", "defaultValue": "true" }
+          ],
+          "permissions": [
+            { "kind": "screenRecording", "reason": "Captures your display." },
+            { "kind": "microphone", "reason": "Records mic input.", "optional": true }
+          ]
+        }
+        """
+        let manifest = try JSONDecoder().decode(DropInManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.settings?.count, 3)
+        XCTAssertEqual(manifest.permissions?.map(\.kind), [.screenRecording, .microphone])
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(uniqueID, isDirectory: true)
+        defer {
+            let defaults = UserDefaults.standard
+            defaults.removeObject(forKey: "tool.\(uniqueID).setting.save_folder")
+            defaults.removeObject(forKey: "tool.\(uniqueID).setting.fps")
+            defaults.removeObject(forKey: "tool.\(uniqueID).setting.match_hz")
+            defaults.removeObject(forKey: "tool.\(uniqueID).setting.selected_mic")
+            defaults.removeObject(forKey: "tool.\(uniqueID).setting.__extraKeys")
+        }
+
+        let tool = DropInTool(definition: manifest, folderURL: tmp)
+        XCTAssertEqual(tool.settingValues["fps"], "50 fps")
+        XCTAssertEqual(tool.settingValues["match_hz"], "true")
+        XCTAssertEqual(tool.permissionRequirements.map(\.kind), [.screenRecording, .microphone])
+        XCTAssertTrue(tool.permissionRequirements[1].optional)
+
+        tool.setSetting("fps", value: "100 fps")
+        tool.setSetting("selected_mic", value: "Shure MV7")
+
+        // New instance for same tool ID should reload persisted settings (both declared and extra keys)
+        let reloaded = DropInTool(definition: manifest, folderURL: tmp)
+        XCTAssertEqual(reloaded.settingValues["fps"], "100 fps")
+        XCTAssertEqual(reloaded.settingValues["selected_mic"], "Shure MV7")
+
+        let env = reloaded.toolEnvironment()
+        XCTAssertEqual(env["SLOP_SETTING_FPS"], "100 fps")
+        XCTAssertEqual(env["SLOP_SETTING_SELECTED_MIC"], "Shure MV7")
+        XCTAssertEqual(env["SLOP_TOOL_DIR"], tmp.path)
+        XCTAssertTrue((env["SLOP_SETTINGS_JSON"] ?? "").contains("100 fps"))
+    }
+
+    @MainActor
+    func testDropInToolResolveExecutablePreventsPathTraversal() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("slop-exec-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let helperPy = tmp.appendingPathComponent("helper.py")
+        try "print('ok')\n".write(to: helperPy, atomically: true, encoding: .utf8)
+
+        let manifest = DropInManifest(
+            id: "exec-test",
+            name: "Exec Test",
+            version: "1.0.0",
+            tagline: "Test",
+            symbol: "hammer",
+            kind: "web",
+            entrypoint: "index.html"
+        )
+        let tool = DropInTool(definition: manifest, folderURL: tmp)
+
+        let resolved = try tool.resolveToolExecutable(relativePath: "helper.py")
+        XCTAssertEqual(resolved.executable.path, "/usr/bin/env")
+        XCTAssertEqual(resolved.prefixArgs, ["python3", helperPy.standardizedFileURL.path])
+
+        XCTAssertThrowsError(try tool.resolveToolExecutable(relativePath: "../outside.sh"))
+        XCTAssertThrowsError(try tool.resolveToolExecutable(relativePath: "/bin/ls"))
+        XCTAssertThrowsError(try tool.resolveToolExecutable(relativePath: "~/secret.sh"))
+        XCTAssertThrowsError(try tool.resolveToolExecutable(relativePath: "missing.py"))
+    }
+
+    func testSlopperBriefPassesIslandArchitectureSettingsAndDesignSystem() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("slop-brief-arch-test")
+        let brief = SlopperEngine.buildBriefMarkdown(
+            folderURL: tmp,
+            slug: "screenr",
+            roughIdea: "Custom screen recorder",
+            catalog: [],
+            isEdit: false,
+            isStoreUpdate: false,
+            existingManifest: nil,
+            issue: nil
+        )
+        XCTAssertTrue(brief.contains("NEVER Spawn a Separate App Window"))
+        XCTAssertTrue(brief.contains("Main Island Face vs. Settings Page"))
+        XCTAssertTrue(brief.contains("\"settings\""))
+        XCTAssertTrue(brief.contains("Slop Shelf Visual Design System"))
+        XCTAssertTrue(brief.contains("window.slopShelf.run"))
+        XCTAssertTrue(brief.contains("window.slopShelf.spawn"))
+        XCTAssertTrue(brief.contains("window.slopShelf.setBadge"))
+        XCTAssertTrue(brief.contains("SLOP_SETTING_"))
+        XCTAssertTrue(brief.contains("screenRecording"))
+        XCTAssertTrue(brief.contains("500 KB"))
+
+        let prompt = SlopperEngine.handoffPrompt(
+            folderURL: tmp,
+            roughIdea: "Custom screen recorder",
+            isEdit: false,
+            isStoreUpdate: false
+        )
+        XCTAssertTrue(prompt.contains("Island-Only UI"))
+        XCTAssertTrue(prompt.contains("Settings page"))
+
+        let fix = SlopperEngine.fixPrompt(
+            folderURL: tmp,
+            toolName: "Screenr",
+            problemDescription: "Opened in separate window",
+            isStoreUpdate: false
+        )
+        XCTAssertTrue(fix.contains("460px island"))
+        XCTAssertTrue(fix.contains("Settings page"))
+    }
+
+    @MainActor
+    func testBridgeV2RecordingBadgePriorityAndBriefDocs() throws {
+        // Recording badge has highest priority so opening the shelf jumps straight to the recorder over Sloppr's .ready badge
+        XCTAssertGreaterThan(ShelfBadge.recording("REC 00:05").priority, ShelfBadge.failed.priority)
+        XCTAssertGreaterThan(ShelfBadge.recording("REC 00:05").priority, ShelfBadge.progress(0.5).priority)
+        XCTAssertGreaterThan(ShelfBadge.recording("REC 00:05").priority, ShelfBadge.ready.priority)
+        XCTAssertGreaterThan(ShelfBadge.recording("REC 00:05").priority, ShelfBadge.done.priority)
+        XCTAssertGreaterThan(ShelfBadge.recording("REC 00:05").priority, ShelfBadge.live("Live").priority)
+
+        let slopper = SlopperTool()
+        let dropZone = DropZoneTool()
+        let model = ShelfModel()
+        let host = DummyHost()
+        model.setTools([slopper, dropZone], host: host)
+        model.setEnabled(slopper.id, enabled: true)
+        model.setEnabled(dropZone.id, enabled: true)
+        slopper.badge = .ready
+        dropZone.badge = .recording("REC 00:12")
+        model.recomputeBadge()
+        XCTAssertEqual(model.activeBadgeToolID, dropZone.id)
+        XCTAssertEqual(model.activeBadge, ShelfBadge.recording("REC 00:12"))
+
+        // Brief documents Native Bridge v2 APIs
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-v2-\(UUID().uuidString)")
+        let brief = SlopperEngine.buildBriefMarkdown(
+            folderURL: tmp,
+            slug: "screenr",
+            roughIdea: "Bridge v2 check",
+            catalog: [],
+            isEdit: false,
+            isStoreUpdate: false,
+            existingManifest: nil,
+            issue: nil
+        )
+        XCTAssertTrue(brief.contains("type: 'recording'"))
+        XCTAssertTrue(brief.contains("window.slopShelf.sendToDroppr"))
+        XCTAssertTrue(brief.contains("window.slopShelf.setMenuBarTitle"))
+        XCTAssertTrue(brief.contains("window.slopShelf.closeShelf"))
+        XCTAssertTrue(brief.contains("window.slopShelf.copyFiles"))
+        XCTAssertTrue(brief.contains("window.slopShelf.shareFile"))
+        XCTAssertTrue(brief.contains("slopshelf:lifecycle"))
     }
 }
 

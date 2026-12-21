@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="${0:A:h:h}"
 cd "$ROOT"
 
-VERSION="${VERSION:-1.3.1}"
+VERSION="${VERSION:-1.3.2}"
 BUILD_FILE="$ROOT/scripts/.build_number"
 if [[ -z "${BUILD_NUMBER:-}" ]]; then
   if [[ -f "$BUILD_FILE" ]]; then
@@ -51,6 +51,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Slop Shelf tools can capture microphone audio and display live input levels when you enable audio recording tools.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Slop Shelf tools can record displays, windows, regions, and system audio when you use screen recording tools.</string>
 </dict></plist>
 PLIST
 

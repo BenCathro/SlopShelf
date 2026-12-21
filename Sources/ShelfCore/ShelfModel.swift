@@ -85,6 +85,7 @@ public final class ShelfModel: ObservableObject {
         disabledToolIDs = Set(d.stringArray(forKey: "shelf.disabledTools") ?? [])
         pinnedToolIDs = d.stringArray(forKey: "shelf.pinnedTools") ?? []
         selectedToolID = d.string(forKey: "shelf.lastSelectedToolID") ?? ""
+        lastClipboardCount = NSPasteboard.general.changeCount
     }
 
     /// Replaces the active tool roster (built-in native tools + installed drop-in tools) and wires automatic badge observers.
@@ -312,6 +313,28 @@ public final class ShelfModel: ObservableObject {
             }
         }
         return winner
+    }
+
+    /// Resolves which tool or system pane should be shown when opening the shelf.
+    /// Switches to a newly copied clipboard match or an actionable notification badge (`.recording`, `.failed`,
+    /// `.progress`, `.ready`, `.done`), while ignoring passive ambient `.live` badges so the shelf otherwise
+    /// reopens to the most recently viewed tool (or open Settings/Manager screen).
+    public func prepareSelectionForOpen(
+        toolID: String? = nil,
+        systemPane: ShelfSystemPane? = nil,
+        wasAlreadyOpen: Bool = false
+    ) {
+        if let pane = systemPane {
+            activeSystemPane = pane
+        } else if let toolID {
+            selectTool(id: toolID)
+        } else if !wasAlreadyOpen && activeSystemPane == nil {
+            if let clipTool = checkClipboardAutoSwitch() {
+                selectTool(id: clipTool.id)
+            } else if let badge = activeBadge, badge.autoOpensOnShelfHover, let badgeToolID = activeBadgeToolID {
+                selectTool(id: badgeToolID)
+            }
+        }
     }
 
     /// Checks whether a new clipboard item should smart-auto-switch to a specific enabled tool on open.

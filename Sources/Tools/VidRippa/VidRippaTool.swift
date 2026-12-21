@@ -709,7 +709,7 @@ public final class VidRippaTool: ShelfTool {
     // MARK: Badges & Notifications (uses continuous `overall` progress!)
 
     private func tell(_ what: ShelfBadge, _ text: String) {
-        guard host?.isShelfOpen == false else { return }
+        guard host?.isToolVisible(id) != true else { return }
         newsBadge = what
         refreshBadges()
         host?.notifyClosedShelf(toolID: id, badge: what, message: text)
