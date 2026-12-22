@@ -719,6 +719,13 @@ public enum AppCleanseEngine {
         "homekit", "spotlight", "siri", "tips", "weather", "safari", "mail"
     ]
 
+    /// Folders that crash-reporting/analytics SDKs share between unrelated apps (one subfolder per app).
+    /// Being inside one says nothing about who made the neighbouring items.
+    private static let sharedSDKFolders: Set<String> = [
+        "sentrycrash", "io.sentry", "kscrash", "com.crashlytics.data",
+        "com.plausiblelabs.crashreporter.data", "com.microsoft.appcenter", "com.bugsnag.bugsnag"
+    ]
+
     /// Safety guard: never allow cleansing macOS system apps in `/System/Applications`.
     public static func isSystemApp(_ url: URL) -> Bool {
         let path = url.standardizedFileURL.path
@@ -1454,26 +1461,38 @@ public enum AppCleanseEngine {
 
     /// Collects names and bundle IDs of other currently installed `.app` bundles so related suggestions
     /// never accidentally propose removing another installed application's files.
-    private static func installedOtherApps(excluding excludedPaths: Set<String>, in appDirs: [URL]) -> (names: Set<String>, bundleIDs: Set<String>) {
+    private struct InstalledApp {
+        var names: Set<String> = []
+        var bundleIDs: Set<String> = []
+    }
+
+    private static func installedOtherApps(excluding excludedPaths: Set<String>, in appDirs: [URL]) -> (names: Set<String>, bundleIDs: Set<String>, apps: [InstalledApp]) {
         let fm = FileManager.default
         var names: Set<String> = []
         var bundleIDs: Set<String> = []
+        var apps: [InstalledApp] = []
 
         func recordApp(_ item: URL) {
             let stdPath = item.standardizedFileURL.path
             if excludedPaths.contains(stdPath) { return }
+            var app = InstalledApp()
+            defer {
+                names.formUnion(app.names)
+                bundleIDs.formUnion(app.bundleIDs)
+                apps.append(app)
+            }
             let stem = item.deletingPathExtension().lastPathComponent.lowercased()
-            if !stem.isEmpty { names.insert(stem) }
+            if !stem.isEmpty { app.names.insert(stem) }
             let plistURL = item.appendingPathComponent("Contents/Info.plist")
             if let plist = NSDictionary(contentsOf: plistURL) as? [String: Any] {
                 if let bid = (plist["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !bid.isEmpty {
-                    bundleIDs.insert(bid)
+                    app.bundleIDs.insert(bid)
                 }
                 if let dn = (plist["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !dn.isEmpty {
-                    names.insert(dn)
+                    app.names.insert(dn)
                 }
                 if let bn = (plist["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !bn.isEmpty {
-                    names.insert(bn)
+                    app.names.insert(bn)
                 }
             }
         }
@@ -1491,7 +1510,38 @@ public enum AppCleanseEngine {
                 }
             }
         }
-        return (names, bundleIDs)
+        return (names, bundleIDs, apps)
+    }
+
+    /// Org segment of a reverse-DNS bundle ID (e.g. `com.macpaw.site.theunarchiver` -> `macpaw`).
+    private static func org(ofBundleID bid: String) -> String? {
+        let parts = bid.lowercased().split(separator: ".")
+        return parts.count >= 2 ? String(parts[1]) : nil
+    }
+
+    /// True if a folder is shared by unrelated apps rather than belonging to the target app's vendor:
+    /// either a known SDK folder, or one that also holds data for an installed app from a different maker.
+    private static func isSharedFolder(
+        named folderName: String,
+        children: [URL],
+        profile: MatchProfile,
+        otherApps: [InstalledApp]
+    ) -> Bool {
+        let lower = folderName.lowercased()
+        if sharedSDKFolders.contains(lower) { return true }
+        var targetOrgs = profile.bundleVendorTokens
+        if let own = org(ofBundleID: profile.bundleID) { targetOrgs.insert(own) }
+        // Without a known maker we can't call anyone else "different"; a folder named after the maker is theirs
+        guard !targetOrgs.isEmpty, !targetOrgs.contains(lower) else { return false }
+        let otherMakers = otherApps.filter { app in
+            let orgs = app.bundleIDs.compactMap { org(ofBundleID: $0) }
+            return !orgs.isEmpty && targetOrgs.isDisjoint(with: orgs)
+        }
+        return children.contains { child in
+            let name = child.lastPathComponent
+            guard !entryMatches(name, profile: profile) else { return false }
+            return otherMakers.contains { matchesInstalledOtherApp(name, otherNames: $0.names, otherBundleIDs: $0.bundleIDs) }
+        }
     }
 
     /// True if any other installed app appears to belong to `org` (by bundle ID org segment or app name word).
@@ -1675,7 +1725,7 @@ public enum AppCleanseEngine {
 
         // Cache depth-1 listings so Pass 2 doesn't re-read directories from disk
         var cachedEntries: [(dir: SearchDir, entries: [URL])] = []
-        var discoveredVendorDirs: [(url: URL, category: AppArtifactCategory, vendorName: String, isSoleVendor: Bool)] = []
+        var discoveredVendorDirs: [(url: URL, category: AppArtifactCategory, vendorName: String, isSoleVendor: Bool, isShared: Bool)] = []
         var discoveredVendorDirPaths: Set<String> = []
         var discoveredVendorPrefixes: Set<String> = []
 
@@ -1725,11 +1775,12 @@ public enum AppCleanseEngine {
                             || (vendorPrefixFromFolderName(name).map { soleVendorPrefixes.contains($0) } ?? false)
 
                         if matchedInside || containsTargetApp || (isSoleVendorDir && !children.isEmpty) {
+                            let isShared = isSharedFolder(named: name, children: children, profile: profile, otherApps: otherInstalled.apps)
                             if !discoveredVendorDirPaths.contains(entryStdPath) {
                                 discoveredVendorDirPaths.insert(entryStdPath)
-                                discoveredVendorDirs.append((entry, sdir.category, name, isSoleVendorDir))
+                                discoveredVendorDirs.append((entry, sdir.category, name, isSoleVendorDir, isShared))
                             }
-                            if let vp = vendorPrefixFromFolderName(name) {
+                            if !isShared, let vp = vendorPrefixFromFolderName(name) {
                                 discoveredVendorPrefixes.insert(vp)
                             }
                         }
@@ -1801,16 +1852,18 @@ public enum AppCleanseEngine {
                 if matchesInstalledOtherApp(childName, otherNames: otherInstalled.names, otherBundleIDs: otherInstalled.bundleIDs) {
                     continue
                 }
-                let defaultReason = vdir.isSoleVendor
-                    ? "Inside shared \(vdir.vendorName) folder (no other \(vdir.vendorName) apps installed)"
-                    : "Inside shared \(vdir.vendorName) folder — may be an older or related version"
-                let reason = relatedMatchReason(
+                let matchReason = relatedMatchReason(
                     for: childName,
                     profile: profile,
                     discoveredVendorPrefixes: safeVendorPrefixes,
                     soleVendorTokens: soleVendorTokens
-                ) ?? defaultReason
-                addArtifact(child, category: vdir.category, confidence: .related, reason: reason)
+                )
+                // Neighbours in a shared folder need their own evidence; location alone isn't enough
+                if vdir.isShared && matchReason == nil { continue }
+                let defaultReason = vdir.isSoleVendor
+                    ? "Inside shared \(vdir.vendorName) folder (no other \(vdir.vendorName) apps installed)"
+                    : "Inside shared \(vdir.vendorName) folder — may be an older or related version"
+                addArtifact(child, category: vdir.category, confidence: .related, reason: matchReason ?? defaultReason)
             }
         }
 

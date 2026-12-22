@@ -529,9 +529,10 @@ struct AppCleanseView: View {
 
             // Action footer
             HStack(spacing: 8) {
-                Button(model.selectedCount == model.artifacts.count ? "Deselect All" : "Select All") {
-                    model.setAllSelected(model.selectedCount != model.artifacts.count)
+                Button(model.mainItemsSelected ? "Deselect All" : "Select All") {
+                    model.toggleMainSelection()
                 }
+                .help(model.mainItemsSelected ? "Untick everything" : "Tick \(scan.appName)'s own files. Possibly Related items are chosen separately.")
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.secondary)

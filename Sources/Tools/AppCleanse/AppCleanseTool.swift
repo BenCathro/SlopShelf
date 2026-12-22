@@ -191,8 +191,19 @@ public final class AppCleanseModel: ObservableObject {
         }
     }
 
-    public func setAllSelected(_ flag: Bool) {
-        for i in artifacts.indices { artifacts[i].selected = flag }
+    /// The main Select All covers only the app's own files; Possibly Related has its own button.
+    /// Falls back to everything when only related items are left (e.g. after a partial cleanse).
+    private var mainSelectionItems: [AppArtifact] { directArtifacts.isEmpty ? artifacts : directArtifacts }
+    public var mainItemsSelected: Bool { !artifacts.isEmpty && mainSelectionItems.allSatisfy(\.selected) }
+
+    /// Selecting ticks only the main items; deselecting always clears everything.
+    public func toggleMainSelection() {
+        if mainItemsSelected {
+            for i in artifacts.indices { artifacts[i].selected = false }
+        } else {
+            let ids = Set(mainSelectionItems.map(\.id))
+            for i in artifacts.indices where ids.contains(artifacts[i].id) { artifacts[i].selected = true }
+        }
     }
 
     public func setRelatedSelected(_ flag: Bool) {

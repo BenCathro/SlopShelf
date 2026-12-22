@@ -704,6 +704,67 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertTrue(AppCleanseHistoryStore.load(in: storeDir).isEmpty)
     }
 
+    func testAppCleanseSharedFoldersDontSuggestUnrelatedApps() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-shared-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+
+        func makeApp(_ name: String, _ bundleID: String) throws -> URL {
+            let url = appsDir.appendingPathComponent("\(name).app", isDirectory: true)
+            let c = url.appendingPathComponent("Contents", isDirectory: true)
+            try fm.createDirectory(at: c, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": bundleID, "CFBundleName": name], format: .xml, options: 0)
+                .write(to: c.appendingPathComponent("Info.plist"))
+            return url
+        }
+        func caches(_ folder: String, _ children: [String]) throws {
+            for child in children {
+                try fm.createDirectory(at: home.appendingPathComponent("Library/Caches/\(folder)/\(child)"), withIntermediateDirectories: true)
+            }
+        }
+
+        let target = try makeApp("The Unarchiver", "com.macpaw.site.theunarchiver")
+        _ = try makeApp("RODE Central", "com.rode.central")
+        _ = try makeApp("Gemini", "com.macpaw.site.gemini")
+        // Known SDK folder, with no installed neighbour to give it away
+        try caches("SentryCrash", ["The Unarchiver", "The Unarchiver 3", "TeamViewer", "Raycast"])
+        // Unknown folder, given away by another maker's installed app
+        try caches("MysterySDK", ["The Unarchiver", "RODE Central", "CommandPost"])
+        // The maker's own folder still offers leftovers, even with another of its apps installed
+        try caches("Paw Things", ["The Unarchiver", "Gemini", "Old Leftover"])
+
+        let res = await AppCleanseEngine.scan(appURL: target, roots: AppCleanseEngine.ScanRoots(
+            homeDirectory: home, systemLibrary: root.appendingPathComponent("SysLib"), applicationsDirs: [appsDir], darwinUserCacheDir: nil
+        ))
+        func names(_ items: [AppArtifact]) -> Set<String> {
+            Set(items.filter { $0.category != .appBundle }.map { $0.url.pathComponents.suffix(2).joined(separator: "/") })
+        }
+        XCTAssertEqual(names(res.directArtifacts), ["SentryCrash/The Unarchiver", "MysterySDK/The Unarchiver", "Paw Things/The Unarchiver"])
+        XCTAssertEqual(names(res.relatedArtifacts), ["SentryCrash/The Unarchiver 3", "Paw Things/Old Leftover"])
+    }
+
+    @MainActor
+    func testAppCleanseSelectAllLeavesPossiblyRelatedAlone() {
+        let model = AppCleanseModel()
+        func art(_ name: String, _ confidence: AppArtifactConfidence) -> AppArtifact {
+            AppArtifact(url: URL(fileURLWithPath: "/tmp/\(name)"), category: .userData, sizeBytes: 1, requiresAdmin: false, confidence: confidence, selected: false)
+        }
+        model.artifacts = [art("own1", .direct), art("own2", .direct), art("related", .related)]
+        model.toggleMainSelection()
+        XCTAssertEqual(model.artifacts.map(\.selected), [true, true, false])
+        XCTAssertTrue(model.mainItemsSelected)
+
+        model.setRelatedSelected(true)
+        model.toggleMainSelection()
+        XCTAssertEqual(model.selectedCount, 0, "Deselect All clears related items too")
+
+        model.artifacts = [art("related", .related)]
+        model.toggleMainSelection()
+        XCTAssertEqual(model.selectedCount, 1, "Still usable when only related items remain")
+    }
+
     // MARK: - Deletr Permanent-Deletion Safety
 
     private actor AdminScriptRecorder {

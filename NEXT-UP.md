@@ -9,7 +9,7 @@
 - *(none)*
 
 ## In Progress
-- *(none)*
+- [ ] Deletr shared folders (`feature/deletr-safe-delete`): stop listing unrelated apps' files; main Select All ticks only the app's own files. Awaiting user test.
 
 ## Ready Next (Priority Order)
 - [ ] Split `Tests/SlopShelfTests/SlopShelfTests.swift` (~1,710 lines) into per-subsystem test files (`AppCleanseTests.swift`, `DropInTests.swift`, `NotchTests.swift`, `SlopperTests.swift`, `VidRippaTests.swift`, `YTMusicTests.swift`) for sub-second targeted test loops.
