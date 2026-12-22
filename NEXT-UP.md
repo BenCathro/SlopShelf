@@ -6,7 +6,7 @@
 - **Baseline:** `main` (`v1.3.3`)
 
 ## Needs Review / Sign-Off
-- [ ] Review & commit standardized agent guides (`AGENTS.md`, `CLAUDE.md`, `docs/CODEBASE_MAP.md`, `docs/DECISIONS.md`, `NEXT-UP.md`, `.editorconfig`, `.rgignore`, `scripts/verify.sh`).
+- *(none)*
 
 ## In Progress
 - *(none)*
@@ -16,6 +16,7 @@
 - [ ] Build **VidSend** native tool (planned next in `README.md`).
 
 ## Recently Done (Rolling — keep last 5)
+- [x] **Deletr safe delete (unreleased):** Failed Bin moves never become permanent deletes; permanent items labelled before the click; cancelling the admin prompt is explained properly for delete and restore.
 - [x] **v1.3.3:** Upgraded Deletr deep scanner for launcher/wrapper apps, companion utilities & uninstallers, sole-vendor leftovers, large-bundle sizing, and keeping island open during scans.
 - [x] **v1.3.2:** Live Bin auto-refresh and collapsible Deletion Log for Deletr; Drop-in Tool Bridge v2 with recording badge & Sloppr testing checklist.
 - [x] **v1.3.1:** Renamed Shelf Slop tab to Your Slop Shelf; limited Edit/Fix to user-made tools; live Test in shelf toggle with hot-reload in Sloppr.

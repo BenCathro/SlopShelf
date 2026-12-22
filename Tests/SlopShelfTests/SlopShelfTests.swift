@@ -704,6 +704,209 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertTrue(AppCleanseHistoryStore.load(in: storeDir).isEmpty)
     }
 
+    // MARK: - Deletr Permanent-Deletion Safety
+
+    private actor AdminScriptRecorder {
+        private(set) var scripts: [String] = []
+        func record(_ script: String) { scripts.append(script) }
+    }
+
+    private func makeCleanseSandbox(_ names: [String]) throws -> (root: URL, files: [URL]) {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("deletr-safety-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let files = try names.map { name -> URL in
+            let url = root.appendingPathComponent(name)
+            try Data("keep me".utf8).write(to: url)
+            return url
+        }
+        return (root, files)
+    }
+
+    func testAppCleanseFailedBinMoveNeverEscalatesToPermanentDelete() async throws {
+        let (root, files) = try makeCleanseSandbox(["Stuck.app", "stuck.plist"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let items = [
+            AppArtifact(url: files[0], category: .appBundle, sizeBytes: 7, requiresAdmin: false),
+            AppArtifact(url: files[1], category: .preferences, sizeBytes: 7, requiresAdmin: false)
+        ]
+
+        for code in [NSFileWriteNoPermissionError, NSFeatureUnsupportedError] {
+            let admin = AdminScriptRecorder()
+            let report = await AppCleanseEngine.remove(
+                items: items,
+                bundleID: "",
+                // Even blanket consent must not turn a Bin item into a permanent delete
+                permanentDeletionConsent: Set(items.map(\.id)),
+                moveToBin: { _ in throw NSError(domain: NSCocoaErrorDomain, code: code) },
+                runAdminScript: { await admin.record($0) }
+            )
+            let scripts = await admin.scripts
+            XCTAssertTrue(scripts.isEmpty, "A failed Bin move must never reach the admin rm step")
+            XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            XCTAssertEqual(report.removedCount, 0)
+            XCTAssertEqual(report.permanentlyRemovedCount, 0)
+            XCTAssertEqual(report.failedItems.count, 2)
+            XCTAssertEqual(report.binFailureCount, 2)
+            XCTAssertEqual(report.needsAppManagementPermission, code == NSFileWriteNoPermissionError)
+            XCTAssertTrue(try XCTUnwrap(report.failureReason(for: items[0])).hasPrefix("Couldn't move to the Bin"))
+            XCTAssertEqual(report.failureText, "0 removed. 2 couldn't be moved to the Bin, so they were left in place.")
+        }
+    }
+
+    func testAppCleansePermanentDeleteRequiresConsentForThatExactItem() async throws {
+        let (root, files) = try makeCleanseSandbox(["approved.plist", "unapproved.plist", "stuck.plist"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let approved = AppArtifact(url: files[0], category: .preferences, sizeBytes: 7, requiresAdmin: true)
+        let unapproved = AppArtifact(url: files[1], category: .preferences, sizeBytes: 7, requiresAdmin: true)
+        let stuck = AppArtifact(url: files[2], category: .preferences, sizeBytes: 7, requiresAdmin: false)
+        let admin = AdminScriptRecorder()
+        let approvedURL = files[0]
+
+        let report = await AppCleanseEngine.remove(
+            items: [approved, unapproved, stuck],
+            bundleID: "",
+            permanentDeletionConsent: [approved.id],
+            moveToBin: { _ in throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError) },
+            runAdminScript: { script in
+                await admin.record(script)
+                try FileManager.default.removeItem(at: approvedURL)
+            }
+        )
+        let scripts = await admin.scripts
+        XCTAssertEqual(scripts.count, 1)
+        XCTAssertTrue(scripts[0].contains(approved.id))
+        XCTAssertFalse(scripts[0].contains(unapproved.id))
+        XCTAssertFalse(scripts[0].contains(stuck.id))
+        XCTAssertEqual(report.permanentlyRemovedCount, 1)
+        XCTAssertEqual(report.removedItems.map(\.permanentlyRemoved), [true])
+        XCTAssertEqual(Set(report.failedItems.map(\.url.path)), [unapproved.id, stuck.id])
+        XCTAssertEqual(report.binFailureCount, 1)
+    }
+
+    /// Asks the real `osascript` for its cancel error, without showing a prompt.
+    private func realUserCancelledError() async throws -> Error {
+        do {
+            try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", "error number -128"])
+        } catch { return error }
+        throw XCTSkip("osascript didn't report a cancel")
+    }
+
+    func testAppCleanseExplainsCancelledAdminPrompt() async throws {
+        let cancel = try await realUserCancelledError()
+        XCTAssertTrue(AppCleanseEngine.isUserCancelled(cancel))
+        XCTAssertFalse(AppCleanseEngine.isUserCancelled(ShelfError("rm: /Library/x: Operation not permitted (1)")))
+
+        let (root, files) = try makeCleanseSandbox(["Root.app", "user.plist"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootApp = AppArtifact(url: files[0], category: .appBundle, sizeBytes: 7, requiresAdmin: true)
+        let userFile = AppArtifact(url: files[1], category: .preferences, sizeBytes: 7, requiresAdmin: false)
+        func run(_ items: [AppArtifact], adminError: Error) async -> CleanseReport {
+            await AppCleanseEngine.remove(
+                items: items, bundleID: "", permanentDeletionConsent: [rootApp.id],
+                moveToBin: { $0 }, runAdminScript: { _ in throw adminError }
+            )
+        }
+
+        let cancelled = await run([rootApp], adminError: cancel)
+        XCTAssertTrue(cancelled.onlyCancelled)
+        XCTAssertFalse(cancelled.needsAppManagementPermission, "Cancelling isn't a permissions problem")
+        XCTAssertEqual(cancelled.failureText, "You cancelled the admin prompt, so nothing was deleted.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files[0].path))
+
+        let partial = await run([rootApp, userFile], adminError: cancel)
+        XCTAssertEqual(partial.failureText, "1 removed. You cancelled the admin prompt, so 1 item wasn't deleted and is still in place.")
+
+        // Genuine permission failures still get the App Management guidance
+        let blocked = await run([rootApp], adminError: ShelfError("rm: Operation not permitted (1)"))
+        XCTAssertFalse(blocked.onlyCancelled)
+        XCTAssertTrue(blocked.needsAppManagementPermission)
+        XCTAssertEqual(blocked.failureText, "0 removed. 1 couldn't be permanently deleted.")
+    }
+
+    func testAppCleanseExplainsCancelledRestorePrompt() async throws {
+        let cancel = try await realUserCancelledError()
+        let fm = FileManager.default
+        let (root, files) = try makeCleanseSandbox(["Binned.app"])
+        let locked = root.appendingPathComponent("Locked", isDirectory: true)
+        let storeDir = root.appendingPathComponent("Store", isDirectory: true)
+        try fm.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o555])
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? fm.removeItem(at: root)
+        }
+        let record = try XCTUnwrap(AppCleanseTrashStore.addRecord(
+            appName: "Binned", bundleID: "com.test.binned", iconPNG: nil,
+            trashedItems: [TrashedArtifactRecord(
+                originalPath: locked.appendingPathComponent("Binned.app").path, trashedPath: files[0].path,
+                sizeBytes: 7, categoryRaw: AppArtifactCategory.appBundle.rawValue
+            )],
+            permanentlyRemovedCount: 0, in: storeDir
+        ))
+
+        let cancelled = await AppCleanseEngine.recover(record, storeDir: storeDir, runAdminScript: { _ in throw cancel })
+        XCTAssertFalse(cancelled.needsAppManagementPermission)
+        XCTAssertEqual(cancelled.failedItems.first?.reason, "You cancelled the admin prompt, so Binned.app is still in the Bin.")
+        XCTAssertEqual(cancelled.remainingRecord?.trashedItems.count, 1, "It must stay restorable")
+        XCTAssertTrue(fm.fileExists(atPath: files[0].path))
+
+        let blocked = await AppCleanseEngine.recover(record, storeDir: storeDir, runAdminScript: { _ in throw ShelfError("mv: Operation not permitted") })
+        XCTAssertTrue(blocked.needsAppManagementPermission)
+    }
+
+    func testAppCleanseIgnoresItemsThatVanishBeforeBinMove() async throws {
+        let (root, files) = try makeCleanseSandbox(["vanished.plist"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let report = await AppCleanseEngine.remove(
+            items: [AppArtifact(url: files[0], category: .preferences, sizeBytes: 7, requiresAdmin: false)],
+            bundleID: "",
+            permanentDeletionConsent: [],
+            moveToBin: { url in
+                try FileManager.default.removeItem(at: url)
+                throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError)
+            },
+            runAdminScript: { _ in XCTFail("Must not ask for admin rights") }
+        )
+        XCTAssertEqual(report.removedCount, 0)
+        XCTAssertTrue(report.failedItems.isEmpty)
+        XCTAssertTrue(report.summaryText.contains("already gone"))
+    }
+
+    @MainActor
+    func testAppCleanseLabelsPermanentDeletionsBeforeClicking() {
+        let model = AppCleanseModel()
+        model.artifacts = [
+            AppArtifact(url: URL(fileURLWithPath: "/tmp/user.plist"), category: .preferences, sizeBytes: 1, requiresAdmin: false),
+            AppArtifact(url: URL(fileURLWithPath: "/Library/LaunchDaemons/com.test.plist"), category: .preferences, sizeBytes: 1, requiresAdmin: true)
+        ]
+        XCTAssertEqual(model.cleanseButtonTitle, "Cleanse (2) · 1 Permanent")
+        XCTAssertTrue(model.permanentDeletionWarning?.contains("com.test.plist") == true)
+
+        model.toggle(model.artifacts[0].id)
+        XCTAssertEqual(model.cleanseButtonTitle, "Delete Permanently (1)")
+
+        model.toggle(model.artifacts[0].id)
+        model.toggle(model.artifacts[1].id)
+        XCTAssertEqual(model.cleanseButtonTitle, "Move to Bin (1)")
+        XCTAssertNil(model.permanentDeletionWarning)
+    }
+
+    func testAppCleanseSummaryDistinguishesBinFromPermanent() {
+        func summary(removed: Int, permanent: Int) -> String {
+            CleanseReport(
+                removedCount: removed, freedBytes: 10, failedItems: [], needsAppManagementPermission: false,
+                trashedRecords: [], permanentlyRemovedCount: permanent
+            ).summaryText
+        }
+        XCTAssertTrue(summary(removed: 2, permanent: 2).contains("All 2 items were permanently deleted"))
+        XCTAssertFalse(summary(removed: 2, permanent: 2).contains("Bin"))
+        XCTAssertTrue(summary(removed: 1, permanent: 1).contains("This item was permanently deleted"))
+        XCTAssertTrue(summary(removed: 3, permanent: 1).contains("2 items were moved to the Bin"))
+        XCTAssertTrue(summary(removed: 3, permanent: 1).contains("1 was permanently deleted"))
+        XCTAssertFalse(summary(removed: 3, permanent: 0).contains("permanently"))
+    }
+
     @MainActor
     func testTrashChangeMonitorDetectsChangesInDispatchSourceAndStatPollingModes() async throws {
         let fm = FileManager.default

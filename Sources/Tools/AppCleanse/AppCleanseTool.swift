@@ -164,7 +164,22 @@ public final class AppCleanseModel: ObservableObject {
 
     public var selectedCount: Int { artifacts.filter(\.selected).count }
     public var selectedBytes: Int64 { artifacts.filter(\.selected).reduce(0) { $0 + $1.sizeBytes } }
-    public var selectedNeedsAdmin: Bool { artifacts.contains { $0.selected && $0.requiresAdmin } }
+    public var selectedPermanentItems: [AppArtifact] { artifacts.filter { $0.selected && $0.deletesPermanently } }
+
+    public var cleanseButtonTitle: String {
+        let permanent = selectedPermanentItems.count
+        if permanent == 0 { return "Move to Bin (\(selectedCount))" }
+        if permanent == selectedCount { return "Delete Permanently (\(permanent))" }
+        return "Cleanse (\(selectedCount)) · \(permanent) Permanent"
+    }
+
+    /// Shown above the Cleanse button whenever the current selection includes irreversible deletions.
+    public var permanentDeletionWarning: String? {
+        let items = selectedPermanentItems
+        guard !items.isEmpty else { return nil }
+        let subject = items.count == 1 ? "“\(items[0].url.lastPathComponent)”" : "\(items.count) items marked Permanent"
+        return "\(subject) will be permanently deleted, not moved to the Bin. This can't be undone. macOS will ask for admin approval."
+    }
     public var allRelatedSelected: Bool {
         let rel = relatedArtifacts
         return !rel.isEmpty && rel.allSatisfy(\.selected)
@@ -210,7 +225,7 @@ public final class AppCleanseTool: ShelfTool {
             id: "appcleanse",
             name: "Deletr",
             tagline: "Deep-uninstall apps, hidden helpers, plists & admin daemons",
-            details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and batch root-protected items into one Touch ID / Admin prompt.",
+            details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and permanently delete root-protected items (clearly labelled first) with one Touch ID / Admin prompt.",
             symbol: "sparkles.rectangle.stack.fill",
             category: .utilities,
             accent: .orange,
@@ -449,6 +464,8 @@ public final class AppCleanseTool: ShelfTool {
     private func runCleanse() {
         guard let scan = model.scanResult, model.selectedCount > 0 else { return }
         let items = model.artifacts
+        // Consent covers exactly the items labelled Permanent at the moment of the click
+        let consent = Set(model.selectedPermanentItems.map(\.id))
         // Snapshot the app icon *before* the .app bundle is moved to the Bin
         let iconPNG = AppCleanseTrashStore.captureAppIconPNG(for: scan.appURL)
 
@@ -458,10 +475,10 @@ public final class AppCleanseTool: ShelfTool {
         host?.setHold(true)
 
         workTask = Task { [weak self] in
-            let rep = await AppCleanseEngine.remove(items: items, bundleID: scan.bundleID)
+            let rep = await AppCleanseEngine.remove(items: items, bundleID: scan.bundleID, permanentDeletionConsent: consent)
             if rep.needsAppManagementPermission {
                 ShelfPermissions.markNotGranted(.appManagement)
-            } else if items.contains(where: { $0.selected && $0.category == .appBundle && $0.url.path.hasPrefix("/Applications/") }) && rep.removedCount > 0 {
+            } else if rep.removedItems.contains(where: { $0.categoryRaw == AppArtifactCategory.appBundle.rawValue && $0.originalPath.hasPrefix("/Applications/") }) {
                 ShelfPermissions.markGranted(.appManagement)
             }
 
@@ -505,7 +522,7 @@ public final class AppCleanseTool: ShelfTool {
                 // Keep only remaining blocked items visible so user can fix permissions in 1 click
                 let failedPaths = Set(rep.failedItems.map { $0.url.standardizedFileURL.path })
                 self.model.artifacts = self.model.artifacts.filter { failedPaths.contains($0.id) }
-                self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
+                self.badge = self.host?.isToolVisible(self.id) == true ? nil : (rep.onlyCancelled ? .ready : .failed)
             }
         }
     }

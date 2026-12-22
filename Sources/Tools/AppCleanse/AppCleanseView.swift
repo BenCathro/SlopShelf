@@ -74,7 +74,7 @@ struct AppCleanseView: View {
             DeletrIconView(size: 28)
             Text(model.isDropTargeted ? "Release to deep-scan app" : "Drop an App here to delete cleanly")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Finds hidden helpers, vendor folders, plists, containers, caches & older versions. Moves user files to the Bin so you can recover them anytime.")
+            Text("Finds hidden helpers, vendor folders, plists, containers, caches & older versions. Your files go to the Bin so you can recover them; system files that can only be deleted permanently are labelled first.")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -458,16 +458,16 @@ struct AppCleanseView: View {
                         why: "\(rep.removedCount) \(rep.removedCount == 1 ? "item was" : "items were") removed, but macOS blocked deleting the app bundle in /Applications without App Management permission.",
                         optional: false,
                         style: .error,
-                        retryTitle: "Retry Delete",
+                        retryTitle: model.selectedPermanentItems.isEmpty ? "Retry" : "Retry Permanent Delete",
                         onRetry: onCleanse,
                         onDismiss: onDismissReport
                     )
                 } else {
                     ShelfBanner(
-                        "\(rep.removedCount) removed, \(rep.failedItems.count) blocked by macOS permissions or SIP.",
-                        style: .error,
-                        symbol: "exclamationmark.triangle.fill",
-                        dismissLabel: "Dismiss error",
+                        rep.failureText,
+                        style: rep.onlyCancelled ? .info : .error,
+                        symbol: rep.onlyCancelled ? nil : "exclamationmark.triangle.fill",
+                        dismissLabel: rep.onlyCancelled ? "Dismiss notice" : "Dismiss error",
                         onDismiss: onDismissReport
                     )
                 }
@@ -523,6 +523,10 @@ struct AppCleanseView: View {
             }
             .frame(maxHeight: 230)
 
+            if let warning = model.permanentDeletionWarning {
+                ShelfBanner(warning, style: .error, symbol: "flame.fill")
+            }
+
             // Action footer
             HStack(spacing: 8) {
                 Button(model.selectedCount == model.artifacts.count ? "Deselect All" : "Select All") {
@@ -539,7 +543,7 @@ struct AppCleanseView: View {
                     Text("Cleansing…").font(.system(size: 11.5)).foregroundColor(.secondary)
                 } else {
                     ShelfCapsuleButton(
-                        model.selectedNeedsAdmin ? "Cleanse (\(model.selectedCount)) · Admin" : "Cleanse (\(model.selectedCount))",
+                        model.cleanseButtonTitle,
                         symbol: "trash.fill",
                         tint: model.selectedCount > 0 ? .red : Color.white.opacity(0.15),
                         action: onCleanse
@@ -565,11 +569,16 @@ struct AppCleanseView: View {
                     Text(item.url.lastPathComponent)
                         .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
-                    if item.requiresAdmin {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(.orange)
-                            .help("Requires Touch ID / Admin approval")
+                    if item.deletesPermanently {
+                        Label("Permanent", systemImage: "flame.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(ShelfTheme.errorCoral)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.red.opacity(0.18)))
+                            .fixedSize()
+                            .help("Deleted permanently, not moved to the Bin. Requires Touch ID / Admin approval.")
+                            .accessibilityLabel("Will be permanently deleted. Requires admin approval.")
                     }
                 }
                 Text("\(item.category.rawValue) · \(item.displayPath)")
@@ -582,6 +591,14 @@ struct AppCleanseView: View {
                         .font(.system(size: 9.5))
                         .foregroundColor(.yellow.opacity(0.85))
                         .lineLimit(1)
+                }
+                // A cancel is fully explained by the banner, so don't repeat it on every row
+                if let report = model.report, !report.onlyCancelled, let failure = report.failureReason(for: item) {
+                    Text(failure)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(ShelfTheme.errorCoral)
+                        .lineLimit(2)
+                        .help(failure)
                 }
             }
             Spacer(minLength: 4)
@@ -610,7 +627,7 @@ struct AppCleanseView: View {
                 .foregroundColor(.green)
             Text("Cleansed \(rep.removedCount) \(rep.removedCount == 1 ? "item" : "items")")
                 .font(.system(size: 14, weight: .semibold))
-            Text(doneSummarySubtitle(rep))
+            Text(rep.summaryText)
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -620,17 +637,6 @@ struct AppCleanseView: View {
         .frame(maxWidth: .infinity)
         .padding(14)
         .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(ShelfTheme.cardFill))
-    }
-
-    private func doneSummarySubtitle(_ rep: CleanseReport) -> String {
-        let freed = ByteCountFormatter.string(fromByteCount: rep.freedBytes, countStyle: .file)
-        if !rep.trashedRecords.isEmpty && rep.permanentlyRemovedCount > 0 {
-            return "Freed \(freed). \(rep.trashedRecords.count) user \(rep.trashedRecords.count == 1 ? "item was" : "items were") moved to the Bin (recoverable in Recently Deleted); \(rep.permanentlyRemovedCount) system \(rep.permanentlyRemovedCount == 1 ? "item was" : "items were") permanently removed."
-        } else if !rep.trashedRecords.isEmpty {
-            return "Freed \(freed). All items were moved to the Bin — you can restore them from Recently Deleted until you empty the Bin."
-        } else {
-            return "Freed \(freed)."
-        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

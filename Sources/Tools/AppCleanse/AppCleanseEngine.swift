@@ -50,6 +50,9 @@ public struct AppArtifact: Identifiable, Equatable, Sendable {
         self.selected = selected ?? (confidence == .direct)
     }
 
+    /// Admin-owned items can't go through the user's Bin, so removing them is irreversible.
+    public var deletesPermanently: Bool { requiresAdmin }
+
     public var displayPath: String {
         ShelfLogger.redact(url.path)
     }
@@ -244,6 +247,13 @@ public struct CleanseReport: Sendable {
     public let trashedRecords: [TrashedArtifactRecord]
     public let permanentlyRemovedCount: Int
     public let removedItems: [DeletionLogItem]
+    /// Subset of `failedItems` that couldn't be moved to the Bin and were left untouched.
+    public let binFailureCount: Int
+    /// Subset of `failedItems` kept because the user cancelled the admin prompt.
+    public let cancelledCount: Int
+
+    /// True when nothing went wrong: the user simply changed their mind at the admin prompt.
+    public var onlyCancelled: Bool { cancelledCount > 0 && cancelledCount == failedItems.count }
 
     public init(
         removedCount: Int,
@@ -252,7 +262,9 @@ public struct CleanseReport: Sendable {
         needsAppManagementPermission: Bool,
         trashedRecords: [TrashedArtifactRecord],
         permanentlyRemovedCount: Int,
-        removedItems: [DeletionLogItem] = []
+        removedItems: [DeletionLogItem] = [],
+        binFailureCount: Int = 0,
+        cancelledCount: Int = 0
     ) {
         self.removedCount = removedCount
         self.freedBytes = freedBytes
@@ -261,6 +273,45 @@ public struct CleanseReport: Sendable {
         self.trashedRecords = trashedRecords
         self.permanentlyRemovedCount = permanentlyRemovedCount
         self.removedItems = removedItems
+        self.binFailureCount = binFailureCount
+        self.cancelledCount = cancelledCount
+    }
+
+    public func failureReason(for item: AppArtifact) -> String? {
+        failedItems.first { $0.url.standardizedFileURL.path == item.id }?.reason
+    }
+
+    /// Plain-English outcome shown once everything selected has been dealt with.
+    public var summaryText: String {
+        guard removedCount > 0 else { return "The selected items were already gone, so nothing was removed." }
+        let freed = ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
+        let binned = removedCount - permanentlyRemovedCount
+        if permanentlyRemovedCount == 0 {
+            return "Freed \(freed). Everything was moved to the Bin — you can restore it from Recently Deleted until you empty the Bin."
+        }
+        if binned == 0 {
+            return "Freed \(freed). \(removedCount == 1 ? "This item was" : "All \(removedCount) items were") permanently deleted and can't be restored."
+        }
+        return "Freed \(freed). \(binned) \(binned == 1 ? "item was" : "items were") moved to the Bin (restore from Recently Deleted); \(permanentlyRemovedCount) \(permanentlyRemovedCount == 1 ? "was" : "were") permanently deleted and can't be restored."
+    }
+
+    /// Explains what is still on disk after a partial cleanse.
+    public var failureText: String {
+        if onlyCancelled && removedCount == 0 {
+            return "You cancelled the admin prompt, so nothing was deleted."
+        }
+        var parts = ["\(removedCount) removed."]
+        if cancelledCount > 0 {
+            parts.append("You cancelled the admin prompt, so \(cancelledCount) \(cancelledCount == 1 ? "item wasn't deleted and is" : "items weren't deleted and are") still in place.")
+        }
+        if binFailureCount > 0 {
+            parts.append("\(binFailureCount) couldn't be moved to the Bin, so \(binFailureCount == 1 ? "it was" : "they were") left in place.")
+        }
+        let other = failedItems.count - binFailureCount - cancelledCount
+        if other > 0 {
+            parts.append("\(other) couldn't be permanently deleted.")
+        }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -1843,9 +1894,64 @@ public enum AppCleanseEngine {
         )
     }
 
+    typealias BinMover = @Sendable (URL) throws -> URL?
+    typealias AdminScriptRunner = @Sendable (String) async throws -> Void
+
     /// Removes selected artifacts: quits running app, unloads LaunchAgents/Daemons, trashes user items
     /// (recording exact Bin destinations for Recover), and batches root-protected items into ONE Admin prompt.
-    public static func remove(items: [AppArtifact], bundleID: String) async -> CleanseReport {
+    ///
+    /// Only `deletesPermanently` items whose `id` is in `permanentDeletionConsent` are ever deleted irreversibly.
+    /// An item that fails to move to the Bin is reported in `failedItems` and left in place.
+    public static func remove(
+        items: [AppArtifact],
+        bundleID: String,
+        permanentDeletionConsent: Set<String> = []
+    ) async -> CleanseReport {
+        await remove(
+            items: items,
+            bundleID: bundleID,
+            permanentDeletionConsent: permanentDeletionConsent,
+            moveToBin: { url in
+                var resultingURL: NSURL?
+                try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+                return resultingURL as URL?
+            },
+            runAdminScript: { script in
+                _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", script], logCategory: "AppCleanse")
+            }
+        )
+    }
+
+    /// True only when nothing (not even a dangling symlink) exists at `url`.
+    private static func isGone(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
+
+    private static func isPermissionError(_ error: Error) -> Bool {
+        let err = error as NSError
+        if err.domain == NSCocoaErrorDomain {
+            if err.code == NSFileWriteNoPermissionError || err.code == NSFileReadNoPermissionError { return true }
+        } else if err.domain == NSPOSIXErrorDomain {
+            return err.code == Int(EPERM) || err.code == Int(EACCES)
+        }
+        guard let underlying = err.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+        return isPermissionError(underlying)
+    }
+
+    /// AppleScript reports a dismissed admin prompt as error -128, whatever the system language.
+    static func isUserCancelled(_ error: Error) -> Bool {
+        error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("(-128)")
+    }
+
+    /// Side effects are injectable so tests never touch the real Bin or show an admin prompt.
+    static func remove(
+        items: [AppArtifact],
+        bundleID: String,
+        permanentDeletionConsent: Set<String>,
+        moveToBin: BinMover,
+        runAdminScript: AdminScriptRunner
+    ) async -> CleanseReport {
         let selected = items.filter(\.selected)
         guard !selected.isEmpty else {
             return CleanseReport(
@@ -1886,7 +1992,6 @@ public enum AppCleanseEngine {
             }
         }
 
-        let fm = FileManager.default
         let uid = getuid()
         var removedCount = 0
         var freedBytes: Int64 = 0
@@ -1895,11 +2000,18 @@ public enum AppCleanseEngine {
         var trashedRecords: [TrashedArtifactRecord] = []
         var removedItems: [DeletionLogItem] = []
         var permanentlyRemovedCount = 0
+        var binFailureCount = 0
+        var cancelledCount = 0
+        var needsAppMgmt = false
 
         // 2. User-writable items → unload user LaunchAgents + move to Bin (reversible!)
         for item in selected {
-            if item.requiresAdmin {
-                needsAdminBatch.append(item)
+            if item.deletesPermanently {
+                if permanentDeletionConsent.contains(item.id) {
+                    needsAdminBatch.append(item)
+                } else {
+                    failed.append((item.url, "Can only be deleted permanently, which wasn't approved"))
+                }
                 continue
             }
             if item.url.path.contains("/Library/LaunchAgents/") && item.url.pathExtension == "plist" {
@@ -1910,8 +2022,7 @@ public enum AppCleanseEngine {
                 )
             }
             do {
-                var resultingURL: NSURL?
-                try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
+                let binURL = try moveToBin(item.url)
                 removedCount += 1
                 freedBytes += item.sizeBytes
                 removedItems.append(DeletionLogItem(
@@ -1920,7 +2031,7 @@ public enum AppCleanseEngine {
                     sizeBytes: item.sizeBytes,
                     permanentlyRemoved: false
                 ))
-                if let dest = resultingURL as URL? {
+                if let dest = binURL {
                     trashedRecords.append(TrashedArtifactRecord(
                         originalPath: item.url.path,
                         trashedPath: dest.standardizedFileURL.path,
@@ -1929,13 +2040,17 @@ public enum AppCleanseEngine {
                     ))
                 }
             } catch {
-                // Retry in the admin batch if a permission error occurred
-                needsAdminBatch.append(item)
+                // e.g. a helper that cleaned up after itself when the app quit
+                if isGone(item.url) { continue }
+                // Never escalate to a permanent delete: the user was told this item goes to the Bin.
+                shelfLog("Couldn't move \(item.displayPath) to the Bin: \(error.localizedDescription)", category: "AppCleanse")
+                binFailureCount += 1
+                if item.category == .appBundle && isPermissionError(error) { needsAppMgmt = true }
+                failed.append((item.url, "Couldn't move to the Bin: \(error.localizedDescription)"))
             }
         }
 
-        // 3. Batch all privileged/root items into ONE native macOS admin authentication prompt
-        var needsAppMgmt = false
+        // 3. Batch the approved permanent deletions into ONE native macOS admin authentication prompt
         if !needsAdminBatch.isEmpty {
             let shellQuote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             var commands: [String] = []
@@ -1954,15 +2069,17 @@ public enum AppCleanseEngine {
                 .replacingOccurrences(of: "\"", with: "\\\"")
             let osa = "do shell script \"\(appleScriptSafe)\" with administrator privileges"
 
+            var userCancelled = false
             do {
-                _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", osa], logCategory: "AppCleanse")
+                try await runAdminScript(osa)
             } catch {
+                userCancelled = isUserCancelled(error)
                 shelfLog("Admin cleanse step returned: \(error.localizedDescription)", category: "AppCleanse")
             }
 
             // Verify which privileged items were actually removed vs still blocked by SIP/TCC
             for item in needsAdminBatch {
-                if !fm.fileExists(atPath: item.url.path) {
+                if isGone(item.url) {
                     removedCount += 1
                     freedBytes += item.sizeBytes
                     permanentlyRemovedCount += 1
@@ -1972,6 +2089,9 @@ public enum AppCleanseEngine {
                         sizeBytes: item.sizeBytes,
                         permanentlyRemoved: true
                     ))
+                } else if userCancelled {
+                    cancelledCount += 1
+                    failed.append((item.url, "Not deleted: you cancelled the admin prompt"))
                 } else {
                     if item.category == .appBundle { needsAppMgmt = true }
                     failed.append((item.url, "Protected by macOS permissions or SIP"))
@@ -1987,7 +2107,9 @@ public enum AppCleanseEngine {
             needsAppManagementPermission: needsAppMgmt,
             trashedRecords: trashedRecords,
             permanentlyRemovedCount: permanentlyRemovedCount,
-            removedItems: removedItems
+            removedItems: removedItems,
+            binFailureCount: binFailureCount,
+            cancelledCount: cancelledCount
         )
     }
 
@@ -1995,6 +2117,16 @@ public enum AppCleanseEngine {
     public static func recover(
         _ record: RecentlyDeletedApp,
         storeDir: URL = AppCleanseTrashStore.defaultDirectory
+    ) async -> RecoverReport {
+        await recover(record, storeDir: storeDir, runAdminScript: { script in
+            _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", script], logCategory: "AppCleanse")
+        })
+    }
+
+    static func recover(
+        _ record: RecentlyDeletedApp,
+        storeDir: URL,
+        runAdminScript: AdminScriptRunner
     ) async -> RecoverReport {
         let fm = FileManager.default
         var restoredCount = 0
@@ -2061,12 +2193,21 @@ public enum AppCleanseEngine {
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\"", with: "\\\"")
             let osa = "do shell script \"\(appleScriptSafe)\" with administrator privileges"
-            _ = try? await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", osa], logCategory: "AppCleanse")
+            var userCancelled = false
+            do {
+                try await runAdminScript(osa)
+            } catch {
+                userCancelled = isUserCancelled(error)
+                shelfLog("Admin restore step returned: \(error.localizedDescription)", category: "AppCleanse")
+            }
 
             for item in adminRetryBatch {
                 let originalURL = URL(fileURLWithPath: item.originalPath)
                 if fm.fileExists(atPath: originalURL.path) {
                     restoredCount += 1
+                } else if userCancelled {
+                    remainingItems.append(item)
+                    failed.append((originalURL, "You cancelled the admin prompt, so \(originalURL.lastPathComponent) is still in the Bin."))
                 } else {
                     needsAppMgmt = true
                     remainingItems.append(item)

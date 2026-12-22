@@ -20,6 +20,14 @@
 - **[Shipped] Lazy `NSMenu` via `menuNeedsUpdate(_:)`:**
   - **[Rejected] Rebuilding `NSMenu` on CLI progress ticks:** Causes AppKit main-thread jitter and drops open menu interactions during downloads.
 
+## Deletr (File Safety)
+
+- **[Shipped] Permanent deletion needs explicit, per-item consent (`permanentDeletionConsent` in `AppCleanseEngine.remove`):**
+  - *Why:* Admin-owned items can't use the user's Bin, so they are labelled **Permanent** before the click, and only those exact items may reach the admin `rm -rf` step.
+  - **[Rejected] Retrying a failed `trashItem` in the admin batch:** Silently turned "moved to the Bin" into an irreversible delete. Failed Bin moves are now reported and left in place.
+- **[Shipped] Cancelled admin prompts are detected by AppleScript error `-128`, not by message text:**
+  - *Why:* The wording is localised but the code is not. Treating a cancel as a permission failure wrongly told users to grant App Management.
+
 ## Tooling & Drop-In Architecture
 
 - **[Shipped] Island-only `460pt` UI for drop-in tools (`kind: "web"` + `window.slopShelf` bridge v2 + native `tool.json` settings):**
