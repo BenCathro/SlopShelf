@@ -28,7 +28,7 @@
 - **[Shipped] Cancelled admin prompts are detected by AppleScript error `-128`, not by message text:**
   - *Why:* The wording is localised but the code is not. Treating a cancel as a permission failure wrongly told users to grant App Management.
 
-- **[In-Test] Neighbours in a shared folder need their own evidence before being listed as Possibly Related:**
+- **[Shipped] Neighbours in a shared folder need their own evidence before being listed as Possibly Related:**
   - *Why:* SDK folders such as `~/Library/Caches/SentryCrash` hold one subfolder per unrelated app. A folder counts as shared if it is in `sharedSDKFolders` or also holds data for an installed app from another maker.
   - **[Rejected] Treating any folder containing the target app's data as its vendor's folder:** Offered TeamViewer and Raycast data when removing The Unarchiver.
 
