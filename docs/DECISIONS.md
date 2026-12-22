@@ -32,6 +32,14 @@
   - *Why:* SDK folders such as `~/Library/Caches/SentryCrash` hold one subfolder per unrelated app. A folder counts as shared if it is in `sharedSDKFolders` or also holds data for an installed app from another maker.
   - **[Rejected] Treating any folder containing the target app's data as its vendor's folder:** Offered TeamViewer and Raycast data when removing The Unarchiver.
 
+## Signing & Releases
+
+- **[In-Test] Sign with one pinned, self-signed "Slop Shelf" certificate:**
+  - *Why:* Free, keeps macOS permissions across updates, and shows no personal details.
+  - **[Rejected] "Apple Development" signing:** Embeds the developer's email address in every download.
+  - The build also strips debug info, which records the developer's home folder path, and fails if that path or an email address is still present.
+  - **[Rejected] Ad-hoc signing for releases:** Its identity changes with every build, so permissions reset on each update.
+
 ## Tooling & Drop-In Architecture
 
 - **[Shipped] Island-only `460pt` UI for drop-in tools (`kind: "web"` + `window.slopShelf` bridge v2 + native `tool.json` settings):**

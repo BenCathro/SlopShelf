@@ -16,6 +16,11 @@ VERSION="$1"
 NOTES="${2:-Release v$VERSION}"
 TAG="v$VERSION"
 
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  echo "Error: unset CODESIGN_IDENTITY. Releases must use the Slop Shelf certificate or everyone loses their permissions."
+  exit 1
+fi
+
 if ! command -v gh >/dev/null 2>&1; then
   echo "Error: GitHub CLI (gh) is required. Install with: brew install gh"
   exit 1

@@ -32,6 +32,8 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SlopShelf"
+# Drop debug info: it records the developer's home folder path for every source file
+strip -S "$APP/Contents/MacOS/SlopShelf"
 
 if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
@@ -56,29 +58,34 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Prefer a stable signing identity so macOS TCC permissions (Full Disk Access, App Management, etc.)
-# survive rebuilds and auto-updates. Order: explicit CODESIGN_IDENTITY -> Developer ID Application ->
-# Apple Development -> ad-hoc ("-").
-if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  SIGN_ID="$CODESIGN_IDENTITY"
-  SIGN_LABEL="$CODESIGN_IDENTITY"
-else
-  IDENTITIES=$(security find-identity -v -p codesigning 2>/dev/null || true)
-  SIGN_LINE=$(printf '%s\n' "$IDENTITIES" | grep -m1 '"Developer ID Application:' || true)
-  if [[ -z "$SIGN_LINE" ]]; then
-    SIGN_LINE=$(printf '%s\n' "$IDENTITIES" | grep -m1 '"Apple Development:' || true)
-  fi
-  if [[ -n "$SIGN_LINE" ]]; then
-    SIGN_ID=$(printf '%s\n' "$SIGN_LINE" | awk '{print $2}')
-    SIGN_LABEL=$(printf '%s\n' "$SIGN_LINE" | sed -E 's/.*"([^"]+)".*/\1/')
-  else
-    SIGN_ID="-"
-    SIGN_LABEL="ad-hoc (-)"
-  fi
+# Always sign with the one self-signed "Slop Shelf" certificate, pinned by fingerprint: macOS ties users'
+# permissions (Full Disk Access, App Management, etc.) to it, and it carries no personal details.
+# Never fall back to "Apple Development", which embeds the developer's email in every download.
+# For a local build without the certificate: CODESIGN_IDENTITY=- ./scripts/build.sh
+RELEASE_CERT_SHA1="D1134DFC30F0009FC97332715FAF8241AA77542A"
+SIGN_ID="${CODESIGN_IDENTITY:-$RELEASE_CERT_SHA1}"
+if [[ "$SIGN_ID" == "$RELEASE_CERT_SHA1" ]] \
+  && ! security find-identity -p codesigning 2>/dev/null | grep -q "$RELEASE_CERT_SHA1"; then
+  echo "Error: the \"Slop Shelf\" signing certificate isn't in your keychain." >&2
+  echo "Restore it from your backup (see docs/GITHUB_SETUP.md), or run CODESIGN_IDENTITY=- ./scripts/build.sh for a local-only build." >&2
+  exit 1
 fi
 
-echo "Signing with: $SIGN_LABEL"
+echo "Signing with: $SIGN_ID"
 codesign --force --deep --sign "$SIGN_ID" "$APP"
+
+# Stop before zipping if the download would reveal the developer's home folder or email address
+if grep -rqaF "$HOME/" "$APP"; then
+  echo "Error: the app contains your home folder path, so the zip was not created." >&2
+  rm -f "$OUT/SlopShelf.zip"
+  exit 1
+fi
+SIGNATURE_INFO=$(codesign -dvv "$APP" 2>&1)
+if printf '%s\n' "$SIGNATURE_INFO" | grep '^Authority=' | grep -q '@'; then
+  echo "Error: this signature contains an email address, so the zip was not created." >&2
+  rm -f "$OUT/SlopShelf.zip"
+  exit 1
+fi
 
 mkdir -p "$OUT"
 rm -f "$OUT/SlopShelf.zip"

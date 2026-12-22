@@ -20,6 +20,15 @@ Drop-in tools can be listed directly in `registry.json` at the root of `BenCathr
 
 ---
 
+### Signing certificate
+Releases are signed with a self-signed certificate called **Slop Shelf** in the maintainer's login keychain. `scripts/build.sh` pins its fingerprint and stops if it is missing, or if a signature contains an email address.
+
+- **Back it up:** Keychain Access → login → My Certificates → right-click **Slop Shelf** → Export, then keep the `.p12` file and its password in a password manager. Never commit it.
+- **Why it matters:** macOS ties each user's permissions to this certificate. Signing with a new one makes everyone grant them again.
+- **Building without it:** `CODESIGN_IDENTITY=- ./scripts/build.sh` makes a local-only build.
+
+---
+
 ## 3. 1-Click Feedback → GitHub Issues
 
 Slop Shelf's **Report Issue / Feedback** button works in two modes:
