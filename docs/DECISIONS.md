@@ -34,7 +34,7 @@
 
 ## Signing & Releases
 
-- **[In-Test] Sign with one pinned, self-signed "Slop Shelf" certificate:**
+- **[Shipped] Sign with one pinned, self-signed "Slop Shelf" certificate:**
   - *Why:* Free, keeps macOS permissions across updates, and shows no personal details.
   - **[Rejected] "Apple Development" signing:** Embeds the developer's email address in every download.
   - The build also strips debug info, which records the developer's home folder path, and fails if that path or an email address is still present.
