@@ -108,6 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             }
             await updater.checkForUpdates(silent: true)
             await dropInManager.refreshCatalog()
+            dropInManager.markUpdates(in: model.allTools)
+            for tool in model.enabledTools { await tool.checkForUpdate() }
         }
     }
 
@@ -153,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             testingDraftIDs: DropInDevShelfRegistry.testingDraftIDs,
             existingTools: model.allTools
         )
+        dropInManager.markUpdates(in: dropIns)
         model.setTools(builtInTools + dropIns + devDrafts, host: self)
         updateMenuBarSummary()
     }

@@ -2,6 +2,20 @@ import Foundation
 
 public typealias DownloadProgressHandler = @Sendable (_ label: String, _ written: Int64, _ expected: Int64) -> Void
 
+/// A web page the user can open from an update prompt or notice.
+public struct ShelfLink: Identifiable, Equatable, Sendable {
+    public let title: String
+    public let url: URL
+    public var id: String { title + url.absoluteString }
+
+    /// Fails for anything but `https`, since some of these addresses come from servers.
+    public init?(_ title: String, url: URL?) {
+        guard let url, url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+        self.title = title
+        self.url = url
+    }
+}
+
 /// Definition of an on-demand external CLI dependency (e.g., yt-dlp, deno, ffmpeg, rclone).
 public struct DependencySpec: Sendable {
     public let name: String
@@ -11,6 +25,8 @@ public struct DependencySpec: Sendable {
     public let versionArgs: [String]
     public let parseVersion: @Sendable (String) -> String
     public let latestVersion: @Sendable () async throws -> String
+    /// Page describing a given version, or the publisher's download page if there isn't one per version.
+    public let releasePage: @Sendable (_ version: String) -> URL?
     public let install: @Sendable (_ version: String, _ onProgress: @escaping DownloadProgressHandler) async throws -> Void
 
     public init(
@@ -21,6 +37,7 @@ public struct DependencySpec: Sendable {
         versionArgs: [String],
         parseVersion: @escaping @Sendable (String) -> String,
         latestVersion: @escaping @Sendable () async throws -> String,
+        releasePage: @escaping @Sendable (_ version: String) -> URL?,
         install: @escaping @Sendable (_ version: String, _ onProgress: @escaping DownloadProgressHandler) async throws -> Void
     ) {
         self.name = name
@@ -30,6 +47,7 @@ public struct DependencySpec: Sendable {
         self.versionArgs = versionArgs
         self.parseVersion = parseVersion
         self.latestVersion = latestVersion
+        self.releasePage = releasePage
         self.install = install
     }
 }

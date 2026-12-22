@@ -61,6 +61,11 @@ All typography uses SF Pro (`system`) with `.monospacedDigit()` on any numeric r
 - **Success / Ready / No Re-encode:** System Green (`Color.green`)
 - **Warning / Re-encode / Caution:** System Orange (`Color.orange`)
 - **Error / Destructive:** Soft Coral Red (`#FF736B` text, `Color.red` badges)
+- **Update available:** Gold (`ShelfTheme.updateGold`), reserved for updates only
+
+### Updates
+- A tool sets `availableUpdate` (`ShelfUpdate`) and overrides `installUpdate()`; optionally `checkForUpdate()`, which must never show a dialog. The shelf draws the rest: gold ring on the tool's dot, a one-line `ShelfUpdateNotice`, and a `ShelfUpdateRow` in Settings.
+- The notice is information only and opens Settings. Update buttons live only in Settings; never add update banners or pop-ups inside a tool.
 
 ---
 

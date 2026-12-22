@@ -32,6 +32,7 @@ public enum VidRippaDependencies {
             versionArgs: ["--version"],
             parseVersion: { $0.trimmingCharacters(in: .whitespacesAndNewlines) },
             latestVersion: { try await DependencyManager.githubLatestTag("yt-dlp/yt-dlp") },
+            releasePage: { URL(string: "https://github.com/yt-dlp/yt-dlp/releases/tag/\($0)") },
             install: { version, onProgress in
                 let zip = try await DependencyManager.download(
                     "https://github.com/yt-dlp/yt-dlp/releases/download/\(version)/yt-dlp_macos.zip",
@@ -51,6 +52,7 @@ public enum VidRippaDependencies {
             latestVersion: {
                 String(try await DependencyManager.githubLatestTag("denoland/deno").drop(while: { $0 == "v" }))
             },
+            releasePage: { URL(string: "https://github.com/denoland/deno/releases/tag/v\($0)") },
             install: { version, onProgress in
                 let zip = try await DependencyManager.download(
                     "https://github.com/denoland/deno/releases/download/v\(version)/deno-aarch64-apple-darwin.zip",
@@ -77,6 +79,7 @@ public enum VidRippaDependencies {
                 }
                 return String(v)
             },
+            releasePage: { _ in URL(string: "https://ffmpeg.martin-riedl.de/") },
             install: { _, onProgress in
                 for tool in ["ffmpeg", "ffprobe"] {
                     let zip = try await DependencyManager.download(

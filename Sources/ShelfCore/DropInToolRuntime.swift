@@ -295,6 +295,30 @@ public final class DropInToolManager: ObservableObject {
         onToolsChanged()
     }
 
+    /// Marks installed Slop Store tools that have a newer version in the catalogue.
+    /// Skips tools you made or are testing, so a Store copy never replaces your own work.
+    public func markUpdates(in tools: [ShelfTool]) {
+        for case let tool as DropInTool in tools where !tool.installingUpdate {
+            guard !tool.isUserMade,
+                  let entry = remoteCatalog.first(where: { $0.id == tool.id }),
+                  ShelfVersion.isNewer(entry.version, than: tool.definition.version) else {
+                tool.availableUpdate = nil
+                continue
+            }
+            tool.availableUpdate = ShelfUpdate([.init(
+                name: entry.name,
+                current: tool.definition.version,
+                latest: entry.version,
+                page: entry.repo.flatMap { URL(string: $0.contains("://") ? $0 : "https://github.com/\($0)") }
+            )])
+            tool.onInstallUpdate = { [weak self, weak tool] in
+                guard let self, let tool else { return }
+                try DropInToolHistory.snapshot(toolID: tool.id, sourceFolder: tool.folderURL, label: "Before update")
+                try await self.install(entry)
+            }
+        }
+    }
+
     public func uninstall(id: String) {
         let dir = ShelfPaths.dropInTools.appendingPathComponent(id, isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
@@ -347,6 +371,29 @@ public final class DropInTool: ShelfTool {
     private var activeWebTasks: [String: Task<Void, Never>] = [:]
     private weak var folderPicker: NSOpenPanel?
     fileprivate var webScriptDispatcher: ((String) -> Void)?
+
+    var onInstallUpdate: (() async throws -> Void)?
+
+    public override func installUpdate() async {
+        guard !installingUpdate, let onInstallUpdate else { return }
+        guard !hasActiveWork else {
+            updateFailed = true
+            updateStatus = "Finish what's running first, then update."
+            return
+        }
+        installingUpdate = true
+        updateFailed = false
+        updateStatus = "Updating…"
+        defer { installingUpdate = false }
+        do {
+            try await onInstallUpdate()
+            availableUpdate = nil
+            updateStatus = ""
+        } catch {
+            updateFailed = true
+            updateStatus = "Update failed: \(error.localizedDescription)"
+        }
+    }
 
     public init(
         definition: DropInManifest,

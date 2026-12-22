@@ -254,6 +254,39 @@ public extension ShelfHostContext {
     }
 }
 
+/// An update waiting for a tool. The shelf shows the notice, dot and Settings row for it, so tools only supply this.
+public struct ShelfUpdate: Equatable, Sendable {
+    public struct Item: Equatable, Sendable {
+        public let name: String
+        public let current: String
+        public let latest: String
+        public let page: URL?
+
+        public init(name: String, current: String, latest: String, page: URL?) {
+            self.name = name
+            self.current = current
+            self.latest = latest
+            self.page = page
+        }
+    }
+
+    public let items: [Item]
+
+    /// Fails when there is nothing to update.
+    public init?(_ items: [Item]) {
+        guard !items.isEmpty else { return nil }
+        self.items = items
+    }
+
+    public var detail: String {
+        items.map { "\($0.name) \($0.current) → \($0.latest)" }.joined(separator: "\n")
+    }
+
+    public var links: [ShelfLink] {
+        items.compactMap { ShelfLink("View \($0.name) \($0.latest) release page", url: $0.page) }
+    }
+}
+
 /// Base class for all Slop Shelf tools (both compiled native tools and drop-in GitHub tools).
 @MainActor
 open class ShelfTool: ObservableObject, Identifiable {
@@ -270,6 +303,13 @@ open class ShelfTool: ObservableObject, Identifiable {
     @Published public var badge: ShelfBadge?
     /// Optional concise menu bar status text (e.g., "42%" or "2 active").
     @Published public var menuBarTitle: String?
+
+    /// Set when an update is waiting. Lights the tool's dot and shows the update notice and Settings row.
+    @Published public var availableUpdate: ShelfUpdate?
+    @Published public var installingUpdate = false
+    /// Progress or failure text for the Settings update row (empty = show the version change).
+    @Published public var updateStatus = ""
+    @Published public var updateFailed = false
 
     public weak var host: ShelfHostContext?
 
@@ -307,6 +347,12 @@ open class ShelfTool: ObservableObject, Identifiable {
 
     /// Called when the user disables this tool. Stop background timers/polling here.
     open func didDisable() {}
+
+    /// Quietly looks for an update and sets `availableUpdate`. Called at launch; must never show a dialog.
+    open func checkForUpdate() async {}
+
+    /// Installs `availableUpdate`. Called by the Update button in Settings.
+    open func installUpdate() async {}
 
     /// True when moving the pointer away should not auto-close the shelf (only clicking outside / Esc).
     open var keepsOpen: Bool { false }

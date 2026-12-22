@@ -1723,26 +1723,89 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertFalse(cleanse.model.dismissedBlockedNotice)
     }
 
+    func testEveryUpdateOffersItsReleasePage() {
+        let pages = Dictionary(uniqueKeysWithValues: VidRippaDependencies.all.map { ($0.name, $0.releasePage("2.9.10")?.absoluteString) })
+        XCTAssertEqual(pages["yt-dlp"], "https://github.com/yt-dlp/yt-dlp/releases/tag/2.9.10")
+        XCTAssertEqual(pages["deno"], "https://github.com/denoland/deno/releases/tag/v2.9.10")
+        for d in VidRippaDependencies.all {
+            XCTAssertNotNil(ShelfLink(d.name, url: d.releasePage("1.0")), "\(d.name) needs a page to link to")
+        }
+        let app = AppReleaseInfo(
+            version: "9.0.0", notes: "",
+            zipURL: URL(string: "https://example.com/a.zip")!,
+            htmlURL: URL(string: "https://github.com/BenCathro/SlopShelf/releases/tag/v9.0.0")!
+        )
+        XCTAssertEqual(app.pageLink?.title, "View 9.0.0 release page")
+        XCTAssertEqual(app.pageLink?.url, app.htmlURL)
+    }
+
+    func testUpdateIsOnlyOfferedForNewerVersions() {
+        XCTAssertFalse(ShelfVersion.isNewer("1.3.5", than: "1.3.5"))
+        XCTAssertFalse(ShelfVersion.isNewer("1.3.4", than: "1.3.5"))
+        XCTAssertTrue(ShelfVersion.isNewer("1.3.5", than: "1.3.4"))
+
+        XCTAssertNil(ShelfUpdate([]), "No items means no notice")
+        let update = ShelfUpdate([
+            .init(name: "deno", current: "2.9.8", latest: "2.9.10", page: URL(string: "https://example.com/deno")),
+            .init(name: "ffmpeg", current: "8.0", latest: "8.1", page: nil)
+        ])
+        XCTAssertEqual(update?.detail, "deno 2.9.8 → 2.9.10\nffmpeg 8.0 → 8.1")
+        XCTAssertEqual(update?.links.map(\.title), ["View deno 2.9.10 release page"])
+    }
+
     @MainActor
-    func testAppUpdaterStatusAndAvailableUpdateCanBeDismissed() {
+    func testStoreToolUpdatesAreMarkedButNeverForYourOwnTools() async {
+        let manager = DropInToolManager()
+        let id = "unit-update-\(UUID().uuidString.prefix(8).lowercased())"
+        manager.remoteCatalog = [RemoteToolEntry(
+            id: id, name: "Sample", version: "1.1.0", tagline: "", symbol: "star",
+            author: nil, repo: "someone/sample", archiveURL: "https://example.com/a.zip"
+        )]
+        func tool(_ version: String, store: Bool = true, dev: Bool = false) -> DropInTool {
+            DropInTool(
+                definition: DropInManifest(id: id, name: "Sample", version: version, tagline: "", symbol: "star", kind: "web", entrypoint: "index.html"),
+                folderURL: FileManager.default.temporaryDirectory, graduatedToStore: store, isDevelopment: dev
+            )
+        }
+        let old = tool("1.0.0"), current = tool("1.1.0"), mine = tool("1.0.0", store: false), draft = tool("1.0.0", dev: true)
+        manager.markUpdates(in: [old, current, mine, draft])
+        XCTAssertEqual(old.availableUpdate?.detail, "Sample 1.0.0 → 1.1.0")
+        XCTAssertEqual(old.availableUpdate?.links.first?.url.absoluteString, "https://github.com/someone/sample")
+        XCTAssertNil(current.availableUpdate)
+        XCTAssertNil(mine.availableUpdate, "A personal tool must never be replaced by a Store copy")
+        XCTAssertNil(draft.availableUpdate)
+
+        old.onInstallUpdate = { throw ShelfError("No connection") }
+        await old.installUpdate()
+        XCTAssertTrue(old.updateFailed)
+        XCTAssertFalse(old.installingUpdate)
+        XCTAssertNotNil(old.availableUpdate, "A failed update stays available to retry")
+
+        old.onInstallUpdate = {}
+        await old.installUpdate()
+        XCTAssertNil(old.availableUpdate)
+        XCTAssertFalse(old.updateFailed)
+    }
+
+    @MainActor
+    func testFeedbackResultLinksToCreatedIssue() {
+        func link(_ url: String?, browser: Bool = false) -> ShelfLink? {
+            FeedbackSubmissionResult(openedInBrowser: browser, issueURL: url.flatMap(URL.init(string:))).issueLink
+        }
+        XCTAssertEqual(link("https://github.com/BenCathro/SlopShelf/issues/12")?.title, "View issue #12 on GitHub")
+        XCTAssertNil(link(nil))
+        XCTAssertNil(link("https://github.com/x/y/issues/new", browser: true), "Already open in the browser")
+        XCTAssertNil(link("file:///etc/passwd"), "Only web links from the server are trusted")
+    }
+
+    @MainActor
+    func testAppUpdaterStatusCanBeDismissed() {
         let updater = AppUpdater()
         updater.statusKind = .success
         updater.statusText = "You're on the latest version (1.0.0)."
         updater.clearStatus()
         XCTAssertEqual(updater.statusText, "")
         XCTAssertEqual(updater.statusKind, .info)
-
-        updater.availableUpdate = AppReleaseInfo(
-            version: "2.0.0",
-            notes: "Release notes",
-            zipURL: URL(string: "https://example.com/app.zip")!,
-            htmlURL: URL(string: "https://example.com/releases")!
-        )
-        updater.statusKind = .info
-        updater.statusText = "Slop Shelf 2.0.0 is available."
-        updater.dismissAvailableUpdate()
-        XCTAssertNil(updater.availableUpdate)
-        XCTAssertEqual(updater.statusText, "")
     }
 
     @MainActor

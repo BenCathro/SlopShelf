@@ -60,7 +60,8 @@ public final class VidRippaModel: ObservableObject {
     @Published public var start = "" { didSet { recomputePlan() } }
     @Published public var end = "" { didSet { recomputePlan() } }
     @Published public var error = ""
-    @Published public var updateNote = ""
+    /// Result of the last update check, shown under "Check for Updates" in Settings.
+    @Published public var updateCheck = ""
     @Published public var more = false
     @Published public var folder = ""
 
@@ -140,6 +141,12 @@ public final class VidRippaTool: ShelfTool {
     private var folderPicker: NSOpenPanel?
     private var lastUpdateCheck = Date.distantPast
     private var toolTask: Task<Bool, Never>?
+    private struct PendingUpdate {
+        let spec: DependencySpec
+        let current: String
+        let latest: String
+    }
+    private var pendingUpdates: [PendingUpdate] = []
     private var infoTask: Task<Void, Never>?
     private var urlSub: AnyCancellable?
     private var lookedUp = ""
@@ -202,7 +209,6 @@ public final class VidRippaTool: ShelfTool {
             onRetry: { [weak self] in self?.retry($0) },
             onDismiss: { [weak self] in self?.dismiss($0) },
             onShowFile: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
-            onUpdate: { [weak self] in self?.checkToolUpdates(manual: true) },
             onReportError: { [weak self] err in
                 self?.host?.showFeedback(prefillTitle: "VidRippa error", prefillDetails: "Error encountered:\n```\n\(err)\n```")
             }
@@ -213,7 +219,7 @@ public final class VidRippaTool: ShelfTool {
         AnyView(VidRippaSettingsSection(
             model: form,
             onChooseFolder: { [weak self] in self?.chooseFolder {} },
-            onCheckTools: { [weak self] in self?.checkToolUpdates(manual: true) }
+            onCheckTools: { [weak self] in self?.checkToolUpdates() }
         ))
     }
 
@@ -271,7 +277,7 @@ public final class VidRippaTool: ShelfTool {
 
         guard Date().timeIntervalSince(lastUpdateCheck) > VidRippaSettings.updateCheckHours * 3600 else { return }
         Task {
-            guard await self.ensureTools(checkUpdates: true, manual: false) else { return }
+            guard await self.ensureTools(checkUpdates: true) else { return }
             self.lookUp(self.form.url, force: false)
         }
     }
@@ -325,7 +331,7 @@ public final class VidRippaTool: ShelfTool {
             folderItem.target = self
             items.append(folderItem)
         }
-        let upd = NSMenuItem(title: "Update VidRippa Tools (yt-dlp / ffmpeg)…", action: #selector(menuCheckToolUpdates), keyEquivalent: "")
+        let upd = NSMenuItem(title: "Check for VidRippr Updates…", action: #selector(menuCheckToolUpdates), keyEquivalent: "")
         upd.target = self
         items.append(upd)
         return items
@@ -357,15 +363,84 @@ public final class VidRippaTool: ShelfTool {
     }
 
     @objc private func menuCheckToolUpdates() {
-        checkToolUpdates(manual: true)
+        host?.openTool(id: id, byHand: true)
+        host?.openToolSettings(id: id)
+        checkToolUpdates()
     }
 
-    public func checkToolUpdates(manual: Bool) {
-        Task { _ = await ensureTools(checkUpdates: true, manual: manual) }
+    /// Checks on request. The result appears in Settings: either the update row or a line under the button.
+    public func checkToolUpdates() {
+        Task { _ = await ensureTools(checkUpdates: true) }
+    }
+
+    public override func checkForUpdate() async {
+        // Never prompt for the first-time download from a background check
+        guard DependencyManager.allInstalled(VidRippaDependencies.all) else { return }
+        _ = await ensureTools(checkUpdates: true)
+    }
+
+    public override func installUpdate() async {
+        guard !installingUpdate, !pendingUpdates.isEmpty else { return }
+        await infoTask?.value
+        guard !hasActiveWork, toolTask == nil, !installingUpdate else {
+            updateFailed = true
+            updateStatus = "Finish your downloads first, then update."
+            return
+        }
+        // Holding `toolTask` makes new downloads wait until the tools are swapped
+        let t = Task { await self.installPendingUpdates() }
+        toolTask = t
+        _ = await t.value
+        toolTask = nil
+        lookUp(form.url, force: false)
+    }
+
+    private func installPendingUpdates() async -> Bool {
+        installing = true
+        installingUpdate = true
+        updateFailed = false
+        defer {
+            installing = false
+            installingUpdate = false
+            refreshBadges()
+        }
+
+        var failed: [(update: PendingUpdate, reason: String)] = []
+        for u in pendingUpdates {
+            let name = u.spec.name
+            menuBarTitle = "Updating \(name)…"
+            updateStatus = "Updating \(name)…"
+            do {
+                try await u.spec.install(u.latest) { [weak self] label, got, total in
+                    guard total > 0 else { return }
+                    let text = "Updating \(label)… \(Int(Double(got) / Double(total) * 100))%"
+                    Task { @MainActor in
+                        guard let self, self.installingUpdate, self.updateStatus != text else { return }
+                        self.updateStatus = text
+                    }
+                }
+                shelfLog("Updated \(name) → \(u.latest)", category: "VidRippa")
+            } catch {
+                shelfLog("Couldn't update \(name): \(error.localizedDescription)", category: "VidRippa")
+                failed.append((u, error.localizedDescription))
+            }
+        }
+        setPendingUpdates(failed.map(\.update))
+        updateFailed = !failed.isEmpty
+        updateStatus = failed.map { "Couldn't update \($0.update.spec.name): \($0.reason)" }.joined(separator: "\n")
+        form.updateCheck = failed.isEmpty ? "Up to date" : "The current version will still be used"
+        return true
+    }
+
+    private func setPendingUpdates(_ updates: [PendingUpdate]) {
+        pendingUpdates = updates
+        availableUpdate = ShelfUpdate(updates.map {
+            .init(name: $0.spec.name, current: $0.current, latest: $0.latest, page: $0.spec.releasePage($0.latest))
+        })
     }
 
     public func prepareOnLaunch() async -> Bool {
-        await ensureTools(checkUpdates: false, manual: false)
+        await ensureTools(checkUpdates: false)
     }
 
     // MARK: Folder & Clipboard Helpers
@@ -667,7 +742,7 @@ public final class VidRippaTool: ShelfTool {
         let throttle = ProgressThrottle()
 
         do {
-            guard await ensureTools(checkUpdates: false, manual: false) else {
+            guard await ensureTools(checkUpdates: false) else {
                 throw ShelfError("The download tools aren't installed.")
             }
             let out = try await VidRippaPipeline.process(job.req, onTitle: { _ in }, progress: { [weak self] stage, frac, detail in
@@ -734,22 +809,16 @@ public final class VidRippaTool: ShelfTool {
 
     // MARK: On-Demand Binary Dependencies (yt-dlp, deno, ffmpeg/ffprobe)
 
-    private func ensureTools(checkUpdates: Bool, manual: Bool) async -> Bool {
+    private func ensureTools(checkUpdates: Bool) async -> Bool {
         if let t = toolTask { return await t.value }
-        let busy = hasActiveWork
-        if busy && manual {
-            host?.alertModal(title: "Downloads are still running", message: "VidRippa can check for tool updates once downloads finish.")
-            return true
-        }
-        let shouldCheck = checkUpdates && !busy
-        let t = Task { await self.ensureToolsInner(checkUpdates: shouldCheck, manual: manual) }
+        let t = Task { await self.ensureToolsInner(checkUpdates: checkUpdates) }
         toolTask = t
         let ok = await t.value
         toolTask = nil
         return ok
     }
 
-    private func ensureToolsInner(checkUpdates: Bool, manual: Bool) async -> Bool {
+    private func ensureToolsInner(checkUpdates: Bool) async -> Bool {
         var installed: [String: String] = [:]
         var missing: [DependencySpec] = []
         for d in VidRippaDependencies.all {
@@ -795,56 +864,27 @@ public final class VidRippaTool: ShelfTool {
 
         guard checkUpdates else { return true }
         lastUpdateCheck = Date()
-        menuBarTitle = "Checking tools…"
-        var updates: [(DependencySpec, String, String)] = []
+        form.updateCheck = "Checking…"
+        var updates: [PendingUpdate] = []
+        var unchecked: [String] = []
         for d in VidRippaDependencies.all {
-            guard let have = installed[d.name], let latest = try? await d.latestVersion() else { continue }
-            if !latest.isEmpty && ShelfVersion.isNewer(latest, than: have) {
-                updates.append((d, have, latest))
+            guard let have = installed[d.name] else { continue }
+            guard let latest = try? await d.latestVersion(), !latest.isEmpty else {
+                unchecked.append(d.name)
+                continue
+            }
+            if ShelfVersion.isNewer(latest, than: have) {
+                updates.append(PendingUpdate(spec: d, current: have, latest: latest))
             }
         }
-        refreshBadges()
-
-        form.updateNote = updates.isEmpty ? "" : "Tool update available: " + updates.map(\.0.name).joined(separator: ", ")
-        if updates.isEmpty {
-            if manual {
-                host?.alertModal(
-                    title: "VidRippa tools are up to date",
-                    message: VidRippaDependencies.all.map { "\($0.name) \(installed[$0.name] ?? "?")" }.joined(separator: "\n")
-                )
-            }
-            return true
+        setPendingUpdates(updates)
+        updateStatus = ""
+        updateFailed = false
+        if !unchecked.isEmpty {
+            form.updateCheck = "Couldn't check \(unchecked.joined(separator: ", "))"
+        } else {
+            form.updateCheck = updates.isEmpty ? "Up to date" : "Update found"
         }
-
-        guard manual else { return true }
-        await infoTask?.value
-        if hasActiveWork { return true }
-
-        let list = updates.map { "• \($0.0.name)  \($0.1) → \($0.2)" }.joined(separator: "\n")
-        let hint = updates.contains { $0.0.name == "yt-dlp" } ? "\n\nyt-dlp updates often fix YouTube changes." : ""
-        guard host?.confirmModal(title: "VidRippa tool updates available", message: list + hint, confirmTitle: "Update", cancelTitle: "Not Now") == true else {
-            return true
-        }
-
-        installing = true
-        defer { installing = false }
-        showSetupWindow("Updating tools…")
-        for (i, (d, _, latest)) in updates.enumerated() {
-            menuBarTitle = "Updating \(d.name)…"
-            setupProgress.heading = "Updating tools (\(i + 1) of \(updates.count)): \(d.name) \(latest)"
-            do {
-                try await d.install(latest) { [weak self] label, got, total in
-                    Task { @MainActor in self?.updateSetup(label, got, total) }
-                }
-                shelfLog("Updated \(d.name) → \(latest)", category: "VidRippa")
-            } catch {
-                hideSetupWindow()
-                host?.alertModal(title: "Couldn't update \(d.name)", message: error.localizedDescription + "\n\nThe current version will still be used.")
-            }
-        }
-        hideSetupWindow()
-        form.updateNote = ""
-        refreshBadges()
         return true
     }
 

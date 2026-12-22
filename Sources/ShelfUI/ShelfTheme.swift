@@ -12,6 +12,8 @@ public enum ShelfTheme {
 
     public static let errorCoral = Color(red: 1, green: 0.45, blue: 0.42)
     public static let highlightBlue = Color(red: 0.45, green: 0.72, blue: 1)
+    /// Reserved for "update available"; no badge or tool accent uses it.
+    public static let updateGold = Color(red: 1, green: 0.84, blue: 0.25)
     public static let cardFill = Color.white.opacity(0.07)
     public static let rowFill = Color.white.opacity(0.08)
     public static let borderStroke = Color.white.opacity(0.13)
@@ -595,6 +597,112 @@ public extension ShelfBanner where Footer == EmptyView {
     }
 }
 
+/// Text links that open web pages, for banner footers (e.g. "View 1.4.0 release page ↗").
+public struct ShelfLinkRow: View {
+    public let links: [ShelfLink]
+
+    public init(_ links: [ShelfLink]) { self.links = links }
+
+    public var body: some View {
+        if !links.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(links) { link in
+                    Button { NSWorkspace.shared.open(link.url) } label: {
+                        HStack(spacing: 4) {
+                            Text(link.title).underline()
+                            Image(systemName: "arrow.up.right").font(.system(size: 8.5, weight: .bold))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(ShelfTheme.highlightBlue)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(link.url.absoluteString)
+                    .accessibilityLabel("\(link.title), opens in your browser")
+                }
+            }
+            .padding(.leading, 13)
+        }
+    }
+}
+
+/// The one-line "update available" notice shared by Slop Shelf and every tool. Information only: it opens Settings.
+public struct ShelfUpdateNotice: View {
+    public let name: String
+    public let action: () -> Void
+
+    public init(_ name: String, action: @escaping () -> Void) {
+        self.name = name
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Circle().fill(ShelfTheme.updateGold).frame(width: 5, height: 5)
+                Text("\(name) update available")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(ShelfTheme.updateGold)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(ShelfTheme.updateGold.opacity(0.7))
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 20)
+            .background(Capsule().fill(ShelfTheme.updateGold.opacity(0.12)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ShelfPressStyle())
+        .padding(.top, 2)
+        .help("Open Settings to update")
+        .accessibilityLabel("\(name) update available. Opens Settings.")
+    }
+}
+
+/// The Settings row where updates are installed, shared by Slop Shelf and every tool.
+public struct ShelfUpdateRow: View {
+    public let detail: String
+    public var failed = false
+    public let busy: Bool
+    public let links: [ShelfLink]
+    public let actionTitle: String
+    public let action: () -> Void
+
+    public init(detail: String, failed: Bool = false, busy: Bool, links: [ShelfLink], actionTitle: String = "Update", action: @escaping () -> Void) {
+        self.detail = detail
+        self.failed = failed
+        self.busy = busy
+        self.links = links
+        self.actionTitle = actionTitle
+        self.action = action
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 7) {
+                Circle().fill(ShelfTheme.updateGold).frame(width: 6, height: 6).padding(.top, 5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update available")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(ShelfTheme.updateGold)
+                    Text(detail)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(failed ? ShelfTheme.errorCoral : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                ShelfCapsuleButton(busy ? "Updating…" : actionTitle, tint: .blue, action: action)
+                    .disabled(busy)
+            }
+            ShelfLinkRow(links)
+        }
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShelfTheme.updateGold.opacity(0.08)))
+    }
+}
+
+/// Consistent dismissible inline error card (Soft Coral Red text on 14% red fill).
 public struct ShelfErrorBanner: View {
     public let message: String
     public var onDismiss: (() -> Void)?
