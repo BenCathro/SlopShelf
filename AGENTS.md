@@ -1,85 +1,55 @@
 # Slop Shelf — Agent & Contributor Guidelines
 
-> Read this file completely before creating or modifying any tool in **Slop Shelf**.
-> These rules keep vibe-coded tools visually consistent, fast, safe across macOS 13–26 on Apple Silicon, and easy to share with friends and colleagues.
+> Keep this file **100% static and model-agnostic** (no timestamps, git hashes, build numbers, or task queues).
+> **Read on demand:** Symbol/test/Peekaboo lookup → [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md) · Decisions/dead ends → [docs/DECISIONS.md](docs/DECISIONS.md) · Active queue → [NEXT-UP.md](NEXT-UP.md) · UI/styling → [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) · New/drop-in tools → [docs/TOOL_AUTHORING.md](docs/TOOL_AUTHORING.md) · Releases/Worker → [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md).
 
----
+## 1. Swift Package Map & UI↔Code Names
 
-## 1. Architecture Overview
+Swift 5.9, macOS 13.0+, `arm64`, 4-space indentation (see `.editorconfig`). User-facing names differ from Swift targets/folders:
 
-Slop Shelf is a modular Swift Package (`arm64`, macOS 13.0+):
+| UI Name | Tool ID | Swift Target | Folder | Role |
+|---|---|---|---|---|
+| *(Core)* | — | `ShelfCore` | `Sources/ShelfCore/` | `ShelfTool`, `ShelfModel`, `NotchController`, `ProcessRunner`, `DependencyManager`, `DropInToolRuntime`, `ShelfPermissions`, `AppUpdater`, `FeedbackReporter`, `ShelfLogger` |
+| *(UI)* | — | `ShelfUI` | `Sources/ShelfUI/` | `ShelfTheme`, Liquid Glass controls, `ShelfLogos`, `ShelfChromeViews`, `ShelfPermissionViews` |
+| *(App)* | — | `SlopShelfApp` | `Sources/SlopShelfApp/` | Thin executable (`AppDelegate`, `ShelfHostContext`, lazy menu bar, tool registration, `--cli`) |
+| **VidRippr** | `vidrippa` | `VidRippaTool` | `Sources/Tools/VidRippa/` | Hardware-aware video downloader (`yt-dlp` / `ffmpeg`) |
+| **Droppr** | `dropzone` | `DropZoneTool` | `Sources/Tools/DropZone/` | Reference-only file staging tray & multi-file drag-out |
+| **Deletr** | `appcleanse` | `AppCleanseTool` | `Sources/Tools/AppCleanse/` | Deep app uninstaller, Bin reconciliation, Deletion Log |
+| **Sloppr** | `slopper` | `SlopperTool` | `Sources/Tools/Slopper/` | Vibe-coding studio for personal drop-in tools (**My Slop**) |
+| **Shortcuttr** | `shortcuts` | `ShortcutsPickerTool` | `Sources/Tools/ShortcutsPicker/` | Searchable/pinnable Apple Shortcuts runner |
+| **Playr (YT)** | `ytmusic` | `YTMusicTool` | `Sources/Tools/YTMusic/` | WebKit YouTube Music player + media keys |
+| *(Tests)* | — | `SlopShelfTests` | `Tests/SlopShelfTests/` | All XCTests (`SlopShelfTests.swift`) |
 
-| Target | Responsibility |
-|---|---|
-| `Sources/ShelfCore` | Tool protocol (`ShelfTool`), smart input routing, window/notch/floating-island engine, cancellable `ProcessRunner`, atomic `DependencyManager`, rotating `ShelfLogger`, `DropInToolRuntime`, `AppUpdater`, `FeedbackReporter`. |
-| `Sources/ShelfUI` | Shared Apple HIG + Liquid Glass component library (`ShelfTheme`, `ShelfGlass`, `ShelfCard`, `ShelfRoundButton`, `ShelfCapsuleButton`, `ShelfSwitch`, `ShelfProgressBar`, `ShelfBanner`, `ShelfDropTarget`, etc.) and the Shelf's chrome (pinned tabs, `+` Tool Library, Settings, Feedback sheet). |
-| `Sources/Tools/<ToolName>` | Self-contained first-party native tools (e.g., `VidRippa`). Each tool lives in its own folder and imports only `ShelfCore` and `ShelfUI`. |
-| `Sources/SlopShelfApp` | Thin app entry point (`AppDelegate`, menu bar status item, tool registration, CLI harness). |
-| `~/Library/Application Support/SlopShelf/Tools/` | Drop-in GitHub-installable tools (`tool.json` + script or WebView). |
+Drop-in tools live outside the repo at `~/Library/Application Support/SlopShelf/Tools/`.
 
----
+## 2. Large Files (Search & Read Bounded Ranges, Not Whole)
 
-## 2. Hard Rules for Every Tool
+- `Sources/Tools/AppCleanse/AppCleanseEngine.swift` (~2,100) · `Sources/ShelfUI/ShelfChromeViews.swift` (~1,900)
+- `Sources/ShelfCore/DropInToolRuntime.swift` (~1,850) · `Tests/SlopShelfTests/SlopShelfTests.swift` (~1,700)
+- `Sources/ShelfCore/NotchEngine.swift` (~1,300) · `Sources/Tools/Slopper/SlopperView.swift` & `SlopperEngine.swift` (~1,200 each)
+- `Sources/ShelfUI/ShelfPermissionViews.swift` (~1,100) · `Sources/Tools/Slopper/SlopperTool.swift` (~900)
 
-### Concurrency & Lifecycle
-1. **Mark all `ObservableObject` view models and `ShelfTool` subclasses `@MainActor`.** Never mutate `@Published` state off the main actor.
-2. **Never spawn raw `Process()` directly.** Always use `ProcessRunner.run(...)` so:
-   - Swift `Task` cancellation immediately terminates the child process (`SIGTERM` → `SIGKILL` fallback).
-   - Quitting Slop Shelf cleanly terminates active child processes and deletes registered temporary directories.
-3. **No mutable global state.** Avoid top-level `var` caches or callback closures. Use an `actor`, `@MainActor` model, or explicit closures.
-4. **Throttle high-frequency progress updates.** Pipe output from CLI tools (`ffmpeg`, `yt-dlp`, `rclone`, etc.) must be throttled (at most ~10 Hz or ≥0.5% delta) before updating `@Published` properties.
-5. **Never rebuild `NSMenu` on progress ticks.** AppKit invokes `menuNeedsUpdate(_:)` lazily when opened.
+## 3. Fast Inner-Loop Verification
 
-### UI & Design Consistency
-6. **Use `ShelfUI` components and `ShelfTheme` tokens** — do not invent ad-hoc button styles, custom dark backgrounds, or mismatched fonts. See [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).
-7. **Default to `.standard` width (`460pt`).** Only override `preferredSize` (`.compact` = `380pt`, `.wide` = `560pt`) if the tool genuinely requires it.
-8. **Respect Dynamic Island ergonomics:**
-   - Never rely on window chrome or title bars.
-   - Use `@StateObject` (never `@State`) for `NSObject` / reference-type helpers inside SwiftUI views.
-   - Cache derived models (format lists, filtered arrays) in `@MainActor` state instead of re-sorting inside `body`.
-   - Always provide `.help(...)` tooltips and `.accessibilityLabel(...)` on icon-only buttons.
-   - Always support Liquid Glass on macOS 26+ via `.shelfGlass(...)` with a clean translucent fallback on macOS 13–15.
-   - Keep `body` content concise so it fits comfortably without excessive scrolling (max ~80% of screen height).
+```zsh
+./scripts/verify.sh fast AppCleanse                                                # Hygiene checks + targeted test
+./scripts/verify.sh full                                                           # Hygiene checks + full swift test
+swift build --target ShelfCore                                                     # Fast targeted compile
+./scripts/build.sh                                                                 # arm64 release -> dist/SlopShelf.app + .zip
+```
 
-### Storage, Dependencies & Safety
-9. **Namespace all `UserDefaults` keys** with `tool.<id>.<key>` (or use `ShelfStore(toolID:)`).
-10. **Use `DependencyManager`** for any external CLI binary (`yt-dlp`, `ffmpeg`, `rclone`, etc.). Never bundle large third-party binaries inside the repo; download on-demand only when the user enables/uses the tool, clean up temp archives in `defer`, and install atomically with `replaceItemAt`.
-11. **Use `ShelfLogger.shared.log(...)`** — never `print()` in GUI paths and never create per-call `DateFormatter`s. Avoid logging user secrets, auth tokens, or full private file paths unnecessarily (the feedback reporter also redacts home directory paths).
-12. **Support `canHandle(_ input: ShelfInput)`** when your tool accepts dragged URLs, files, images, or clipboard content so smart auto-switching routes inputs cleanly.
+> `./scripts/build.sh` bumps `scripts/.build_number` — revert it (`git checkout -- scripts/.build_number`) before committing non-release work.
 
----
+## 4. Hard Rules for Every Tool
 
-## 3. Adding a New Native Tool (Checklist)
+- **Concurrency & Processes:** Mark all `ObservableObject` view models and `ShelfTool` subclasses `@MainActor`; never mutate `@Published` off-main. Never spawn raw `Process()` — always use `ProcessRunner.run(...)` so Cancel/Quit terminates children (`SIGTERM`→`SIGKILL`) and cleans temp dirs. No mutable global state. Throttle CLI progress updates (≤10 Hz or ≥0.5% delta). Never rebuild `NSMenu` on progress ticks (`menuNeedsUpdate(_:)` is lazy).
+- **UI & Dynamic Island:** Use `ShelfUI` components, `ShelfTheme` tokens, `.shelfGlass(...)` (macOS 26+ Liquid Glass with 13–15 fallback), and `.standard` (`460pt`) width by default. No window chrome/title bars; keep content within ~80% screen height. Use `@StateObject` (never `@State`) for `NSObject`/reference helpers; cache derived collections in `@MainActor` state instead of sorting in `body`; add `.help(...)` and `.accessibilityLabel(...)` on icon-only buttons.
+- **Storage, Deps & Safety:** Namespace `UserDefaults` via `tool.<id>.<key>` / `ShelfStore(toolID:)`. Download external CLI binaries on-demand via `DependencyManager` (atomic `replaceItemAt`, clean temp archives in `defer`, never bundle in repo). Log via `ShelfLogger.shared.log(...)` (never `print()` in GUI paths, no per-call `DateFormatter`, no secrets). Implement `canHandle(_:)` for smart auto-switch routing.
+- **Visual Inspection (Peekaboo):** `ShelfModel.agentInspection` is strictly ephemeral (`#if DEBUG` only, never persisted in `UserDefaults`) and toggled live via `local.slopshelf.agentInspection` — see [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md#6-agent-visual-inspection-peekaboo).
 
-1. Create `Sources/Tools/<YourTool>/` and add a target to `Package.swift`.
-2. Subclass `ShelfTool` (in `ShelfCore`), providing:
-   - `manifest`: `id`, `name`, `tagline`, `symbol`, `category`, `accentColor`, `defaultEnabled`, `defaultPinned`, `preferredSize`.
-   - `makeView() -> AnyView` using `ShelfUI` components.
-   - `canHandle(_ input: ShelfInput) -> ShelfInputMatch` & `handle(_ input: ShelfInput) -> Bool`.
-   - `opened(byHand: Bool)`, `keepsOpen`, `hasActiveWork`, `cancelAllWork()`.
-   - Update `self.badge` (`ShelfBadge?`) directly — `NotchController` automatically observes all tools' badges.
-3. Register the tool in `Sources/SlopShelfApp/SlopShelfApp.swift`.
-4. Add unit tests in `Tests/SlopShelfTests/`.
-5. Build and test with `./scripts/build.sh` and `swift test`.
+## 5. Verification & Shipping
 
----
-
-## 4. Verification & Shipping Any Change
-
-- `swift test` passes with zero failures.
-- `./scripts/build.sh` produces a clean `arm64` `dist/SlopShelf.app` and `dist/SlopShelf.zip`.
-- Test on both a **notched display** and a **non-notch display** (verify zero menu-bar overlap when idle and when an active pill is showing).
-- Verify **Cancel** and **Quit while active** leave zero orphaned child processes (`ps aux`).
-- **Always prompt the user to run `./scripts/release.sh <version> "<notes>"`** after completing a new tool build or release-ready update so friends and colleagues receive it automatically.
-
----
-
-## 5. Agent Visual Inspection (Peekaboo)
-
-Slop Shelf's island normally floats at macOS menu-bar/notch overlay window levels, which capture tools ignore by default. An **ephemeral** inspection mode (`ShelfModel.agentInspection`) is wired into `NotchController` and `AppDelegate`:
-
-- **Never persisted to `UserDefaults`** and hidden from Release Settings (`#if DEBUG` only), so users never get stuck in test mode across launches.
-- **Live toggle (no relaunch needed):** Post `DistributedNotificationCenter` notification `local.slopshelf.agentInspection` with object `"on"` or `"off"` (handled automatically by `peekaboo_open_app(app="SlopShelf")` and `peekaboo_end_inspection(app="SlopShelf")`).
-- **Launch flag / env var (for fresh test builds):** Launch with `--agent-inspect` or `SLOPSHELF_AGENT_INSPECT=1`.
-- **Workflow:** Call `peekaboo_open_app` → `peekaboo_see` (inspect screenshot) → always call `peekaboo_end_inspection` when done so normal menu-bar levels and auto-close behavior are restored.
-- **Note:** Only `SlopShelf` builds containing this refactor respond to `local.slopshelf.agentInspection`—rebuild/relaunch Slop Shelf once after pulling or modifying `ShelfCore` / `SlopShelfApp`.
+- `swift test` passes with zero failures; `./scripts/build.sh` produces a clean `arm64` bundle.
+- Verify **notched** and **non-notch** display paths (zero menu-bar overlap idle or active) and confirm **Cancel** / **Quit while active** leave zero orphaned processes (`ps aux`).
+- Update [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md) (and this file only if targets/tools/commands change) in the same commit when adding or renaming major files/targets.
+- **Always prompt the user to run `./scripts/release.sh <version> "<notes>"`** after completing a release-ready build.

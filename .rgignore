@@ -1,0 +1,6 @@
+# Exclude build outputs, release bundles, mockups, and archives from agent ripgrep searches
+.build/
+dist/
+mockups/
+.wrangler/
+docs/archive/

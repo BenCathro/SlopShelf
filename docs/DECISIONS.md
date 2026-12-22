@@ -1,0 +1,28 @@
+# Slop Shelf — Architectural Decisions & Dead Ends
+
+> Records **why** core architecture choices were made and what approaches were rejected, so future sessions never re-try failed ideas or accidentally undo load-bearing invariants.
+> Tag entries `[Shipped]`, `[Rejected]`, or `[In-Test]`. Use the `log-decision` skill when recording new entries.
+
+---
+
+## Core Windowing & Display Behaviour
+
+- **[Shipped] Non-notch floating mini-pill sits `6pt` below `visibleFrame.maxY` (open island `8pt` below):**
+  - *Why:* External monitors / Studio Display / Mac Studio have no hardware notch; painting into the menu bar overlaps app menus in menu-heavy apps (DaVinci Resolve, Logic Pro). Idle non-notch state must remain completely invisible (`4pt` top-edge hot zone only).
+- **[Shipped] Ephemeral Peekaboo inspection via `DistributedNotificationCenter` (`local.slopshelf.agentInspection`):**
+  - *Why:* Island normally sits at overlay window levels that screen capture tools ignore.
+  - **[Rejected] Persisting an "Agent Inspection" toggle in `UserDefaults` or Release Settings:** Leaves regular users stuck in debug window levels across relaunches. Strictly `#if DEBUG` / launch flag / live notification only.
+
+## Processes, Lifecycle & Menus
+
+- **[Shipped] All subprocesses go through `ProcessRunner.run(...)` + `ProcessRegistry`:**
+  - *Why:* Raw `Process()` leaks orphaned `yt-dlp`/`ffmpeg` child processes and temp dirs on Swift `Task` cancellation or app quit. `ProcessRunner` guarantees `SIGTERM` → `SIGKILL` cleanup.
+- **[Shipped] Lazy `NSMenu` via `menuNeedsUpdate(_:)`:**
+  - **[Rejected] Rebuilding `NSMenu` on CLI progress ticks:** Causes AppKit main-thread jitter and drops open menu interactions during downloads.
+
+## Tooling & Drop-In Architecture
+
+- **[Shipped] Island-only `460pt` UI for drop-in tools (`kind: "web"` + `window.slopShelf` bridge v2 + native `tool.json` settings):**
+  - **[Rejected] Letting drop-in tools spawn standalone desktop `.app` windows or committing compiled binaries:** Breaks shelf ergonomics and blows past Slop Store size limits (`500 KB/file`, `1.5 MB` total). Compile Swift CLI helpers lazily into `~/Library/Caches/SlopShelf/<tool-id>/`.
+- **[Shipped] UI display names intentionally differ from Swift targets/IDs (`VidRippr`→`VidRippaTool`, `Droppr`→`DropZoneTool`, `Deletr`→`AppCleanseTool`, `Sloppr`→`SlopperTool`, `Shortcuttr`→`ShortcutsPickerTool`, `Playr (YT)`→`YTMusicTool`):**
+  - *Why:* Keeps `UserDefaults` namespaces (`tool.<id>.*`) and Drop-In/SwiftPM module names backwards-compatible across rebrands. Do not rename targets without a migration plan.

@@ -1,0 +1,93 @@
+# Slop Shelf — Codebase Map (On-Demand Lookup)
+
+> Use this file to jump straight to the right file, symbol, or test filter without scanning the repo.
+> **Maintenance rule:** Update this map in the same commit whenever you add, rename, or remove targets, tools, major source files, or test suites.
+
+---
+
+## 1. `Sources/ShelfCore/` — Core Engine & Runtime
+
+| File | Approx. Size | Key Types & Responsibilities |
+|---|---:|---|
+| `ShelfTool.swift` | ~330 | `ShelfTool` base class, `ShelfToolManifest`, `ShelfBadge`, `ShelfSizeClass`, `ShelfCategory`, `ShelfAccent`, `ShelfMaturity`, `ShelfInput`, `ShelfInputMatch`, `ShelfToolSummary`, `ShelfHostContext` protocol |
+| `ShelfModel.swift` | ~390 | `ShelfModel` (`@MainActor` central state: enabled/pinned/ordered tools, selected tool, `ShelfSystemPane`, smart input routing `bestTool(for:)`, ephemeral `agentInspection`) |
+| `NotchEngine.swift` | ~1,320 | **Large file — use outline/symbol lookup.** `ShelfMetrics`, `PanelState`, `NotchShape`, `NotchPanel`, `FirstClickHost`, `NotchRootView`, `NudgeState`, `NudgePanel`, `NotchController` (notched vs. non-notch floating island & mini-pill, hover/drag triggers, animations, multi-display persistence) |
+| `ShelfConfig.swift` | ~210 | `ShelfConfig` (app constants, GitHub/worker URLs), `ShelfPaths` (App Support/Caches/logs), `ShelfStore` (namespaced `UserDefaults`), `ShelfVersion`, `ShelfError` |
+| `ShelfPermissions.swift` | ~485 | `ShelfPermissionKind`, `ShelfPermissionRequirement`, `ShelfPermissionStatus`, `ShelfPermissions` (centralized macOS TCC checks, Move to Applications migration) |
+| `ProcessRunner.swift` | ~295 | `ProcessRegistry` (`actor` tracking active child PIDs & temp dirs), `ProcessRunner` (cancellable process execution), `LoginShellEnvironment` |
+| `DependencyManager.swift` | ~210 | `DependencySpec`, `DependencyManager` (atomic on-demand CLI binary downloads + version checks) |
+| `DropInToolRuntime.swift` | ~1,850 | **Large file — use outline/symbol lookup.** `DropInManifest`, `DropInField`, `DropInPermission`, `RemoteToolCatalog`, `RemoteToolEntry`, `DropInToolManager`, `DropInTool` (WebView JS bridge v2 `window.slopShelf`, script execution, settings/env injection, path-traversal guard) |
+| `DropInToolLifecycle.swift` | ~670 | `DropInToolCreatorRegistry`, `DropInDevShelfRegistry`, `DropInDevTestChecklistRegistry`, `DropInToolHistory` (snapshots/restore), `DropInToolStoreService` (preflight secret scan & submission), `ShelfDirectoryWatcher` (live hot-reload) |
+| `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
+| `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
+| `ShelfLogger.swift` | ~85 | `ShelfLogger` (rotating file logger + home-directory redaction) |
+
+---
+
+## 2. `Sources/ShelfUI/` — Design System & Shelf Chrome
+
+| File | Approx. Size | Key Types & Responsibilities |
+|---|---:|---|
+| `ShelfTheme.swift` | ~730 | `ShelfTheme`, `.shelfGlass(...)`, `ShelfSwitchStyle`, `ShelfPressStyle`, `ShelfRoundButton`, `ShelfCapsuleLabel`, `ShelfCapsuleButton`, `ShelfSymbolButton`, `ShelfRemoveButton`, `ShelfMaturityBadge`, `ShelfDevBadge`, `ShelfSettingsRow`, `ShelfCapsuleMenu`, `ShelfBanner`, `ShelfErrorBanner`, `ShelfBadgeView`, `ShelfTabProgressBar` |
+| `ShelfChromeViews.swift` | ~1,900 | **Large file — use outline/symbol lookup.** `ShelfShellView` (header tabs, swipe navigation, active tool/pane switching), `ShelfNudgeView` (closed-shelf notification pill), `ToolLibraryView` (`+` Slop Store & Your Slop Shelf manager), `ShelfSettingsView`, `ShelfFeedbackView` |
+| `ShelfPermissionViews.swift` | ~1,090 | **Large file — use outline/symbol lookup.** `ShelfPermissionsUIState`, `ShelfPermissionSymbolButton`, `ShelfPermissionsSettingsSection`, `ShelfPermissionCallout` |
+| `ShelfLogos.swift` | ~455 | `ShelfBrand`, `ShelfIconPaths` (`100×100` optical keyline paths), `VidRipprIconView`, `DropprIconView`, `DeletrIconView`, `SlopprIconView`, `ShelfLogoView`, `ShelfAppIconView` |
+
+---
+
+## 3. `Sources/Tools/` — Native Built-In Tools
+
+Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainActor` model), `*Engine.swift` (headless logic/IO), and `*View.swift` (SwiftUI UI + tool settings section).
+
+| UI Name / Folder | Files & Key Symbols |
+|---|---|
+| **VidRippr** (`Sources/Tools/VidRippa/`) | `VidRippaTool.swift` (~885: `DownloadJob`, `VidRippaModel`, `VidRippaTool`) · `VidRippaEngine.swift` (~815: `VidRippaDependencies`, `HardwareDecoders`, `VideoEditor`, `VidRippaFormat`, `EncodeQueue`, `VidRippaPipeline`) · `VidRippaView.swift` (~640: `VidRippaView`, `QualityMenuController`, `VidRippaSettingsSection`, `SetupProgressView`) |
+| **Droppr** (`Sources/Tools/DropZone/`) | `DropZoneTool.swift` (~270: `StagedFile`, `DropZoneModel`, `DropZoneTool`) · `DropZoneView.swift` (~405: `DropZoneView`, `DropZoneSettingsSection`, AppKit multi-file drag-out & QuickLook) |
+| **Deletr** (`Sources/Tools/AppCleanse/`) | `AppCleanseEngine.swift` (~2,135, **large file**: `AppArtifact`, `AppScanResult`, `RecentlyDeletedApp`, `DeletionLogEntry`, `AppCleanseTrashStore`, `AppCleanseHistoryStore`, `AppCleanseEngine`) · `AppCleanseTool.swift` (~565: `TrashChangeMonitor`, `AppCleanseModel`, `AppCleanseTool`) · `AppCleanseView.swift` (~650: `AppCleanseView`) |
+| **Sloppr** (`Sources/Tools/Slopper/`) | `SlopperEngine.swift` (~1,165, **large file**: `DesktopAgentKind`, `CodingAgentKind`, `SlopDraftItem`, `ShippedSlopItem`, `HandoffSession`, `MacHardwareProfile`, `SlopperEngine`) · `SlopperTool.swift` (~915, **large file**: `SlopperModel`, `SlopperTool`) · `SlopperView.swift` (~1,215, **large file**: `SlopperView`, `SlopperSettingsView`) |
+| **Shortcuttr** (`Sources/Tools/ShortcutsPicker/`) | `ShortcutsTool.swift` (~385: `ShortcutEntry`, `ShortcutsModel`, `ShortcutsCLI`, `ShortcutsPickerTool`) · `ShortcutsView.swift` (~280: `ShortcutsView`) |
+| **Playr (YT)** (`Sources/Tools/YTMusic/`) | `YTMusicTool.swift` (~295: `YTMusicModel`, `YTMusicTool`) · `YTMusicBackend.swift` (~475: `YTMusicSource`, `YTMusicTrack`, `YTMusicBackend`) · `YTMusicWebEngine.swift` (~590: `YTMusicShelfItem`, `YTMusicSection`, `YTMusicWebEngine`) · `YTMusicView.swift` (~425: `YTMusicView`, `YTMusicSettingsView`) |
+
+---
+
+## 4. App Entry Point, Scripts & Supporting Infra
+
+| Path | Responsibility |
+|---|---|
+| `Sources/SlopShelfApp/SlopShelfApp.swift` (~485) | `@main SlopShelfEntry`, `AppDelegate` (`ShelfHostContext`, menu bar lazy `menuNeedsUpdate`, `builtInTools`, `DistributedNotificationCenter` agent inspection), and headless `--cli` / `--plan` / `--formats` / `--check-tools` harness |
+| `scripts/build.sh` | Builds `arm64` release binary, assembles `dist/SlopShelf.app` + `dist/SlopShelf.zip` (bumps `scripts/.build_number`) |
+| `scripts/release.sh` | Tags and publishes GitHub Release + zip artifact for in-app auto-updater |
+| `scripts/generate_app_icon.swift` | Generates `Resources/AppIcon.icns` with optical drip borders |
+| `infra/feedback-worker/` | Cloudflare Worker (`wrangler.toml`, `src/index.js`, `deploy.sh`) powering 1-click Feedback → GitHub Issues |
+| `registry.json` | Remote Slop Store drop-in tool catalog |
+| `docs/example-dropin-tool/` | Reference `tool.json` + `run.py` drop-in example |
+
+---
+
+## 5. Fast Test Filters (`Tests/SlopShelfTests/SlopShelfTests.swift`)
+
+All unit tests currently live inside `final class SlopShelfTests` (~1,710 lines). Run a single subsystem fast with `swift test --filter <pattern>`:
+
+| Subsystem | Filter Pattern (`swift test --filter ...`) | What It Covers |
+|---|---|---|
+| Core / Utils | `VersionComparison` · `LogRedaction` · `SmartInputRouting` · `AppUpdater` | Version semver, log redaction, tool routing priorities, update dismissal |
+| Notch / Pill / Badges | `NonNotchFloatingPill` · `Badge` · `AgentInspection` | Non-notch alignment & morphing, badge auto-switch/clear, ephemeral Peekaboo inspection |
+| Permissions | `Permissions` | Centralized permission states, guidance, declarations |
+| Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
+| VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
+| Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor |
+| Sloppr | `Slopper` | Hardware summary, draft brief, ready-to-test detection, error/badge clearing |
+| Shortcuttr | `Shortcuts` | CLI parsing, notification badge clearing |
+| Playr (YT) | `YTMusic` | Payload parsing, clock formatting, shelf item parsing |
+
+---
+
+## 6. Agent Visual Inspection (Peekaboo)
+
+Slop Shelf's island normally floats at macOS menu-bar/notch overlay window levels, which capture tools ignore by default. An **ephemeral** inspection mode (`ShelfModel.agentInspection`) is wired into `NotchController` and `AppDelegate`:
+
+- **Never persisted to `UserDefaults`** and hidden from Release Settings (`#if DEBUG` only), so users never get stuck in test mode across launches.
+- **Live toggle (no relaunch needed):** Post `DistributedNotificationCenter` notification `local.slopshelf.agentInspection` with object `"on"` or `"off"` (handled automatically by `peekaboo_open_app(app="SlopShelf")` and `peekaboo_end_inspection(app="SlopShelf")`).
+- **Launch flag / env var (for fresh test builds):** Launch with `--agent-inspect` or `SLOPSHELF_AGENT_INSPECT=1`.
+- **Workflow:** Call `peekaboo_open_app` → `peekaboo_see` (inspect screenshot) → always call `peekaboo_end_inspection` when done so normal menu-bar levels and auto-close behavior are restored.
+- **Note:** Rebuild/relaunch Slop Shelf once after modifying `ShelfCore` or `SlopShelfApp` so the live binary reflects changes.

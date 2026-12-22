@@ -35,7 +35,10 @@ swift test
 Outputs `dist/SlopShelf.app` and `dist/SlopShelf.zip`.
 
 ## Documentation
-- [AGENTS.md](AGENTS.md) — Rules & checklist for AI agents adding tools to Slop Shelf
+- [AGENTS.md](AGENTS.md) — Static rules, package map & fast verification commands for AI agents
+- [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md) — On-demand file, symbol & test-filter lookup map
+- [docs/DECISIONS.md](docs/DECISIONS.md) — Architectural decisions & rejected dead-ends log
+- [NEXT-UP.md](NEXT-UP.md) — Active work queue & recently shipped items
 - [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) — Layout, sizing, surface & interaction standards
 - [docs/TOOL_AUTHORING.md](docs/TOOL_AUTHORING.md) — Building Native Swift tools & Drop-In GitHub tools
 - [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) — Publishing releases, `registry.json`, and 1-click Feedback Worker

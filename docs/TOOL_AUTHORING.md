@@ -48,8 +48,10 @@ public final class MyTool: ShelfTool {
 }
 ```
 
-3. Register it in `Sources/SlopShelfApp/SlopShelfApp.swift` inside `builtInTools`.
-4. Read [AGENTS.md](../AGENTS.md) and [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) to ensure consistent controls, sizing, cancellation, and logging.
+3. Implement lifecycle hooks as needed: `opened(byHand:)`, `keepsOpen`, `hasActiveWork`, `cancelAllWork()`, and update `self.badge` directly (`NotchController` observes all tools' badges automatically).
+4. Register the tool in `Sources/SlopShelfApp/SlopShelfApp.swift` inside `builtInTools`.
+5. Add unit tests in `Tests/SlopShelfTests/`, update the package map in [AGENTS.md](../AGENTS.md) and [CODEBASE_MAP.md](CODEBASE_MAP.md), and verify with `swift test` and `./scripts/build.sh`.
+6. Read [AGENTS.md](../AGENTS.md) and [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) to ensure consistent controls, sizing, cancellation, and logging.
 
 ---
 
