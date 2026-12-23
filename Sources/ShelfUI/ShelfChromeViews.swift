@@ -1304,6 +1304,7 @@ public struct ToolLibraryView: View {
         let active = model.pinnedEnabledTools
         let regularTools = active.filter { !$0.manifest.isDevelopment }
         let devTools = active.filter { $0.manifest.isDevelopment }
+        let personalIDs = Set(personalTools.map(\.id))
 
         return VStack(alignment: .leading, spacing: 8) {
             Text(active.isEmpty ? Self.shelfTooltip : "\(Self.shelfTooltip) Drag the handle to set swipe order.")
@@ -1339,7 +1340,8 @@ public struct ToolLibraryView: View {
                                 Text(tool.manifest.name)
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .lineLimit(1)
-                                ShelfMaturityBadge(tool.manifest.maturity)
+                                // One or the other: both would squeeze out the name
+                                if personalIDs.contains(tool.id) { ShelfMySlopBadge() } else { ShelfMaturityBadge(tool.manifest.maturity) }
                             }
                             Text(tool.manifest.tagline)
                                 .font(.system(size: 11))

@@ -359,6 +359,23 @@ public struct ShelfDevBadge: View {
     }
 }
 
+/// Sloppr-purple tag that tells personal tools apart from the built-in ones.
+public struct ShelfMySlopBadge: View {
+    public init() {}
+
+    public var body: some View {
+        Text("My Slop")
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundColor(ShelfTheme.slopprDevColor)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(ShelfTheme.slopprDevColor.opacity(0.22)))
+            .help("A personal tool, not one of Slop Shelf's own")
+    }
+}
+
 /// Clean Apple macOS Settings–style row: left-aligned label, right-aligned uniform control or symbol button.
 public struct ShelfSettingsRow<Control: View>: View {
     public let label: String

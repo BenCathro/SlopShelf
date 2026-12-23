@@ -40,7 +40,7 @@
 
 | File | Approx. Size | Key Types & Responsibilities |
 |---|---:|---|
-| `ShelfTheme.swift` | ~730 | `ShelfTheme`, `.shelfGlass(...)`, `ShelfSwitchStyle`, `ShelfPressStyle`, `ShelfRoundButton`, `ShelfCapsuleLabel`, `ShelfCapsuleButton`, `ShelfSymbolButton`, `ShelfRemoveButton`, `ShelfMaturityBadge`, `ShelfDevBadge`, `ShelfSettingsRow`, `ShelfCapsuleMenu`, `ShelfBanner`, `ShelfErrorBanner`, `ShelfLinkRow` (banner links), `ShelfUpdateNotice`, `ShelfUpdateRow` (shared update message + Settings row), `ShelfBadgeView`, `ShelfTabProgressBar` |
+| `ShelfTheme.swift` | ~730 | `ShelfTheme`, `.shelfGlass(...)`, `ShelfSwitchStyle`, `ShelfPressStyle`, `ShelfRoundButton`, `ShelfCapsuleLabel`, `ShelfCapsuleButton`, `ShelfSymbolButton`, `ShelfRemoveButton`, `ShelfMaturityBadge`, `ShelfDevBadge`, `ShelfMySlopBadge`, `ShelfSettingsRow`, `ShelfCapsuleMenu`, `ShelfBanner`, `ShelfErrorBanner`, `ShelfLinkRow` (banner links), `ShelfUpdateNotice`, `ShelfUpdateRow` (shared update message + Settings row), `ShelfBadgeView`, `ShelfTabProgressBar` |
 | `ShelfChromeViews.swift` | ~1,900 | **Large file — use outline/symbol lookup.** `ShelfShellView` (header tabs, swipe navigation, active tool/pane switching), `ShelfNudgeView` (closed-shelf notification pill), `ToolLibraryView` (`+` Slop Store & Your Slop Shelf manager), `ShelfSettingsView`, `ShelfFeedbackView` |
 | `ShelfPermissionViews.swift` | ~1,090 | **Large file — use outline/symbol lookup.** `ShelfPermissionsUIState`, `ShelfPermissionSymbolButton`, `ShelfPermissionsSettingsSection`, `ShelfPermissionCallout` |
 | `ShelfLogos.swift` | ~455 | `ShelfBrand`, `ShelfIconPaths` (`100×100` optical keyline paths), `VidRipprIconView`, `DropprIconView`, `DeletrIconView`, `SlopprIconView`, `ShelfLogoView`, `ShelfAppIconView` |
