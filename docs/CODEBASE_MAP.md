@@ -58,7 +58,7 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 |---|---|
 | **VidRippr** (`Sources/Tools/VidRippa/`) | `VidRippaTool.swift` (~885: `DownloadJob`, `VidRippaModel`, `VidRippaTool`) · `VidRippaEngine.swift` (~815: `VidRippaDependencies`, `HardwareDecoders`, `VideoEditor`, `VidRippaFormat`, `EncodeQueue`, `VidRippaPipeline`) · `VidRippaView.swift` (~640: `VidRippaView`, `QualityMenuController`, `VidRippaSettingsSection`, `SetupProgressView`) |
 | **Droppr** (`Sources/Tools/DropZone/`) | `DropZoneTool.swift` (~270: `StagedFile`, `DropZoneModel`, `DropZoneTool`) · `DropZoneView.swift` (~405: `DropZoneView`, `DropZoneSettingsSection`, AppKit multi-file drag-out & QuickLook) |
-| **Deletr** (`Sources/Tools/AppCleanse/`) | `AppCleanseEngine.swift` (~2,331 **large file**: `AppArtifact`, `AppScanResult`, `RecentlyDeletedApp`, `DeletionLogEntry`, `AppCleanseTrashStore`, `AppCleanseHistoryStore`, `AppCleanseEngine`) · `AppCleanseTool.swift` (~565: `TrashChangeMonitor`, `AppCleanseModel`, `AppCleanseTool`) · `AppCleanseView.swift` (~650: `AppCleanseView`) |
+| **Deletr** (`Sources/Tools/AppCleanse/`) | `AppCleanseEngine.swift` (~2,439 **large file**: `AppArtifact`, `AppScanResult`, `RecentlyDeletedApp`, `DeletionLogEntry`, `AppCleanseTrashStore`, `AppCleanseHistoryStore`, `AppCleanseEngine`) · `AppCleanseProcesses.swift` (~75: `AppProcess`, `AppProcessFinder` — finds/stops background programs) · `AppCleanseLeftovers.swift` (~155: startup files by what they launch, Terminal shortcuts, hidden home folders + content warnings) · `AppCleanseTool.swift` (~641: `TrashChangeMonitor`, `AppCleanseModel`, `AppCleanseTool`) · `AppCleanseView.swift` (~650: `AppCleanseView`) |
 | **Sloppr** (`Sources/Tools/Slopper/`) | `SlopperEngine.swift` (~1,165, **large file**: `DesktopAgentKind`, `CodingAgentKind`, `SlopDraftItem`, `ShippedSlopItem`, `HandoffSession`, `MacHardwareProfile`, `SlopperEngine`) · `SlopperTool.swift` (~915, **large file**: `SlopperModel`, `SlopperTool`) · `SlopperView.swift` (~1,215, **large file**: `SlopperView`, `SlopperSettingsView`) |
 | **Shortcuttr** (`Sources/Tools/ShortcutsPicker/`) | `ShortcutsTool.swift` (~385: `ShortcutEntry`, `ShortcutsModel`, `ShortcutsCLI`, `ShortcutsPickerTool`) · `ShortcutsView.swift` (~280: `ShortcutsView`) |
 | **Playr (YT)** (`Sources/Tools/YTMusic/`) | `YTMusicTool.swift` (~295: `YTMusicModel`, `YTMusicTool`) · `YTMusicBackend.swift` (~475: `YTMusicSource`, `YTMusicTrack`, `YTMusicBackend`) · `YTMusicWebEngine.swift` (~590: `YTMusicShelfItem`, `YTMusicSection`, `YTMusicWebEngine`) · `YTMusicView.swift` (~425: `YTMusicView`, `YTMusicSettingsView`) |
@@ -83,7 +83,7 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 
 ## 5. Fast Test Filters (`Tests/SlopShelfTests/SlopShelfTests.swift`)
 
-All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSafetyTests`. Run a single subsystem fast with `swift test --filter <pattern>`:
+Most unit tests live in one file, inside `SlopShelfTests` and `ShelfSafetyTests`; Deletr's process and leftover tests are in `AppCleanseLeftoversTests.swift`. Run a single subsystem fast with `swift test --filter <pattern>`:
 
 | Subsystem | Filter Pattern (`swift test --filter ...`) | What It Covers |
 |---|---|---|
@@ -99,7 +99,7 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Brains | `BrainTool` | Crash, freeze, sleep, live reload, speed; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | Simpler Sloppr | `SlopprBrain` | Handover, preview, keep, change, undo, crash, freeze, Quit, setup guides |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
-| Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
+| Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts, background programs, startup files, Terminal shortcuts, hidden folders |
 | Sloppr | `Slopper` | Hardware summary, draft brief, ready-to-test detection, error/badge clearing |
 | Shortcuttr | `Shortcuts` | CLI parsing, notification badge clearing |
 | Playr (YT) | `YTMusic\|Playr` | Payload parsing, volume held against YouTube's page, clock formatting, shelf item parsing; `PLAYR_LIVE=1` asks YouTube for a real song |

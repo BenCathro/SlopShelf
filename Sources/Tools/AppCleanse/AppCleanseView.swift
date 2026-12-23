@@ -476,6 +476,10 @@ struct AppCleanseView: View {
                 }
             }
 
+            if let stillRunning = model.report?.stillRunningText {
+                ShelfBanner(stillRunning, style: .warning)
+            }
+
             // Artifact list (Direct matches first, then Possibly Related / Older Versions)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -498,11 +502,12 @@ struct AppCleanseView: View {
                                 Button(model.allRelatedSelected ? "Deselect" : "Select All") {
                                     model.setRelatedSelected(!model.allRelatedSelected)
                                 }
+                                .help("Items with a warning are only ticked one by one")
                                 .buttonStyle(.plain)
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundColor(.orange)
                             }
-                            Text("These files aren't directly tied to \(scan.appName), but look like an older version or shared vendor data. Check any you also want to remove.")
+                            Text("These files aren't directly tied to \(scan.appName), but look like an older version, shared vendor data or a hidden folder with the same name. Check any you also want to remove.")
                                 .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -525,6 +530,10 @@ struct AppCleanseView: View {
                 }
             }
             .frame(maxHeight: 230)
+
+            if let notice = model.processesNotice {
+                ShelfBanner(notice, style: .info, symbol: "bolt.slash.fill")
+            }
 
             if let warning = model.permanentDeletionWarning {
                 ShelfBanner(warning, style: .error, symbol: "flame.fill")
@@ -595,6 +604,13 @@ struct AppCleanseView: View {
                         .font(.system(size: 9.5))
                         .foregroundColor(.yellow.opacity(0.85))
                         .lineLimit(1)
+                        .help(reason)
+                }
+                if let warning = item.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(ShelfTheme.errorCoral)
+                        .lineLimit(2)
                 }
                 // A cancel is fully explained by the banner, so don't repeat it on every row
                 if let report = model.report, !report.onlyCancelled, let failure = report.failureReason(for: item) {
@@ -636,6 +652,9 @@ struct AppCleanseView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            if let stillRunning = rep.stillRunningText {
+                ShelfBanner(stillRunning, style: .warning)
+            }
             ShelfCapsuleButton("Done", tint: .orange, action: onClear)
         }
         .frame(maxWidth: .infinity)

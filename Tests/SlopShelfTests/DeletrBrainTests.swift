@@ -61,12 +61,12 @@ final class DeletrBrainTests: BrainTestCase {
     private var deleteButton: (BrainTool) -> SlopNode? { { [self] tool in find(tool) { $0.kind == "button" && $0.symbol == "trash.fill" } } }
 
     /// Scans, then checks nothing outside the throwaway folder is listed.
-    private func scan(_ tool: BrainTool) async throws {
+    private func scan(_ tool: BrainTool, also extra: [URL] = []) async throws {
         _ = tool.handle(.files([app]))
         try await until("scan", seconds: 40) { deleteButton(tool) != nil && shows(tool, appName) }
         // Its home is the throwaway folder, which it shows as "~". The names are random, so they exist nowhere else.
         let listed = texts(tool.main).compactMap { t in AppArtifactCategory.allCases.first { t.hasPrefix("\($0.rawValue) · ") }.map { String(t.dropFirst($0.rawValue.count + 3)) } }
-        let mine = files.values.map { "~" + $0.path.dropFirst(data.path.count) }
+        let mine = (files.values + extra).map { "~" + $0.path.dropFirst(data.path.count) }
         guard Set(listed) == Set(mine), listed.count == mine.count else {
             XCTFail("Something unexpected is listed: \(listed)")
             throw ShelfError("Stopped before deleting anything")
@@ -98,6 +98,43 @@ final class DeletrBrainTests: BrainTestCase {
         tool.event(try XCTUnwrap(deleteButton(tool)).id, "tap")
         try await until("done, and the app was quit", seconds: 10) { shows(tool, "Cleansed 4 items") && running.isTerminated }
         XCTAssertEqual(present, ["locked"])
+    }
+
+    func testBackgroundProgramIsStoppedAndHiddenFolderIsLeft() async throws {
+        let tool = try await make()
+        let helper = app.appendingPathComponent("Contents/Helpers/odd-helper")
+        try fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "/bin/bash"), to: helper)
+        // macOS kills copies of its own programs unless they're signed afresh
+        try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", helper.path])
+        let daemon = Process()
+        daemon.executableURL = helper
+        daemon.arguments = ["-c", "while read -r _; do :; done"]
+        // Waits on an open pipe: a loop of `sleep` would briefly show up as a second copy
+        daemon.standardInput = Pipe()
+        try daemon.run()
+        defer { if daemon.isRunning { kill(daemon.processIdentifier, SIGKILL) } }
+        let hidden = data.appendingPathComponent(".\(appName.lowercased())")
+        try fm.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: hidden.appendingPathComponent("daemon-keypair.json"))
+
+        try await scan(tool, also: [hidden])
+        let notice = "1 running program will be stopped first: odd-helper."
+        XCTAssertTrue(shows(tool, notice))
+        XCTAssertTrue(shows(tool, "Contains sign-in details or keys."))
+        XCTAssertEqual(row(tool, hidden.lastPathComponent)?.children?.first?.children?.first?.symbol, "circle", "Starts unticked")
+        if let path = ProcessInfo.processInfo.environment["BRAIN_SNAPSHOTS"] { try await snapshot(tool, "\(path)/deletr-background.png") }
+
+        // The notice follows what's ticked
+        try tick(tool, "\(appName).app")
+        try await until("no notice") { !shows(tool, notice) }
+        try tick(tool, "\(appName).app")
+        try tick(tool, "\(bundleID).plist")
+        try await until("notice is back") { shows(tool, notice) && deleteButton(tool)?.text == "Move to Bin (4)" }
+        tool.event(try XCTUnwrap(deleteButton(tool)).id, "tap")
+        try await until("done", seconds: 15) { shows(tool, "Cleansed 4 items") }
+        XCTAssertFalse(daemon.isRunning)
+        XCTAssertTrue(fm.fileExists(atPath: hidden.path))
     }
 
     func testDeleteAndRecover() async throws {

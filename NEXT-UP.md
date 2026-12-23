@@ -11,11 +11,12 @@
 - [ ] **Then tidy the shelf:** remove the old in-shelf tools (`ShelfConfig.usesOldTools`) once each replacement is agreed, and measure speed and memory against v1.3.6.
 
 ## In Progress
-- *(none)*
+- [ ] **Deletr deep clean** (`feature/deletr-deep-clean`): stops background programs; finds Terminal shortcuts, hidden home folders and startup files by what they launch. Needs a hands-on test.
 
 ## Ready Next (Priority Order)
 - [ ] Split `Tests/SlopShelfTests/SlopShelfTests.swift` (~1,710 lines) into per-subsystem test files (`AppCleanseTests.swift`, `DropInTests.swift`, `NotchTests.swift`, `SlopperTests.swift`, `VidRippaTests.swift`, `YTMusicTests.swift`) for sub-second targeted test loops.
 - [ ] Plan Slop Store submission for Swift tools: who may submit, reviewing, checking downloads, version needed (see `docs/DECISIONS.md`). Sloppr can't submit tools until then.
+- [ ] **Deletr ideas:** (1) check again after removal and after a restart; (2) find leftovers from apps already deleted; (3) offer the maker's own uninstaller or `brew uninstall --cask`; (4) reset an app without deleting it; (5) installer receipts, plug-ins and drivers as suggestions; (6) block work-managed and security apps; (7) treat `~/.config/<app>` like hidden home folders.
 - [ ] Build **VidSend** native tool (planned next in `README.md`).
 
 ## Recently Done (Rolling — keep last 5)

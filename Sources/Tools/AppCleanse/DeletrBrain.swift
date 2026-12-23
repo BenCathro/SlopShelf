@@ -208,6 +208,7 @@ public final class DeletrBrain: ToolBrain {
                 Banner(r.failureText, tone: r.onlyCancelled ? .info : .error, symbol: r.onlyCancelled ? nil : "exclamationmark.triangle.fill", onDismiss: { self.tool.clearReport() })
             }
         }
+        if let left = m.report?.stillRunningText { Banner(left, tone: .warning) }
         ScrollList(height: 230, spacing: 6) {
             ForEach(m.directArtifacts, key: \.id) { row($0) }
             if !m.relatedArtifacts.isEmpty {
@@ -217,12 +218,14 @@ public final class DeletrBrain: ToolBrain {
                         Text("Possibly Related or Older Versions (\(m.relatedArtifacts.count))").size(11).bold()
                         Spacer()
                         Button(m.allRelatedSelected ? "Deselect" : "Select All") { self.edit { $0.setRelatedSelected(!$0.allRelatedSelected) } }.plain().size(10.5).tint(.orange)
+                            .help("Items with a warning are only ticked one by one")
                     }
-                    Text("These files aren't directly tied to \(scan.appName), but look like an older version or shared vendor data. Check any you also want to remove.").style(.caption).size(10)
+                    Text("These files aren't directly tied to \(scan.appName), but look like an older version, shared vendor data or a hidden folder with the same name. Check any you also want to remove.").style(.caption).size(10)
                     ForEach(m.relatedArtifacts, key: \.id) { row($0) }
                 }.compact().tint(.yellow)
             }
         }
+        if let notice = m.processesNotice { Banner(notice, tone: .info, symbol: "bolt.slash.fill") }
         if let warning = m.permanentDeletionWarning { Banner(warning, tone: .error, symbol: "flame.fill") }
         Row {
             Button(m.mainItemsSelected ? "Deselect All" : "Select All") { self.edit { $0.toggleMainSelection() } }.plain()
@@ -261,7 +264,13 @@ public final class DeletrBrain: ToolBrain {
                         }
                     }
                     Text("\(item.category.rawValue) · \(item.displayPath)").style(.caption).size(10).lines(1).cutMiddle()
-                    if let reason = item.matchReason { Text(reason).size(9.5).tint(.yellow).lines(1) }
+                    if let reason = item.matchReason { Text(reason).size(9.5).tint(.yellow).lines(1).help(reason) }
+                    if let warning = item.warning {
+                        Row(spacing: 4) {
+                            Symbol("exclamationmark.triangle.fill").size(9).tint(.red)
+                            Text(warning).size(9.5).tint(.red).lines(2)
+                        }
+                    }
                     // A cancel is fully explained by the banner, so don't repeat it on every row
                     if let r = m.report, !r.onlyCancelled, let why = r.failureReason(for: item) { Text(why).size(9.5).tint(.red).lines(2).help(why) }
                 }
@@ -276,6 +285,7 @@ public final class DeletrBrain: ToolBrain {
             Symbol("checkmark.circle.fill").size(26).tint(.green)
             Text("Cleansed \(items(r.removedCount))").style(.title)
             Text(r.summaryText).size(11.5).tint(.grey)
+            if let left = r.stillRunningText { Banner(left, tone: .warning) }
             Button("Done") { self.tool.clearAll() }.tint(.orange)
         }
     }

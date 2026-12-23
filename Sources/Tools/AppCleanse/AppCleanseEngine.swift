@@ -28,6 +28,8 @@ public struct AppArtifact: Identifiable, Equatable, Sendable {
     public let requiresAdmin: Bool
     public let confidence: AppArtifactConfidence
     public let matchReason: String?
+    /// Why losing this would hurt (e.g. it holds code projects). Such items are only ever ticked one by one.
+    public let warning: String?
     public var selected: Bool
 
     public init(
@@ -37,6 +39,7 @@ public struct AppArtifact: Identifiable, Equatable, Sendable {
         requiresAdmin: Bool,
         confidence: AppArtifactConfidence = .direct,
         matchReason: String? = nil,
+        warning: String? = nil,
         selected: Bool? = nil
     ) {
         let std = url.standardizedFileURL
@@ -47,6 +50,7 @@ public struct AppArtifact: Identifiable, Equatable, Sendable {
         self.requiresAdmin = requiresAdmin
         self.confidence = confidence
         self.matchReason = matchReason
+        self.warning = warning
         self.selected = selected ?? (confidence == .direct)
     }
 
@@ -70,6 +74,8 @@ public struct AppScanResult: Sendable {
     public let artifacts: [AppArtifact]
     public let blockedDirectoryCount: Int
     public let isSystemProtected: Bool
+    /// Programs running from inside any found item, including daemons with no window.
+    public var processes: [AppProcess] = []
 
     public var totalBytes: Int64 {
         artifacts.reduce(0) { $0 + $1.sizeBytes }
@@ -251,6 +257,8 @@ public struct CleanseReport: Sendable {
     public let binFailureCount: Int
     /// Subset of `failedItems` kept because the user cancelled the admin prompt.
     public let cancelledCount: Int
+    /// Programs from the removed items that wouldn't stop.
+    public let stillRunning: [AppProcess]
 
     /// True when nothing went wrong: the user simply changed their mind at the admin prompt.
     public var onlyCancelled: Bool { cancelledCount > 0 && cancelledCount == failedItems.count }
@@ -264,7 +272,8 @@ public struct CleanseReport: Sendable {
         permanentlyRemovedCount: Int,
         removedItems: [DeletionLogItem] = [],
         binFailureCount: Int = 0,
-        cancelledCount: Int = 0
+        cancelledCount: Int = 0,
+        stillRunning: [AppProcess] = []
     ) {
         self.removedCount = removedCount
         self.freedBytes = freedBytes
@@ -275,10 +284,18 @@ public struct CleanseReport: Sendable {
         self.removedItems = removedItems
         self.binFailureCount = binFailureCount
         self.cancelledCount = cancelledCount
+        self.stillRunning = stillRunning
     }
 
     public func failureReason(for item: AppArtifact) -> String? {
         failedItems.first { $0.url.standardizedFileURL.path == item.id }?.reason
+    }
+
+    /// Shown whenever a program outlived the clean-up.
+    public var stillRunningText: String? {
+        guard !stillRunning.isEmpty else { return nil }
+        let names = Set(stillRunning.map(\.name)).sorted().joined(separator: ", ")
+        return "Couldn't stop \(names). Restart your Mac to finish."
     }
 
     /// Plain-English outcome shown once everything selected has been dealt with.
@@ -656,17 +673,21 @@ public enum AppCleanseEngine {
         public let systemLibrary: URL
         public let applicationsDirs: [URL]
         public let darwinUserCacheDir: URL?
+        /// Shared command folders outside the home folder, checked for Terminal shortcuts into the app.
+        public let commandDirs: [URL]
 
         public init(
             homeDirectory: URL,
             systemLibrary: URL,
             applicationsDirs: [URL],
-            darwinUserCacheDir: URL?
+            darwinUserCacheDir: URL?,
+            commandDirs: [URL] = []
         ) {
             self.homeDirectory = homeDirectory
             self.systemLibrary = systemLibrary
             self.applicationsDirs = applicationsDirs
             self.darwinUserCacheDir = darwinUserCacheDir
+            self.commandDirs = commandDirs
         }
 
         public static var live: ScanRoots {
@@ -683,7 +704,8 @@ public enum AppCleanseEngine {
                     URL(fileURLWithPath: "/Applications"),
                     home.appendingPathComponent("Applications")
                 ],
-                darwinUserCacheDir: darwinCache
+                darwinUserCacheDir: darwinCache,
+                commandDirs: ["/usr/local/bin", "/opt/homebrew/bin"].map { URL(fileURLWithPath: $0) }
             )
         }
     }
@@ -1638,7 +1660,8 @@ public enum AppCleanseEngine {
             _ url: URL,
             category: AppArtifactCategory,
             confidence: AppArtifactConfidence = .direct,
-            reason: String? = nil
+            reason: String? = nil,
+            warning: String? = nil
         ) {
             let std = url.standardizedFileURL
             let path = std.path
@@ -1651,7 +1674,8 @@ public enum AppCleanseEngine {
             }
             seenPaths.insert(path)
             let parentWritable = fm.isWritableFile(atPath: std.deletingLastPathComponent().path)
-            let selfWritable = fm.isWritableFile(atPath: path)
+            // Moving a link only touches its folder; the writable check would follow it to the target
+            let selfWritable = AppCleanseLeftovers.isLink(std) || fm.isWritableFile(atPath: path)
             let needsAdmin = path.hasPrefix("/Library") || !parentWritable || !selfWritable
             let size = directorySize(std)
             found.append(AppArtifact(
@@ -1660,7 +1684,8 @@ public enum AppCleanseEngine {
                 sizeBytes: size,
                 requiresAdmin: needsAdmin,
                 confidence: confidence,
-                matchReason: reason
+                matchReason: reason,
+                warning: warning
             ))
         }
 
@@ -1798,6 +1823,22 @@ public enum AppCleanseEngine {
                 // Usually TCC / Full Disk Access restriction on protected Library folders
                 blockedCount += 1
             }
+        }
+
+        // Things name-matching can't see: startup files by what they launch, Terminal shortcuts, hidden home folders
+        let ownApps = found.filter { $0.category == .appBundle }.map(\.url)
+        let startupDirs = [home.appendingPathComponent("Library/LaunchAgents"), sysLib.appendingPathComponent("LaunchAgents"), sysLib.appendingPathComponent("LaunchDaemons")]
+        let commandDirs = [home.appendingPathComponent(".local/bin"), home.appendingPathComponent("bin")] + roots.commandDirs
+        for m in AppCleanseLeftovers.startupFiles(in: startupDirs, launching: found.filter { $0.confidence == .direct }.map(\.url)) {
+            addArtifact(m.url, category: .launchHelpers, confidence: m.confidence, reason: m.reason)
+        }
+        for m in AppCleanseLeftovers.terminalShortcuts(in: commandDirs, into: ownApps) {
+            addArtifact(m.url, category: .launchHelpers, confidence: m.confidence, reason: m.reason)
+        }
+        for m in AppCleanseLeftovers.hiddenFolders(home: home, profile: profile, belongsToOtherApp: {
+            matchesInstalledOtherApp($0, otherNames: otherInstalled.names, otherBundleIDs: otherInstalled.bundleIDs)
+        }) {
+            addArtifact(m.url, category: .userData, confidence: m.confidence, reason: m.reason, warning: m.warning)
         }
 
         // Check if another installed app shares any discovered vendor prefix so we don't suggest shared vendor prefs while another sibling app is installed
@@ -1951,7 +1992,8 @@ public enum AppCleanseEngine {
             isRunning: running,
             artifacts: found,
             blockedDirectoryCount: blockedCount,
-            isSystemProtected: false
+            isSystemProtected: false,
+            processes: AppProcessFinder.running(inside: found.map(\.url))
         )
     }
 
@@ -2087,6 +2129,18 @@ public enum AppCleanseEngine {
         }
 
         let uid = getuid()
+        // Unload startup files first, or macOS may restart a program as soon as it's stopped
+        for item in selected where !Task.isCancelled && !item.deletesPermanently && item.url.path.contains("/Library/LaunchAgents/") && item.url.pathExtension == "plist" {
+            _ = try? await ProcessRunner.run(
+                URL(fileURLWithPath: "/bin/launchctl"),
+                ["bootout", "gui/\(uid)", item.url.path],
+                logCategory: "AppCleanse"
+            )
+        }
+        // Daemons and helpers aren't covered by the quit above. Skip items that won't be removed
+        let removable = selected.filter { !$0.deletesPermanently || permanentDeletionConsent.contains($0.id) }.map(\.url)
+        let stubborn = await AppProcessFinder.stop(inside: removable)
+
         var removedCount = 0
         var freedBytes: Int64 = 0
         var failed: [(URL, String)] = []
@@ -2098,7 +2152,7 @@ public enum AppCleanseEngine {
         var cancelledCount = 0
         var needsAppMgmt = false
 
-        // 2. User-writable items → unload user LaunchAgents + move to Bin (reversible!)
+        // 2. User-writable items → move to Bin (reversible!)
         for item in selected {
             if item.deletesPermanently {
                 if permanentDeletionConsent.contains(item.id) {
@@ -2111,13 +2165,6 @@ public enum AppCleanseEngine {
             if Task.isCancelled {
                 failed.append((item.url, "Not removed: Deletr was stopped"))
                 continue
-            }
-            if item.url.path.contains("/Library/LaunchAgents/") && item.url.pathExtension == "plist" {
-                _ = try? await ProcessRunner.run(
-                    URL(fileURLWithPath: "/bin/launchctl"),
-                    ["bootout", "gui/\(uid)", item.url.path],
-                    logCategory: "AppCleanse"
-                )
             }
             do {
                 let binURL = try moveToBin(item.url)
@@ -2214,7 +2261,9 @@ public enum AppCleanseEngine {
             permanentlyRemovedCount: permanentlyRemovedCount,
             removedItems: removedItems,
             binFailureCount: binFailureCount,
-            cancelledCount: cancelledCount
+            cancelledCount: cancelledCount,
+            // The admin step may have stopped system-owned ones since
+            stillRunning: stubborn.filter { kill($0.pid, 0) == 0 || errno == EPERM }
         )
     }
 

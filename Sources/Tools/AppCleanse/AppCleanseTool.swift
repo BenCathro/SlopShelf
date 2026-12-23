@@ -182,8 +182,24 @@ public final class AppCleanseModel: ObservableObject {
         let subject = items.count == 1 ? "“\(items[0].url.lastPathComponent)”" : "\(items.count) items marked Permanent"
         return "\(subject) will be permanently deleted, not moved to the Bin. This can't be undone. macOS will ask for admin approval."
     }
+    /// Programs that will be stopped, given what's ticked.
+    public var processesToStop: [AppProcess] {
+        let ids = Set(artifacts.filter(\.selected).map(\.id))
+        return scanResult?.processes.filter { ids.contains($0.artifactID) } ?? []
+    }
+
+    /// Shown above the Cleanse button so nothing is stopped without warning.
+    public var processesNotice: String? {
+        let stopping = processesToStop
+        guard !stopping.isEmpty else { return nil }
+        let names = Set(stopping.map(\.name)).sorted()
+        let shown = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " and \(names.count - 3) more" : "")
+        return "\(stopping.count) running \(stopping.count == 1 ? "program" : "programs") will be stopped first: \(shown)."
+    }
+
+    /// "Select All" never ticks an item with a warning; those are chosen one by one.
     public var allRelatedSelected: Bool {
-        let rel = relatedArtifacts
+        let rel = relatedArtifacts.filter { $0.warning == nil }
         return !rel.isEmpty && rel.allSatisfy(\.selected)
     }
 
@@ -195,8 +211,10 @@ public final class AppCleanseModel: ObservableObject {
 
     /// The main Select All covers only the app's own files; Possibly Related has its own button.
     /// Falls back to everything when only related items are left (e.g. after a partial cleanse).
-    private var mainSelectionItems: [AppArtifact] { directArtifacts.isEmpty ? artifacts : directArtifacts }
-    public var mainItemsSelected: Bool { !artifacts.isEmpty && mainSelectionItems.allSatisfy(\.selected) }
+    private var mainSelectionItems: [AppArtifact] {
+        directArtifacts.isEmpty ? artifacts.filter { $0.warning == nil } : directArtifacts
+    }
+    public var mainItemsSelected: Bool { !mainSelectionItems.isEmpty && mainSelectionItems.allSatisfy(\.selected) }
 
     /// Selecting ticks only the main items; deselecting always clears everything.
     public func toggleMainSelection() {
@@ -209,7 +227,7 @@ public final class AppCleanseModel: ObservableObject {
     }
 
     public func setRelatedSelected(_ flag: Bool) {
-        for i in artifacts.indices where artifacts[i].confidence == .related {
+        for i in artifacts.indices where artifacts[i].confidence == .related && (!flag || artifacts[i].warning == nil) {
             artifacts[i].selected = flag
         }
     }
@@ -238,7 +256,7 @@ public final class AppCleanseTool: ShelfTool {
         id: "appcleanse",
         name: "Deletr",
         tagline: "Deep-uninstall apps, hidden helpers, plists & admin daemons",
-        details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and permanently delete root-protected items (clearly labelled first) with one Touch ID / Admin prompt.",
+        details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), stop background programs, find Terminal shortcuts and hidden home folders, flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and permanently delete root-protected items (clearly labelled first) with one Touch ID / Admin prompt.",
         symbol: "sparkles.rectangle.stack.fill",
         category: .utilities,
         accent: .orange,

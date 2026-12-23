@@ -36,6 +36,14 @@
 - **[Shipped] Neighbours in a shared folder need their own evidence before being listed as Possibly Related:**
   - *Why:* SDK folders such as `~/Library/Caches/SentryCrash` hold one subfolder per unrelated app. A folder counts as shared if it is in `sharedSDKFolders` or also holds data for an installed app from another maker.
   - **[Rejected] Treating any folder containing the target app's data as its vendor's folder:** Offered TeamViewer and Raycast data when removing The Unarchiver.
+- **[In-Test] Background programs are found by executable path (`proc_pidpath`), then stopped before anything moves to the Bin:**
+  - *Why:* Paseo's daemon outlived its app for weeks. It had its own process title, no startup file, and wasn't covered by quitting the app's bundle ID. Startup files are unloaded first so macOS can't restart what was just stopped.
+  - **[Rejected] Matching process names:** Daemons rename themselves, and names clash between apps.
+  - Nothing inside the running copy of Slop Shelf is ever stopped: the shelf and each tool are separate programs. If Deletr is itself stopped part-way, it forces nothing else to quit.
+- **[In-Test] Hidden home folders are only ever suggested, and "Select All" skips any item with a `warning`:**
+  - *Why:* `~/.paseo` held nine code worktrees, and folders like `~/.claude` are shared with command-line tools. Code projects and keys must be ticked one by one.
+- **[In-Test] A startup file counts as the app's own only if the program it launches is inside the app:**
+  - *Why:* One that merely mentions the app as an argument may be the user's own backup script, so it's a suggestion.
 
 - **[In-Test] A removal is noted on disk before it starts and after every item (`CleanseJournal`):**
   - *Why:* The Recently Deleted record was only saved at the end, so a crash or Quit part-way left files in the Bin with no Recover button. The next start finishes the records and says what happened. It never deletes anything.
