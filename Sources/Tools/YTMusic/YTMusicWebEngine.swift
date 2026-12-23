@@ -86,6 +86,7 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.userContentController.addUserScript(volumeLock)
 
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1020, height: 680), configuration: config)
         wv.customUserAgent = Self.safariUA
@@ -414,11 +415,32 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         Task { await applyVolume() }
     }
 
+    /// YouTube puts its own volume back to full when the track changes. This makes Playr's volume the only one its page can set,
+    /// so there's no loud moment before the next check.
+    private var volumeLock: WKUserScript {
+        WKUserScript(source: """
+        (() => {
+          window.playrVolume = \(isMuted ? 0.0 : targetVolume);
+          const media = HTMLMediaElement.prototype, real = Object.getOwnPropertyDescriptor(media, 'volume'), play = media.play;
+          Object.defineProperty(media, 'volume', {
+            configurable: true, enumerable: true,
+            get() { return real.get.call(this); },
+            set(_) { real.set.call(this, window.playrVolume); }
+          });
+          media.play = function() { real.set.call(this, window.playrVolume); return play.apply(this, arguments); };
+        })()
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
     private func applyVolume() async {
         guard let wv = webView else { return }
+        // The next page loaded starts at this volume too
+        wv.configuration.userContentController.removeAllUserScripts()
+        wv.configuration.userContentController.addUserScript(volumeLock)
         let vol = isMuted ? 0.0 : targetVolume
         let js = """
         (() => {
+          window.playrVolume = \(vol);
           const v = document.querySelector('video');
           if (v) {
             v.muted = \(isMuted ? "true" : "false");

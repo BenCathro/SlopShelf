@@ -6,6 +6,7 @@
 - **Baseline:** `main` (`v1.4.0`)
 
 ## Needs Review / Sign-Off
+- [ ] **Playr volume jump** (not released): YouTube turned itself up to full on a track change until Playr's next check. Let several tracks change while using another tool.
 - [ ] **Try by hand in v1.4.0:** Playr with media keys, Albums and Playlists; dragging files out of Droppr; two displays; Deletr with the real Bin; a real coding agent from Sloppr; the rest of Cookr.
 - [ ] **Then tidy the shelf:** remove the old in-shelf tools (`ShelfConfig.usesOldTools`) once each replacement is agreed, and measure speed and memory against v1.3.6.
 
