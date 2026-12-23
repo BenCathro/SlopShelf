@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Builds the separate "Slop Shelf Trial" test app, which has its own settings, permissions and data.
-#   ./scripts/trial.sh          Build and open it
+#   ./scripts/trial.sh          Build and open it, closing an older copy of the test app first
 #   ./scripts/trial.sh build    Build only
 #   ./scripts/trial.sh tools    Copy the trial tools in again (a running test app picks up the changes)
 set -euo pipefail
@@ -48,9 +48,32 @@ PLIST
   codesign --force --sign "${CODESIGN_IDENTITY:-D1134DFC30F0009FC97332715FAF8241AA77542A}" "$APP"
 }
 
+# Process IDs of every Slop Shelf program, with where each one lives
+shelves() { ps -axo pid=,comm= | grep -E '/Contents/MacOS/SlopShelf$' || true; }
+
+# "open" only brings a running copy to the front, so an older build would carry on
+close_old_copy() {
+  local pids=(${(f)"$(shelves | grep -F "$APP/" | awk '{print $1}')"})
+  (( $#pids )) || return 0
+  echo "Closing the older trial app"
+  kill $pids 2>/dev/null || true
+  for _ in {1..50}; do
+    [[ -z "$(shelves | grep -F "$APP/" || true)" ]] && return 0
+    sleep 0.1
+  done
+  echo "The older trial app is still open. Quit it, then run this again."; exit 1
+}
+
+warn_other_shelves() {
+  local others="$(shelves | grep -vF "$APP/" || true)"
+  [[ -z "$others" ]] && return 0
+  echo "Another Slop Shelf is open and uses the same notch. Quit it from its menu bar icon while you test:"
+  echo "$others"
+}
+
 case "${1:-run}" in
   build) build_app; copy_tools; echo "Built: $APP" ;;
   tools) copy_tools; echo "Tools copied" ;;
-  run) build_app; copy_tools; open "$APP" ;;
+  run) build_app; close_old_copy; copy_tools; open "$APP"; warn_other_shelves ;;
   *) echo "Usage: $0 [build | tools | run]"; exit 2 ;;
 esac

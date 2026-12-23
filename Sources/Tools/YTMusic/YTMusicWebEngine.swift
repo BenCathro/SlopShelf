@@ -48,7 +48,7 @@ public enum YTMusicSection: String, CaseIterable, Identifiable, Sendable {
 public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDelegate {
     private static let safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.15.15 (KHTML, like Gecko) Version/18.3 Safari/605.15.15"
 
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var hiddenHostWindow: NSWindow?
     /// Silent second page that reads library sections, so browsing never navigates away from the playing track.
     /// It only exists while a section loads.
@@ -310,7 +310,7 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
           const v = document.querySelector('video');
           if (location.pathname.startsWith('/watch')) {
             if (v && v.paused) { v.play().catch(() => {}); }
-            return !!(v && !v.paused);
+            return !!(v && !v.paused && v.readyState > 0);
           }
           const playBtn =
             document.querySelector('ytmusic-responsive-header-renderer yt-button-renderer.play-button button') ||
@@ -460,9 +460,13 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
             v.muted = \(isMuted ? "true" : "false");
             v.volume = \(isMuted ? 0.0 : targetVolume);
           }
+          // A player with nothing loaded still says it isn't paused, so check there is sound to play
+          const loaded = !!v && v.readyState > 0;
+          const errorEl = document.querySelector('ytmusic-player-error-message-renderer, .ytp-error');
+          const problem = v && !loaded && errorEl ? errorEl.textContent.replace(/\\s+/g, ' ').trim().slice(0, 140) : '';
           return JSON.stringify({
-            title, artist, album, art,
-            playing: v ? (!v.paused && !v.ended) : false,
+            title, artist, album, art, problem,
+            playing: loaded && !v.paused && !v.ended,
             elapsed: v && isFinite(v.currentTime) ? v.currentTime : 0,
             duration: v && isFinite(v.duration) ? v.duration : 0,
             liked,
@@ -494,7 +498,8 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
             elapsed: (dict["elapsed"] as? NSNumber)?.doubleValue ?? 0,
             duration: (dict["duration"] as? NSNumber)?.doubleValue ?? 0,
             isLiked: dict["liked"] as? Bool ?? false,
-            source: .browser(name: "Built-in YT Music", bundleID: ShelfConfig.bundleIdentifier, jsEnabled: true)
+            source: .browser(name: "Built-in YT Music", bundleID: ShelfConfig.bundleIdentifier, jsEnabled: true),
+            playbackProblem: (dict["problem"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         )
 
         if playing { beginActivity() } else { endActivity() }

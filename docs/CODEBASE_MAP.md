@@ -87,7 +87,7 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
 | Sloppr | `Slopper` | Hardware summary, draft brief, ready-to-test detection, error/badge clearing |
 | Shortcuttr | `Shortcuts` | CLI parsing, notification badge clearing |
-| Playr (YT) | `YTMusic` | Payload parsing, clock formatting, shelf item parsing |
+| Playr (YT) | `YTMusic\|PlayrLive` | Payload parsing, clock formatting, shelf item parsing; `PLAYR_LIVE=1` asks YouTube for a real song |
 
 ---
 

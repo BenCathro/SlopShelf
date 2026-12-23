@@ -19,6 +19,12 @@ struct YTMusicView: View {
         VStack(spacing: 11) {
             if model.track.hasTrack {
                 nowPlayingCard
+                if let problem = model.track.playbackProblem {
+                    ShelfBanner("YouTube won't play this: \(problem)", style: .warning)
+                    if !model.isSignedIn {
+                        ShelfCapsuleButton("Sign In", symbol: "arrow.up.forward.app", tint: ytRed, action: onOpenPopout)
+                    }
+                }
                 if model.track.duration > 0 {
                     scrubberBar
                 }

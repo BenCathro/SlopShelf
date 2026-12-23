@@ -29,6 +29,8 @@ public struct YTMusicTrack: Equatable, Sendable {
     public var isLiked: Bool
     public var source: YTMusicSource
     public var jsPermissionHint: String?
+    /// What YouTube says when it refuses to play the song, such as asking you to sign in.
+    public var playbackProblem: String?
 
     public init(
         title: String = "",
@@ -40,7 +42,8 @@ public struct YTMusicTrack: Equatable, Sendable {
         duration: Double = 0,
         isLiked: Bool = false,
         source: YTMusicSource = .none,
-        jsPermissionHint: String? = nil
+        jsPermissionHint: String? = nil,
+        playbackProblem: String? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -52,6 +55,7 @@ public struct YTMusicTrack: Equatable, Sendable {
         self.isLiked = isLiked
         self.source = source
         self.jsPermissionHint = jsPermissionHint
+        self.playbackProblem = playbackProblem
     }
 
     public var hasTrack: Bool { !title.isEmpty }

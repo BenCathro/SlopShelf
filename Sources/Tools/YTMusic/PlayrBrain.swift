@@ -39,6 +39,10 @@ public final class PlayrBrain: SlopTool {
                     if !track.album.isEmpty { Text(track.album).style(.caption).lines(1) }
                 }
             }
+            if let problem = track.playbackProblem {
+                Banner("YouTube won't play this: \(problem)", tone: .warning)
+                if !signedIn { Button("Sign In", symbol: "arrow.up.forward.app") { self.showWindow() }.tint(.red) }
+            }
             if track.duration > 0 {
                 PlaybackBar(position: track.elapsed, at: positionAt, duration: track.duration, playing: track.isPlaying) { self.seek($0) }
             }
