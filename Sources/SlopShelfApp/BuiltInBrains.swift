@@ -3,6 +3,7 @@ import DropZoneTool
 import ShelfBrains
 import ShelfCore
 import ShelfUI
+import ShortcutsPickerTool
 import SlopKit
 import SwiftUI
 import YTMusicTool
@@ -13,6 +14,8 @@ import YTMusicTool
 enum BuiltInBrain {
     static let playr = tool(YTMusicTool.toolManifest)
     static let droppr = tool(DropZoneTool.toolManifest, permissions: DropZoneTool.permissions, match: DropZoneTool.match) { AnyView(DropprIconView(size: $0)) }
+
+    static let shortcuttr = tool(ShortcutsPickerTool.toolManifest, match: ShortcutsPickerTool.match)
 
     static func tool(
         _ manifest: ShelfToolManifest, permissions: [ShelfPermissionRequirement] = [],
@@ -38,6 +41,7 @@ enum BuiltInBrain {
             PlayrBrain.startBrain()
             app.run()
         case DropZoneTool.toolManifest.id: DropprBrain.main()
+        case ShortcutsPickerTool.toolManifest.id: ShortcuttrBrain.main()
         default: break
         }
         exit(2)

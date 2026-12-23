@@ -14,11 +14,14 @@ public protocol ToolBrain: SlopTool {
     var model: AnyPublisher<Void, Never> { get }
     /// True while something on screen would be lost if the brain slept.
     var hasSomethingToKeep: Bool { get }
+    /// Runs after anything has changed, once per redraw. Save here what must survive a sleep or a crash.
+    func changed()
 }
 
 @MainActor
 public extension ToolBrain {
     var hasSomethingToKeep: Bool { false }
+    func changed() {}
     var askBeforeQuitting: Bool { tool.hasActiveWork }
     var staysOpen: Bool { tool.keepsOpen }
     var menuBarTitle: String? { tool.menuBarTitle }
@@ -88,6 +91,7 @@ public final class BrainHost: ShelfHostContext {
         let badge = brain.tool.badge.map(Self.badge)
         if brain.badge != badge { brain.badge = badge }
         brain.busy = brain.tool.hasActiveWork || brain.tool.keepsOpen || brain.tool.installingUpdate || brain.hasSomethingToKeep
+        brain.changed()
         brain.redraw()
     }
 

@@ -152,6 +152,10 @@ struct BrainNodeView: View {
 
         // Showing things
         case "text": text
+        case "symbol" where node.style == "boxed":
+            Image(systemName: node.symbol ?? "questionmark").font(.system(size: node.size ?? 10, weight: .bold)).foregroundColor(.white)
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill((tint ?? .white).opacity(0.32)))
         case "symbol":
             Image(systemName: node.symbol ?? "questionmark").font(.system(size: node.size ?? 14, weight: .semibold)).foregroundColor(tint ?? .white)
         case "banner":

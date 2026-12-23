@@ -87,7 +87,13 @@ public final class ShortcutsModel: ObservableObject {
 // MARK: - Shortcuts CLI Service --------------------------------------------------
 
 public enum ShortcutsCLI {
-    private static let exe = URL(fileURLWithPath: "/usr/bin/shortcuts")
+    private static let exe: URL = {
+        #if DEBUG
+        // Tests use a stand-in, so they never run the user's own shortcuts
+        if let path = ProcessInfo.processInfo.environment["SLOPSHELF_SHORTCUTS_CLI"] { return URL(fileURLWithPath: path) }
+        #endif
+        return URL(fileURLWithPath: "/usr/bin/shortcuts")
+    }()
 
     public static func parseLines(_ output: String) -> [String] {
         output
@@ -112,7 +118,7 @@ public enum ShortcutsCLI {
     }
 
     /// Runs a shortcut via `/usr/bin/shortcuts run`, passing files via `-i` (not stdin!) and capturing text output cleanly.
-    public static func run(name: String, files: [URL], text: String) async throws -> String {
+    public static func run(name: String, files: [URL], text: String, tempFolder: URL = FileManager.default.temporaryDirectory) async throws -> String {
         var args = ["run", name]
         var tempInputFile: URL?
         defer {
@@ -124,14 +130,14 @@ public enum ShortcutsCLI {
                 args += ["-i", f.path]
             }
         } else if !text.isEmpty {
-            let tmp = FileManager.default.temporaryDirectory
+            let tmp = tempFolder
                 .appendingPathComponent("slopshelf-shortcut-in-\(UUID().uuidString).txt")
             try text.write(to: tmp, atomically: true, encoding: .utf8)
             tempInputFile = tmp
             args += ["-i", tmp.path]
         }
 
-        let tempOut = FileManager.default.temporaryDirectory
+        let tempOut = tempFolder
             .appendingPathComponent("slopshelf-shortcut-out-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: tempOut) }
         args += ["-o", tempOut.path, "--output-type", "public.plain-text"]
@@ -172,6 +178,8 @@ public enum ShortcutsCLI {
 public final class ShortcutsPickerTool: ShelfTool {
     public let model = ShortcutsModel()
 
+    /// Where input and output wait while a shortcut runs.
+    var tempFolder = FileManager.default.temporaryDirectory
     private var refreshTask: Task<Void, Never>?
     private var runTask: Task<Void, Never>?
     /// Identifies the current run, so a cancelled one that finishes late can't reset the next.
@@ -303,7 +311,7 @@ public final class ShortcutsPickerTool: ShelfTool {
         runShortcut(name: name)
     }
 
-    private func refreshList(force: Bool) {
+    func refreshList(force: Bool) {
         if !force && model.loadingList { return }
         refreshTask?.cancel()
         model.loadingList = true
@@ -320,6 +328,7 @@ public final class ShortcutsPickerTool: ShelfTool {
                 self.model.allShortcuts = allNames.map { ShortcutEntry(name: $0) }
                 self.model.folders = allFolders
                 self.lastLoadedAt = Date()
+                if let folder = self.model.selectedFolder, folder != "__pinned__", !allFolders.contains(folder) { self.model.selectedFolder = nil }
                 if let folder = self.model.selectedFolder, folder != "__pinned__" {
                     await self.loadFolder(folder)
                 }
@@ -332,7 +341,7 @@ public final class ShortcutsPickerTool: ShelfTool {
         }
     }
 
-    private func selectFolder(_ folder: String?) {
+    func selectFolder(_ folder: String?) {
         model.selectedFolder = folder
         if let folder, folder != "__pinned__" {
             Task { [weak self] in
@@ -353,7 +362,7 @@ public final class ShortcutsPickerTool: ShelfTool {
         }
     }
 
-    private func runShortcut(name: String) {
+    func runShortcut(name: String) {
         runTask?.cancel()
         let runID = UUID()
         currentRunID = runID
@@ -370,7 +379,7 @@ public final class ShortcutsPickerTool: ShelfTool {
         runTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let output = try await ShortcutsCLI.run(name: name, files: files, text: text)
+                let output = try await ShortcutsCLI.run(name: name, files: files, text: text, tempFolder: self.tempFolder)
                 guard !Task.isCancelled else { return }
                 self.model.runningName = nil
                 self.model.lastOutput = output

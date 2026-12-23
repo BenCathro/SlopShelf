@@ -54,6 +54,8 @@ public struct UI {
     }
     /// Plain words instead of a capsule.
     public func plain() -> UI { with { $0.style = "plain" } }
+    /// A white symbol on a small coloured square.
+    public func boxed() -> UI { with { $0.style = "boxed" } }
     /// A smaller card, for rows in a list.
     public func compact() -> UI { with { $0.style = "compact" } }
     /// A card that lights up while files are dragged over the tool.

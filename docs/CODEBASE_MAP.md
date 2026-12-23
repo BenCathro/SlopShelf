@@ -25,6 +25,7 @@
 | `Sources/Tools/Slopper/SlopprHandover.swift` | The simpler Sloppr. **Trial app only for now** |
 | `Sources/BrainBridge/ToolBrain.swift` | Runs a built-in tool's existing logic inside a brain: `ToolBrain` describes its screen, `BrainHost` stands in for the shelf |
 | `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain (trial). `DropZoneTool.swift` is the everyday version |
+| `Sources/Tools/ShortcutsPicker/ShortcuttrBrain.swift` | Shortcuttr as a brain (trial): `ShortcutsPickerTool`'s logic with a new screen |
 | `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
@@ -85,6 +86,7 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Data safety, reloads, bridge access, updater swap | `ShelfSafetyTests` | Bin/snapshot on remove, publish & restore; running tools survive refreshes; bridge limited to the tool page; Cancel then Run; update rollback; display switching |
 | Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
 | Droppr brain | `DropprBrainTests` | Real brain, own settings. `BrainTestCase` is the shared base |
+| Shortcuttr brain | `ShortcuttrBrainTests` | Uses a stand-in for `/usr/bin/shortcuts` (`SLOPSHELF_SHORTCUTS_CLI`, debug builds only) |
 | Brains and simpler Sloppr | `BrainTool\|SlopprHandover` | Crash, freeze, sleep, live reload, speed, drafts; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
