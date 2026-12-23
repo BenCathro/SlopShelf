@@ -7,7 +7,8 @@
 
 ## Needs Review / Sign-Off
 - [ ] **Bug-hunt fixes** (merged, not released): still try by hand Playr Albums/Playlists with real music, Sloppr Cancel, Remove, and two displays.
-- [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): try `./scripts/trial.sh` (Timr, mini Droppr, new Sloppr, Playr). Playr needs its own YouTube sign-in there; real sound while signed in is still untested. Then move VidRippr, Shortcuttr, Droppr and Deletr one at a time.
+- [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): every tool now runs outside the shelf in the trial app. Try each with `./scripts/trial.sh` and agree it's as good as the current one. Playr needs its own YouTube sign-in there.
+- [ ] Then, in order: finish Sloppr (ask before dropping chat, checklists, setup guides or Slop Store submission); include the SlopKit files in `scripts/build.sh` and decide what happens to existing settings, sign-ins and web tools; remove replaced code and measure against the current app.
 
 ## In Progress
 - *(none)*

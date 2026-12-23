@@ -50,6 +50,9 @@ struct AppCleanseView: View {
                     scanResultsView(scan)
                 }
             } else {
+                if let notice = model.interruptedNotice {
+                    ShelfBanner(notice, style: .warning, dismissLabel: "Dismiss notice", onDismiss: { model.interruptedNotice = nil })
+                }
                 dropPromptView
                 recoverStatusBanners
                 if !model.recentlyDeleted.isEmpty {

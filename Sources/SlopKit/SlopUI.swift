@@ -229,8 +229,8 @@ public func PlaybackBar(position: Double, at: Date, duration: Double, playing: B
 /// Little moving bars that show sound is playing.
 public func Equaliser(playing: Bool) -> UI { UI("equaliser") { $0.on = playing } }
 /// An area that highlights when files are dragged over it. It shows the tool's icon unless you name a symbol.
-public func DropArea(_ title: String, detail: String = "", symbol: String? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
-    box("droparea", nil, nil, c()).with { $0.text = title; $0.detail = detail; $0.symbol = symbol }
+public func DropArea(_ title: String, detail: String = "", symbol: String? = nil, release: String? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
+    box("droparea", nil, nil, c()).with { $0.text = title; $0.detail = detail; $0.symbol = symbol; $0.release = release }
 }
 /// A labelled row for the Settings screen.
 public func SettingRow(_ title: String, detail: String? = nil, @UIBuilder _ c: () -> [UI]) -> UI {

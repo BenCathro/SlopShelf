@@ -37,6 +37,11 @@
   - *Why:* SDK folders such as `~/Library/Caches/SentryCrash` hold one subfolder per unrelated app. A folder counts as shared if it is in `sharedSDKFolders` or also holds data for an installed app from another maker.
   - **[Rejected] Treating any folder containing the target app's data as its vendor's folder:** Offered TeamViewer and Raycast data when removing The Unarchiver.
 
+- **[In-Test] A removal is noted on disk before it starts and after every item (`CleanseJournal`):**
+  - *Why:* The Recently Deleted record was only saved at the end, so a crash or Quit part-way left files in the Bin with no Recover button. The next start finishes the records and says what happened. It never deletes anything.
+  - If the note can't be saved, nothing is deleted. Quit stops between items.
+  - An approved permanent deletion runs as an administrator, so Deletr can't stop it once macOS has started it.
+
 ## Data Safety (Tools & Drafts)
 
 - **[In-Test] Tool and draft folders are only removed or replaced through `DropInToolFiles`, and always go to the Bin:**
@@ -70,6 +75,8 @@
   - *Why:* A crash or freeze in one tool must not stop the shelf, the music or any other tool. Messages take under 1 ms, a simple brain uses about 2 MB, and idle brains stop.
   - Personal tools are Swift, compiled on the user's Mac with Apple's free tools. Built-in brains are the same app started with `--brain`, so permissions and sign-ins carry over.
   - A brain isn't stopped while it has an unanswered question or work that would be lost.
+  - Droppr, Shortcuttr, VidRippr and Deletr keep their existing logic and only describe their screen afresh (`ToolBrain`), so the everyday and trial versions can't drift apart.
+  - Each brain leads its own session. After any exit the shelf finds and stops every helper still in that session.
   - **[Rejected] Loading personal tools into the shelf as plugins:** worked, but a faulty tool closed the whole shelf.
 - **[In-Test] Sloppr only hands over a brief and shows the tool being built:**
   - *Why:* The user found it was doing too much. The trial version drops the built-in chat, checklists, setup guides and Slop Store submission.

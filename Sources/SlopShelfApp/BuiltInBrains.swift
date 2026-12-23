@@ -1,3 +1,4 @@
+import AppCleanseTool
 import AppKit
 import DropZoneTool
 import ShelfBrains
@@ -17,6 +18,7 @@ enum BuiltInBrain {
     static let droppr = tool(DropZoneTool.toolManifest, permissions: DropZoneTool.permissions, match: DropZoneTool.match) { AnyView(DropprIconView(size: $0)) }
 
     static let vidrippr = tool(VidRippaTool.toolManifest, permissions: VidRippaTool.permissions, match: VidRippaTool.match) { AnyView(VidRipprIconView(size: $0)) }
+    static let deletr = tool(AppCleanseTool.toolManifest, permissions: AppCleanseTool.permissions, match: AppCleanseTool.match) { AnyView(DeletrIconView(size: $0)) }
     static let shortcuttr = tool(ShortcutsPickerTool.toolManifest, match: ShortcutsPickerTool.match)
 
     static func tool(
@@ -44,6 +46,7 @@ enum BuiltInBrain {
             app.run()
         case DropZoneTool.toolManifest.id: DropprBrain.main()
         case VidRippaTool.toolManifest.id: VidRipprBrain.main()
+        case AppCleanseTool.toolManifest.id: DeletrBrain.main()
         case ShortcutsPickerTool.toolManifest.id: ShortcuttrBrain.main()
         default: break
         }

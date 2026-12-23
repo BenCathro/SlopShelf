@@ -158,7 +158,7 @@ final class BrainToolTests: BrainTestCase {
         try FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
         try ("""
         import Foundation
-        struct Track { var hasTrack = true, title = "A Fairly Long Song Title That Has To Be Cut", artist = "Some Artist", album = "An Album", artworkURL: URL?, isPlaying = true, elapsed = 62.0, duration = 245.0, isLiked = true }
+        struct Track { var hasTrack = true, title = "A Fairly Long Song Title That Has To Be Cut", artist = "Some Artist", album = "An Album", artworkURL: URL?, isPlaying = true, elapsed = 62.0, duration = 245.0, isLiked = true, playbackProblem: String? }
         struct Item { let id: String; var title: String { "Mix \\(id)" }; let artworkURL: URL? = nil; let subtitle = ""  }
         enum YTMusicSection: String, CaseIterable { case home = "Quick Picks", playlists = "Playlists", albums = "Albums" }
         struct Engine { func toggleLike() {}; func previousTrack() {}; func nextTrack() {}; func navigate(to: YTMusicSection) {}; func playShelfItem(_: Item) {} }

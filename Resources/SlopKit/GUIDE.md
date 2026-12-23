@@ -42,7 +42,7 @@ A tool that doesn't answer for 4 seconds is shown as "not responding".
   `Dial(0.4, "40%")`, `CountdownDial(from:until:)`, `Countdown(until:)`, `Stopwatch(from:)`, `Picture("https://… or /path")`, `FileIcon("/path")`, `Equaliser(playing:)`
 - Controls: `Button("Title", symbol:) { }`, `IconButton("sf.symbol", "Spoken name") { }`, `TextBox("Prompt", text, onSubmit:) { }`,
   `Toggle("Title", on) { }`, `Slider(value, in: 0...1, step:) { }`, `Choice("Name", options, selected:) { }`, `Pills(options, selected:) { }`,
-  `PlaybackBar(position:at:duration:playing:) { }`, `DropArea("Drop files here", detail:)`
+  `PlaybackBar(position:at:duration:playing:) { }`, `DropArea("Drop files here", detail:, release:)`
 - Changes to any of them: `.tint(.blue)`, `.style(.title/.body/.caption/.number/.mono)`, `.size(20)`, `.width(60)`, `.lines(1)`, `.disabled(true)`,
   `.bold()`, `.cutMiddle()`, `.help("…")`, `.key("…")`, `.onRemove("…") { }` (a small cross on hover), `.onTap { }`, `.menu { Button("…") { } }` (right-click), `.dragsOut([path]) { }`
 

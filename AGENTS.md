@@ -12,6 +12,7 @@ Swift 5.9, macOS 13.0+, `arm64`, 4-space indentation (see `.editorconfig`). User
 | *(Core)* | — | `ShelfCore` | `Sources/ShelfCore/` | `ShelfTool`, `ShelfModel`, `NotchController`, `ProcessRunner`, `DependencyManager`, `DropInToolRuntime`, `ShelfPermissions`, `AppUpdater`, `FeedbackReporter`, `ShelfLogger` |
 | *(UI)* | — | `ShelfUI` | `Sources/ShelfUI/` | `ShelfTheme`, Liquid Glass controls, `ShelfLogos`, `ShelfChromeViews`, `ShelfPermissionViews` |
 | *(App)* | — | `SlopShelfApp` | `Sources/SlopShelfApp/` | Thin executable (`AppDelegate`, `ShelfHostContext`, lazy menu bar, tool registration, `--cli`) |
+| *(Brains)* | — | `SlopWire`, `SlopKit`, `ShelfBrains`, `BrainBridge` | `Sources/<target>/` | Tools that run as their own program: messages, what a tool is written with, the shelf's side, and the bridge for built-in tools |
 | **VidRippr** | `vidrippa` | `VidRippaTool` | `Sources/Tools/VidRippa/` | Hardware-aware video downloader (`yt-dlp` / `ffmpeg`) |
 | **Droppr** | `dropzone` | `DropZoneTool` | `Sources/Tools/DropZone/` | Reference-only file staging tray & multi-file drag-out |
 | **Deletr** | `appcleanse` | `AppCleanseTool` | `Sources/Tools/AppCleanse/` | Deep app uninstaller, Bin reconciliation, Deletion Log |

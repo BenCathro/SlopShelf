@@ -158,6 +158,8 @@ public final class AppCleanseModel: ObservableObject {
     @Published public var dismissedTrashNotice = false
     @Published public var isDropTargeted = false
     @Published public var dismissedBlockedNotice = false
+    /// Says what happened to a removal that was cut short.
+    @Published public var interruptedNotice: String?
 
     public var directArtifacts: [AppArtifact] { artifacts.filter { $0.confidence == .direct } }
     public var relatedArtifacts: [AppArtifact] { artifacts.filter { $0.confidence == .related } }
@@ -224,6 +226,7 @@ public final class AppCleanseModel: ObservableObject {
 public final class AppCleanseTool: ShelfTool {
     public let model = AppCleanseModel()
     private var appPicker: NSOpenPanel?
+    private var choosingApp = false
     private var workTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var trashMonitor: TrashChangeMonitor?
@@ -295,6 +298,7 @@ public final class AppCleanseTool: ShelfTool {
     public override func didEnable() {
         isEnabledState = true
         installActiveObserverIfNeeded()
+        if !model.cleansing { model.interruptedNotice = CleanseJournal.finishInterrupted(bin: AppCleanseEngine.testBin) ?? model.interruptedNotice }
         refreshRecentlyDeleted()
     }
 
@@ -445,7 +449,10 @@ public final class AppCleanseTool: ShelfTool {
         }
     }
 
-    private func inspectApp(_ url: URL) {
+    func inspectApp(_ url: URL) {
+        // A removal in progress must run to its end
+        guard !model.cleansing, model.recoveringID == nil else { return }
+        model.interruptedNotice = nil
         workTask?.cancel()
         model.report = nil
         model.recoverReport = nil
@@ -474,13 +481,18 @@ public final class AppCleanseTool: ShelfTool {
         }
     }
 
-    private func runCleanse() {
-        guard let scan = model.scanResult, model.selectedCount > 0 else { return }
+    func runCleanse() {
+        guard !model.cleansing, let scan = model.scanResult, model.selectedCount > 0 else { return }
         let items = model.artifacts
         // Consent covers exactly the items labelled Permanent at the moment of the click
         let consent = Set(model.selectedPermanentItems.map(\.id))
         // Snapshot the app icon *before* the .app bundle is moved to the Bin
         let iconPNG = AppCleanseTrashStore.captureAppIconPNG(for: scan.appURL)
+
+        guard let journal = CleanseJournal(appName: scan.appName, bundleID: scan.bundleID, iconPNG: iconPNG, items: items, consent: consent) else {
+            host?.alertModal(title: "Nothing was deleted", message: "Deletr couldn't save the note it needs to undo this. Check that your disk isn't full, then try again.")
+            return
+        }
 
         model.cleansing = true
         model.recoverReport = nil
@@ -488,7 +500,7 @@ public final class AppCleanseTool: ShelfTool {
         host?.setHold(true)
 
         workTask = Task { [weak self] in
-            let rep = await AppCleanseEngine.remove(items: items, bundleID: scan.bundleID, permanentDeletionConsent: consent)
+            let rep = await AppCleanseEngine.remove(items: items, bundleID: scan.bundleID, permanentDeletionConsent: consent, journal: journal)
             if rep.needsAppManagementPermission {
                 ShelfPermissions.markNotGranted(.appManagement)
             } else if rep.removedItems.contains(where: { $0.categoryRaw == AppArtifactCategory.appBundle.rawValue && $0.originalPath.hasPrefix("/Applications/") }) {
@@ -498,6 +510,7 @@ public final class AppCleanseTool: ShelfTool {
             var addedRecord: RecentlyDeletedApp? = nil
             if !rep.trashedRecords.isEmpty {
                 addedRecord = AppCleanseTrashStore.addRecord(
+                    id: journal.id,
                     appName: scan.appName,
                     bundleID: scan.bundleID,
                     iconPNG: iconPNG,
@@ -507,6 +520,7 @@ public final class AppCleanseTool: ShelfTool {
             }
             if rep.removedCount > 0 {
                 let entry = DeletionLogEntry(
+                    id: addedRecord == nil ? journal.id : UUID(),
                     recentlyDeletedID: addedRecord?.id,
                     appName: scan.appName,
                     bundleID: scan.bundleID,
@@ -520,6 +534,7 @@ public final class AppCleanseTool: ShelfTool {
                 )
                 AppCleanseHistoryStore.append(entry)
             }
+            journal.finish()
             guard let self else { return }
             self.model.cleansing = false
             self.model.report = rep
@@ -540,8 +555,8 @@ public final class AppCleanseTool: ShelfTool {
         }
     }
 
-    private func recoverDeleted(_ record: RecentlyDeletedApp) {
-        guard model.recoveringID == nil else { return }
+    func recoverDeleted(_ record: RecentlyDeletedApp) {
+        guard model.recoveringID == nil, !model.cleansing else { return }
         model.recoveringID = record.id
         model.recoverReport = nil
         badge = .progress(nil)
@@ -563,8 +578,19 @@ public final class AppCleanseTool: ShelfTool {
         }
     }
 
-    private func chooseApp() {
+    func chooseApp() {
         if let appPicker { appPicker.makeKeyAndOrderFront(nil); return }
+        guard !choosingApp else { return }
+        choosingApp = true
+        Task {
+            let chosen = await host?.choose(ShelfFileRequest(.app, button: "Scan App", startIn: URL(fileURLWithPath: "/Applications")))
+            choosingApp = false
+            guard let chosen else { return showAppPanel() }
+            if let app = chosen.first { inspectApp(app) }
+        }
+    }
+
+    private func showAppPanel() {
         let panel = NSOpenPanel()
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.canChooseFiles = true

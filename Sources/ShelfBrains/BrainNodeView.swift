@@ -75,8 +75,11 @@ struct BrainNodeView: View {
     @Environment(\.filesOverTool) private var filesOver
     @Environment(\.multilineTextAlignment) private var multiline
 
-    var body: some View {
-        decorated.disabled(node.disabled == true).opacity(node.disabled == true ? 0.5 : 1)
+    @ViewBuilder var body: some View {
+        // Left bare, a spacer takes only the room that's left over. Wrapped, it takes an equal share and cuts buttons short.
+        if node.kind == "spacer" { Spacer(minLength: 4) } else {
+            decorated.disabled(node.disabled == true).opacity(node.disabled == true ? 0.5 : 1)
+        }
     }
 
     /// Kinds that are only clickable when the brain asks for it.
@@ -146,7 +149,6 @@ struct BrainNodeView: View {
                 .frame(maxHeight: node.size ?? 160)
         case "strip":
             ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: node.spacing ?? 6) { kids } }
-        case "spacer": Spacer(minLength: 4)
         case "divider": Divider()
         case "setting": ShelfSettingsRow(node.text ?? "", detail: node.detail) { HStack(spacing: 6) { kids } }
 
@@ -657,7 +659,7 @@ private struct BrainDropArea<Content: View>: View {
             } else {
                 tool.makeIconView(size: 28)
             }
-            Text(targeted ? "Release to add" : node.text ?? "").font(.system(size: 13, weight: .semibold))
+            Text(targeted ? node.release ?? "Release to add" : node.text ?? "").font(.system(size: 13, weight: .semibold))
             if let detail = node.detail, !detail.isEmpty {
                 Text(detail).font(.system(size: 11)).foregroundColor(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }

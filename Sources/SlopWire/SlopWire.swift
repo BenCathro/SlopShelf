@@ -55,6 +55,8 @@ public struct SlopNode: Codable, Equatable, Identifiable, Sendable {
     public var main: Bool?
     /// Offers to report an error.
     public var report: Bool?
+    /// What a drop area says while files are held over it.
+    public var release: String?
     /// Letter for a menu bar item's keyboard shortcut.
     public var shortcut: String?
     public var children: [SlopNode]?

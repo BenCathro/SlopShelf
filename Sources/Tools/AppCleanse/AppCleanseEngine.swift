@@ -379,10 +379,11 @@ public enum AppCleanseTrashStore {
         return rep.representation(using: .png, properties: [:])
     }
 
+    static func iconURL(for record: RecentlyDeletedApp, in dir: URL = defaultDirectory) -> URL? {
+        record.iconFileName.map { iconsDir(in: dir).appendingPathComponent($0) }
+    }
     public static func iconImage(for record: RecentlyDeletedApp, in dir: URL = defaultDirectory) -> NSImage? {
-        guard let name = record.iconFileName else { return nil }
-        let url = iconsDir(in: dir).appendingPathComponent(name)
-        return NSImage(contentsOf: url)
+        iconURL(for: record, in: dir).flatMap { NSImage(contentsOf: $0) }
     }
 
     public static func load(in dir: URL = defaultDirectory) -> [RecentlyDeletedApp] {
@@ -406,6 +407,7 @@ public enum AppCleanseTrashStore {
 
     @discardableResult
     public static func addRecord(
+        id: UUID = UUID(),
         appName: String,
         bundleID: String,
         iconPNG: Data?,
@@ -414,7 +416,6 @@ public enum AppCleanseTrashStore {
         in dir: URL = defaultDirectory
     ) -> RecentlyDeletedApp? {
         guard !trashedItems.isEmpty else { return nil }
-        let id = UUID()
         var iconFileName: String? = nil
         if let iconPNG {
             let iDir = iconsDir(in: dir)
@@ -475,12 +476,14 @@ public enum AppCleanseTrashStore {
 
         var kept: [RecentlyDeletedApp] = []
         var prunedIDs: [UUID] = []
+        var recoveredIDs: [UUID] = []
         var changed = false
         var trashBlocked = false
 
         for var rec in original {
             var remainingItems: [TrashedArtifactRecord] = []
             var appBundleConfirmedGone = false
+            var putBack = false
 
             for item in rec.trashedItems {
                 var st = stat()
@@ -491,7 +494,10 @@ public enum AppCleanseTrashStore {
                     if err == ENOENT || err == ENOTDIR {
                         // Confirmed removed from the Bin
                         changed = true
-                        if item.categoryRaw == AppArtifactCategory.appBundle.rawValue {
+                        if lstat(item.originalPath, &st) == 0 {
+                            // Put back by a Recover that was cut short: the rest can still be recovered
+                            putBack = true
+                        } else if item.categoryRaw == AppArtifactCategory.appBundle.rawValue {
                             appBundleConfirmedGone = true
                         }
                     } else if err == EPERM || err == EACCES {
@@ -508,6 +514,7 @@ public enum AppCleanseTrashStore {
             if shouldPrune {
                 deleteIcon(for: rec, in: dir)
                 prunedIDs.append(rec.id)
+                if putBack && !appBundleConfirmedGone { recoveredIDs.append(rec.id) }
                 changed = true
             } else {
                 if remainingItems.count != rec.trashedItems.count {
@@ -522,7 +529,8 @@ public enum AppCleanseTrashStore {
             save(kept, in: dir)
         }
         if !prunedIDs.isEmpty {
-            AppCleanseHistoryStore.markStatus(forRecentlyDeletedIDs: prunedIDs, status: .emptied, in: dir)
+            AppCleanseHistoryStore.markStatus(forRecentlyDeletedIDs: recoveredIDs, status: .recovered, in: dir)
+            AppCleanseHistoryStore.markStatus(forRecentlyDeletedIDs: prunedIDs.filter { !recoveredIDs.contains($0) }, status: .emptied, in: dir)
         }
         return TrashReconcileResult(records: kept, trashAccessBlocked: trashBlocked, prunedIDs: prunedIDs)
     }
@@ -1958,21 +1966,53 @@ public enum AppCleanseEngine {
     public static func remove(
         items: [AppArtifact],
         bundleID: String,
-        permanentDeletionConsent: Set<String> = []
+        permanentDeletionConsent: Set<String> = [],
+        journal: CleanseJournal? = nil
     ) async -> CleanseReport {
         await remove(
             items: items,
             bundleID: bundleID,
             permanentDeletionConsent: permanentDeletionConsent,
-            moveToBin: { url in
-                var resultingURL: NSURL?
-                try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
-                return resultingURL as URL?
-            },
-            runAdminScript: { script in
-                _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", script], logCategory: "AppCleanse")
-            }
+            journal: journal,
+            moveToBin: { try moveToRealBin($0) },
+            runAdminScript: { try await runRealAdminScript($0) }
         )
+    }
+
+    private static func moveToRealBin(_ url: URL) throws -> URL? {
+        #if DEBUG
+        // Tests use a folder of their own in place of the Bin
+        if let bin = testBin {
+            var destination = bin.appendingPathComponent(url.lastPathComponent)
+            if FileManager.default.fileExists(atPath: destination.path) { destination = bin.appendingPathComponent("\(url.lastPathComponent) \(UUID().uuidString.prefix(6))") }
+            try FileManager.default.moveItem(at: url, to: destination)
+            // Leaves time to stop between a move and the note of it
+            if let wait = ProcessInfo.processInfo.environment["SLOPSHELF_TEST_BIN_WAIT"].flatMap(Double.init) { Thread.sleep(forTimeInterval: wait) }
+            return destination
+        }
+        #endif
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+        return resultingURL as URL?
+    }
+    private static func runRealAdminScript(_ script: String) async throws {
+        #if DEBUG
+        // Tests never show the admin prompt
+        if testBin != nil {
+            let stand = ProcessInfo.processInfo.environment["SLOPSHELF_TEST_ADMIN"] ?? "/usr/bin/false"
+            _ = try await ProcessRunner.run(URL(fileURLWithPath: stand), [script], logCategory: "AppCleanse")
+            return
+        }
+        #endif
+        _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", script], logCategory: "AppCleanse")
+    }
+    /// Only ever set by tests, and ignored in release builds.
+    static var testBin: URL? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["SLOPSHELF_TEST_BIN"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        #else
+        return nil
+        #endif
     }
 
     /// True only when nothing (not even a dangling symlink) exists at `url`.
@@ -2002,6 +2042,7 @@ public enum AppCleanseEngine {
         items: [AppArtifact],
         bundleID: String,
         permanentDeletionConsent: Set<String>,
+        journal: CleanseJournal? = nil,
         moveToBin: BinMover,
         runAdminScript: AdminScriptRunner
     ) async -> CleanseReport {
@@ -2067,6 +2108,10 @@ public enum AppCleanseEngine {
                 }
                 continue
             }
+            if Task.isCancelled {
+                failed.append((item.url, "Not removed: Deletr was stopped"))
+                continue
+            }
             if item.url.path.contains("/Library/LaunchAgents/") && item.url.pathExtension == "plist" {
                 _ = try? await ProcessRunner.run(
                     URL(fileURLWithPath: "/bin/launchctl"),
@@ -2085,12 +2130,14 @@ public enum AppCleanseEngine {
                     permanentlyRemoved: false
                 ))
                 if let dest = binURL {
-                    trashedRecords.append(TrashedArtifactRecord(
+                    let record = TrashedArtifactRecord(
                         originalPath: item.url.path,
                         trashedPath: dest.standardizedFileURL.path,
                         sizeBytes: item.sizeBytes,
                         categoryRaw: item.category.rawValue
-                    ))
+                    )
+                    trashedRecords.append(record)
+                    journal?.movedToBin(record)
                 }
             } catch {
                 // e.g. a helper that cleaned up after itself when the app quit
@@ -2104,7 +2151,12 @@ public enum AppCleanseEngine {
         }
 
         // 3. Batch the approved permanent deletions into ONE native macOS admin authentication prompt
+        if Task.isCancelled {
+            failed += needsAdminBatch.map { ($0.url, "Not removed: Deletr was stopped") }
+            needsAdminBatch = []
+        }
         if !needsAdminBatch.isEmpty {
+            journal?.askingAdmin()
             let shellQuote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             var commands: [String] = []
             for item in needsAdminBatch {
@@ -2171,9 +2223,7 @@ public enum AppCleanseEngine {
         _ record: RecentlyDeletedApp,
         storeDir: URL = AppCleanseTrashStore.defaultDirectory
     ) async -> RecoverReport {
-        await recover(record, storeDir: storeDir, runAdminScript: { script in
-            _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", script], logCategory: "AppCleanse")
-        })
+        await recover(record, storeDir: storeDir, runAdminScript: { try await runRealAdminScript($0) })
     }
 
     static func recover(
@@ -2189,7 +2239,12 @@ public enum AppCleanseEngine {
         var needsAppMgmt = false
         var adminRetryBatch: [TrashedArtifactRecord] = []
 
-        for item in record.trashedItems {
+        for (index, item) in record.trashedItems.enumerated() {
+            if Task.isCancelled {
+                remainingItems.append(item)
+                failed.append((URL(fileURLWithPath: item.originalPath), "Not restored: Deletr was stopped"))
+                continue
+            }
             let trashedURL = URL(fileURLWithPath: item.trashedPath)
             let originalURL = URL(fileURLWithPath: item.originalPath)
 
@@ -2221,6 +2276,10 @@ public enum AppCleanseEngine {
             do {
                 try fm.moveItem(at: trashedURL, to: originalURL)
                 restoredCount += 1
+                // Saved as it goes, so stopping part-way leaves the rest recoverable
+                var soFar = record
+                soFar.trashedItems = remainingItems + adminRetryBatch + record.trashedItems.dropFirst(index + 1)
+                if !soFar.trashedItems.isEmpty { AppCleanseTrashStore.updateRecord(soFar, in: storeDir) }
             } catch let err as NSError {
                 if originalURL.pathExtension.lowercased() == "app" || originalURL.path.hasPrefix("/Applications/") {
                     adminRetryBatch.append(item)

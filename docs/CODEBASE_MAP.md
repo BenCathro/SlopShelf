@@ -27,6 +27,8 @@
 | `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain (trial). `DropZoneTool.swift` is the everyday version |
 | `Sources/Tools/ShortcutsPicker/ShortcuttrBrain.swift` | Shortcuttr as a brain (trial): `ShortcutsPickerTool`'s logic with a new screen |
 | `Sources/Tools/VidRippa/VidRipprBrain.swift` | VidRippr as a brain (trial): `VidRippaTool`'s logic with a new screen. `DownloadRecords` notes running downloads so a crash can be reported and tidied up |
+| `Sources/Tools/AppCleanse/DeletrBrain.swift` | Deletr as a brain (trial): `AppCleanseTool`'s logic with a new screen |
+| `Sources/Tools/AppCleanse/CleanseJournal.swift` | Notes a removal while it runs, so one that is cut short can still be recovered. Used by both versions of Deletr |
 | `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
@@ -89,6 +91,7 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Droppr brain | `DropprBrainTests` | Real brain, own settings. `BrainTestCase` is the shared base |
 | Shortcuttr brain | `ShortcuttrBrainTests` | Uses a stand-in for `/usr/bin/shortcuts` (`SLOPSHELF_SHORTCUTS_CLI`, debug builds only) |
 | VidRippr brain | `VidRipprBrainTests` | Stand-in download tools. `VIDRIPPR_BIN=<folder>` also downloads a local clip with the real ones |
+| Deletr brain | `DeletrBrainTests` | Throwaway home folder and app, with a folder in place of the Bin and a script in place of the admin prompt (`SLOPSHELF_TEST_BIN`, `SLOPSHELF_TEST_ADMIN`, debug builds only) |
 | Brains and simpler Sloppr | `BrainTool\|SlopprHandover` | Crash, freeze, sleep, live reload, speed, drafts; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
