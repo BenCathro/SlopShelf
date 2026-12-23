@@ -37,6 +37,8 @@ public protocol SlopTool: AnyObject {
     /// Look for updates quietly, then set `update`.
     func checkForUpdate()
     func installUpdate()
+    /// For built-in tools: something asked for elsewhere in the shelf.
+    func requested(_ what: String)
     /// The user is quitting or switching the tool off: stop work and tidy up.
     func stopping()
 }
@@ -56,6 +58,7 @@ public extension SlopTool {
     func badgeClicked() {}
     func checkForUpdate() {}
     func installUpdate() {}
+    func requested(_ what: String) {}
     func started() {}
     func opened() {}
     func closed() {}
@@ -103,6 +106,10 @@ public extension SlopTool {
     func share(_ files: [String]) { act("share", files: files) }
     func copy(_ text: String) { act("copy", text: text) }
     func closeShelf() { act("close") }
+    /// For Sloppr: look for installed tools again, then open one.
+    func toolsChanged(open id: String?) { act("toolsChanged", text: id) }
+    /// For Sloppr: returns once the tool in its `ToolPreview` has been told to stop.
+    func stopPreview() async { _ = await SlopRuntime.shared.ask("stopPreview") }
 
     func chooseFiles() async -> [String] { await SlopRuntime.shared.ask("files").files ?? [] }
     func chooseFolder() async -> String? { await choose("folder").first }
@@ -241,6 +248,7 @@ final class SlopRuntime {
         case "clicked": tool.badgeClicked()
         case "checkUpdate": tool.checkForUpdate()
         case "installUpdate": tool.installUpdate()
+        case "request": tool.requested(m.text ?? "")
         case "drop":
             if let files = m.files { tool.dropped(files: files) }
             if let text = m.text { tool.dropped(text: text) }

@@ -180,6 +180,7 @@ public func Button(_ title: String, symbol: String? = nil, _ action: @escaping (
 public func IconButton(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> UI {
     UI("iconbutton") { $0.symbol = symbol; $0.text = name }.handling { if $0.name == "tap" { action() } }
 }
+/// Give it `.lines(4)` to let it grow with long text.
 public func TextBox(_ prompt: String, _ text: String, onSubmit: (() -> Void)? = nil, onChange: @escaping (String) -> Void) -> UI {
     UI("textbox") { $0.detail = prompt; $0.text = text }.handling {
         if $0.name == "change" { onChange($0.text ?? "") }
@@ -231,6 +232,10 @@ public func Equaliser(playing: Bool) -> UI { UI("equaliser") { $0.on = playing }
 /// An area that highlights when files are dragged over it. It shows the tool's icon unless you name a symbol.
 public func DropArea(_ title: String, detail: String = "", symbol: String? = nil, release: String? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
     box("droparea", nil, nil, c()).with { $0.text = title; $0.detail = detail; $0.symbol = symbol; $0.release = release }
+}
+/// For Sloppr: another tool's own screen, run separately by the shelf.
+public func ToolPreview(id: String, name: String, folder: String, isDraft: Bool) -> UI {
+    UI("toolpreview") { $0.detail = id; $0.text = name; $0.url = folder; $0.on = isDraft }
 }
 /// A labelled row for the Settings screen.
 public func SettingRow(_ title: String, detail: String? = nil, @UIBuilder _ c: () -> [UI]) -> UI {

@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 /// The whole tool: its screen, plus the shelf's own notes when the brain is starting, stuck or broken.
 struct BrainToolView: View {
     @ObservedObject var tool: BrainTool
+    /// Drawn within another tool's screen, which already has the margins.
+    var inside = false
     @State private var targeted = false
 
     var body: some View {
@@ -43,8 +45,9 @@ struct BrainToolView: View {
                 .frame(maxWidth: .infinity, minHeight: 60)
             }
         }
-        .padding(ShelfTheme.bodyInsets)
-        .frame(width: tool.manifest.preferredSize.width)
+        .padding(inside ? EdgeInsets() : ShelfTheme.bodyInsets)
+        .frame(width: inside ? nil : tool.manifest.preferredSize.width)
+        .frame(maxWidth: inside ? .infinity : nil)
     }
 
     private var restart: some View { ShelfCapsuleButton("Restart") { tool.restart() } }
@@ -245,6 +248,7 @@ struct BrainNodeView: View {
         case "choice" where node.style == "columns": BrainColumnMenu(node: node, tool: tool)
         case "choice":
             ShelfCapsuleMenu(title: node.text ?? "", name: node.detail ?? "") { BrainMenuItems(items: node.children ?? [], tool: tool) }
+        case "toolpreview": if let previews = tool.previews { ToolPreviewView(previews: previews) }
         case "droparea": BrainDropArea(node: node, tool: tool) { kids }
 
         // From a newer kit than this shelf: show what's inside rather than nothing
@@ -580,8 +584,8 @@ private struct BrainTextBox: View {
                     .buttonStyle(.plain).help("Clear").accessibilityLabel("Clear")
             }
         }
-        .padding(.horizontal, 12).frame(height: node.size ?? 30)
-        .shelfGlass(Capsule())
+        .padding(.horizontal, 12).padding(.vertical, wraps ? 8 : 0).frame(height: wraps ? nil : node.size ?? 30)
+        .shelfGlass(RoundedRectangle(cornerRadius: (node.size ?? 30) / 2, style: .continuous))
     }
 
     private func change(_ new: String) {
@@ -591,8 +595,12 @@ private struct BrainTextBox: View {
         tool.event(node.id, "change") { $0.text = new }
     }
 
+    /// Grows with long text, up to this many lines.
+    private var wraps: Bool { (node.lines ?? 1) > 1 }
+
     private var field: some View {
-        TextField("", text: Binding(get: { text }, set: change), prompt: Text(node.detail ?? "").foregroundColor(.gray))
+        TextField("", text: Binding(get: { text }, set: change), prompt: Text(node.detail ?? "").foregroundColor(.gray), axis: wraps ? .vertical : .horizontal)
+            .lineLimit(1...(node.lines ?? 1))
             .textFieldStyle(.plain)
             .font(.system(size: 13, weight: .medium))
             .multilineTextAlignment(node.align == "centre" ? .center : .leading)

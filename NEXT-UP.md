@@ -8,13 +8,14 @@
 ## Needs Review / Sign-Off
 - [ ] **Bug-hunt fixes** (merged, not released): still try by hand Playr Albums/Playlists with real music, Sloppr Cancel, Remove, and two displays.
 - [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): every tool now runs outside the shelf in the trial app. Try each with `./scripts/trial.sh` and agree it's as good as the current one. Playr needs its own YouTube sign-in there.
-- [ ] Then, in order: finish Sloppr (ask before dropping chat, checklists, setup guides or Slop Store submission); include the SlopKit files in `scripts/build.sh` and decide what happens to existing settings, sign-ins and web tools; remove replaced code and measure against the current app.
+- [ ] Then, in order: include the SlopKit files in `scripts/build.sh` and decide what happens to existing settings, sign-ins and web tools; remove replaced code and measure against the current app.
 
 ## In Progress
 - *(none)*
 
 ## Ready Next (Priority Order)
 - [ ] Split `Tests/SlopShelfTests/SlopShelfTests.swift` (~1,710 lines) into per-subsystem test files (`AppCleanseTests.swift`, `DropInTests.swift`, `NotchTests.swift`, `SlopperTests.swift`, `VidRippaTests.swift`, `YTMusicTests.swift`) for sub-second targeted test loops.
+- [ ] Plan Slop Store submission for Swift tools: who may submit, reviewing, checking downloads, version needed (see `docs/DECISIONS.md`). The everyday Sloppr keeps its current submission until then.
 - [ ] Build **VidSend** native tool (planned next in `README.md`).
 
 ## Recently Done (Rolling — keep last 5)

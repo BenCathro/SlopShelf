@@ -30,6 +30,9 @@ public final class BrainTool: ShelfTool {
     /// Why the newest code couldn't be used. The previous version keeps running meanwhile.
     @Published public private(set) var buildProblem: String?
 
+    /// Only for Sloppr, which shows other tools inside its own screen.
+    public var previews: ToolPreviews?
+
     public let source: Source
     private let dataFolder: URL
     private let idleSeconds: Double
@@ -106,11 +109,13 @@ public final class BrainTool: ShelfTool {
         enabled = false
         watcher?.stop()
         watcher = nil
+        previews?.stop()
         stop()
     }
 
     public override func opened(byHand: Bool) {
         isShowing = true
+        previews?.opened()
         idleTask?.cancel()
         revealOnClick = []
         if case .failed = status { return }
@@ -121,6 +126,7 @@ public final class BrainTool: ShelfTool {
     public override func closed() {
         guard isShowing else { return }
         isShowing = false
+        previews?.closed()
         guard process != nil else { return }
         deliver(SlopToBrain("closed"))
         sleepWhenIdle()
@@ -156,6 +162,12 @@ public final class BrainTool: ShelfTool {
         if let id = item.representedObject as? String { event(id, "tap") }
     }
     public override func cancelAllWork() { stop() }
+    /// Asks a built-in tool to do something, such as change another tool.
+    public func request(_ what: String) {
+        var m = SlopToBrain("request")
+        m.text = what
+        deliver(m)
+    }
     public override var installedFolder: URL? {
         if case .folder(let url) = source, manifest.isDropIn { return url }
         return nil
@@ -417,6 +429,7 @@ public final class BrainTool: ShelfTool {
     private func show(_ m: SlopToShelf) {
         let sameAsBefore = m.main == main
         rev = m.rev ?? 0
+        previews?.show(m.main, host: host)
         if m.main != main { main = m.main }
         if m.settings != settings { settings = m.settings }
         accepts = Set(m.accepts ?? [])
@@ -505,6 +518,9 @@ public final class BrainTool: ShelfTool {
         case "close": host?.closeShelfNow()
         case "show": host?.openTool(id: id, byHand: true)
         case "settings": host?.openToolSettings(id: id)
+        case "toolsChanged" where previews != nil:
+            host?.reloadDropInTools()
+            if let id = m.text { host?.openTool(id: id, byHand: true) }
         case "feedback": host?.showFeedback(prefillTitle: m.text, prefillDetails: m.detail, toolID: id)
         case "alert": host?.alertModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "")
         default: break
@@ -525,6 +541,9 @@ public final class BrainTool: ShelfTool {
             self.write(r)
         }
         switch m.name {
+        case "stopPreview":
+            previews?.stop()
+            answer { _ in }
         case "confirm":
             let yes = host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
             answer { $0.on = yes }
@@ -619,6 +638,7 @@ private final class ShareSession: NSObject, NSSharingServicePickerDelegate {
 @MainActor
 public final class BrainToolManager {
     public var onToolsChanged: () -> Void = {}
+    var onLoaded: () -> Void = {}
     private var tools: [String: BrainTool] = [:]
 
     public init() {}
@@ -652,6 +672,7 @@ public final class BrainToolManager {
         }
         for (id, old) in tools where found[id] !== old { old.didDisable() }
         tools = found
+        onLoaded()
         return order
     }
 

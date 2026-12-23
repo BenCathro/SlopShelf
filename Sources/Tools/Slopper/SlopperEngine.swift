@@ -310,7 +310,10 @@ public enum SlopperEngine {
     public static func detectDesktopAgents() -> [DetectedDesktopAgent] {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
-        let appDirs = ["/Applications", "\(home)/Applications"]
+        var appDirs = ["/Applications", "\(home)/Applications"], anywhere = true
+        #if DEBUG
+        if let testAgents { (appDirs, anywhere) = ([testAgents], false) }
+        #endif
 
         var found: [DetectedDesktopAgent] = []
         for kind in DesktopAgentKind.allCases {
@@ -325,7 +328,7 @@ public enum SlopperEngine {
                 }
                 if matchedURL != nil { break }
             }
-            if matchedURL == nil {
+            if matchedURL == nil, anywhere {
                 for bid in kind.bundleIdentifiers {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
                         matchedURL = url
@@ -419,18 +422,19 @@ public enum SlopperEngine {
     // MARK: Guided Setup URLs (Cloud Agent Apps & Qwen4 + Splash / oMLX Local Setup)
 
     /// Guides users specifically to agentic desktop apps with local computer access (Antigravity, Claude Desktop/Code, Codex, Cursor).
-    public static func cloudSetupGuideURL() -> URL? {
+    public static func cloudSetupGuideURL(swiftTools: Bool = false) -> URL? {
+        let found = swiftTools ? "open Sloppr again so it finds the app" : "click Re-scan in Sloppr"
         let prompt = """
         I'm using a macOS utility app called Slop Shelf (which has a tool builder called Sloppr) and I want to install an agentic AI desktop app with direct LOCAL computer/folder access so it can interview me and build small personal macOS drop-in tools inside ~/Library/Application Support/SlopShelf/Drafts/. \
         Important: I need an AGENT app that can read and write local files (NOT a chat-only app). \
         Please compare the best cloud-backed desktop agent apps for macOS right now: Google Antigravity, Claude Desktop (with Claude Code / Cowork local access), OpenAI Codex desktop app, and Cursor. \
-        For each option, explain in beginner-friendly terms: (1) whether there is a free tier and current pricing, (2) where to download the macOS app, (3) how to start a local chat pointed at a folder on my Mac, and (4) how to click Re-scan in Sloppr once installed.
+        For each option, explain in beginner-friendly terms: (1) whether there is a free tier and current pricing, (2) where to download the macOS app, (3) how to start a local chat pointed at a folder on my Mac, and (4) how to \(found) once installed.\(swiftTools ? commandLineTools : "")
         """
         return googleAISearchURL(prompt: prompt)
     }
 
     /// Hardware-aware Local Setup guide explicitly steering toward Qwen4-35B-A3B via Splash inference (native harness or oMLX).
-    public static func localSetupGuideURL(hardware: MacHardwareProfile) -> URL? {
+    public static func localSetupGuideURL(hardware: MacHardwareProfile, swiftTools: Bool = false) -> URL? {
         let tierGuidance: String
         if hardware.ramGB >= 48 {
             tierGuidance = """
@@ -451,14 +455,16 @@ public enum SlopperEngine {
         }
 
         let prompt = """
-        I want to run a 100% FREE local AI coding agent on my Apple Silicon Mac so Sloppr (inside Slop Shelf) can build small personal macOS drop-in tools (HTML/JS WebViews or Python scripts). \
+        I want to run a 100% FREE local AI coding agent on my Apple Silicon Mac so Sloppr (inside Slop Shelf) can build small personal macOS drop-in tools (\(swiftTools ? "single-file Swift programs" : "HTML/JS WebViews or Python scripts")). \
         My Mac's exact hardware specs are: \(hardware.chip) (\(hardware.modelID)), \(hardware.ramGB) GB unified memory, \(hardware.cpuCores) CPU cores, \(hardware.freeDiskGB) GB free storage, running \(hardware.macOSVersion). \
         \(tierGuidance) \
         Please prioritize Qwen4-35B-A3B running through Splash inference (Inco AI's Apple Silicon engine — either Splash natively wired into a coding harness like `splash opencode` / Pi / OpenAI-compatible harness, OR via oMLX). Avoid recommending outdated Qwen 3.5 models. \
-        Give me beginner-friendly step-by-step macOS commands to: (1) install Splash (`brew install incoai/tap/splash`) or oMLX, (2) download and serve the best Qwen4-35B-A3B quantization for \(hardware.ramGB) GB RAM, (3) wire it into a local coding harness (such as `splash opencode` or OpenCode/Goose), and (4) verify it works with Sloppr.
+        Give me beginner-friendly step-by-step macOS commands to: (1) install Splash (`brew install incoai/tap/splash`) or oMLX, (2) download and serve the best Qwen4-35B-A3B quantization for \(hardware.ramGB) GB RAM, (3) wire it into a local coding harness (such as `splash opencode` or OpenCode/Goose), and (4) \(swiftTools ? "check it can edit files in a folder when I paste in a request copied from Sloppr" : "verify it works with Sloppr").\(swiftTools ? commandLineTools : "")
         """
         return googleAISearchURL(prompt: prompt)
     }
+
+    private static let commandLineTools = " Also explain how to install Apple's free Command Line Tools with xcode-select --install, which Slop Shelf needs to build Swift tools."
 
     public static func googleAISearchURL(prompt: String) -> URL? {
         var comps = URLComponents(string: "https://www.google.com/search")
@@ -860,8 +866,7 @@ public enum SlopperEngine {
     /// Copies the compact handoff prompt to the clipboard and launches/activates the chosen desktop agent app.
     @MainActor
     public static func launchDesktopAgent(_ agent: DetectedDesktopAgent, folderURL: URL, prompt: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prompt, forType: .string)
+        copyForAgent(prompt)
 
         switch agent.kind {
         case .claude:
@@ -881,6 +886,27 @@ public enum SlopperEngine {
             openApp(agent.appURL, folderURL: nil)
         }
     }
+
+    /// Brings the agent back to the front, to carry on a chat.
+    @MainActor
+    public static func openDesktopAgent(_ agent: DetectedDesktopAgent, folderURL: URL) {
+        openApp(agent.appURL, folderURL: agent.kind == .cursor ? folderURL : nil)
+    }
+
+    @MainActor
+    public static func copyForAgent(_ prompt: String) {
+        var board = NSPasteboard.general
+        #if DEBUG
+        if testAgents != nil { board = NSPasteboard(name: .init("slopshelf-test-\(getppid())")) }
+        #endif
+        board.clearContents()
+        board.setString(prompt, forType: .string)
+    }
+
+    #if DEBUG
+    /// For tests: a folder of stand-in agent apps, so real ones are never opened and the user's clipboard is left alone.
+    private static var testAgents: String? { ProcessInfo.processInfo.environment["SLOPSHELF_TEST_AGENTS"] }
+    #endif
 
     @MainActor
     private static func openApp(_ appURL: URL, folderURL: URL?) {

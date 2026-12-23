@@ -66,7 +66,7 @@ let package = Package(
         ),
         .target(
             name: "SlopperTool",
-            dependencies: ["ShelfCore", "ShelfUI", "ShelfBrains"],
+            dependencies: ["ShelfCore", "ShelfUI", "ShelfBrains", "SlopKit"],
             path: "Sources/Tools/Slopper"
         ),
         .executableTarget(

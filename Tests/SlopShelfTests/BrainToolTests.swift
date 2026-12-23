@@ -4,7 +4,6 @@ import SwiftUI
 import XCTest
 import YTMusicTool
 @testable import ShelfBrains
-@testable import SlopperTool
 
 /// Runs the trial tools as real, separately compiled brains.
 @MainActor
@@ -139,16 +138,6 @@ final class BrainToolTests: BrainTestCase {
         try await until("updated") { button(droppr, "Drag All (3)") != nil && button(timr, "Crash") != nil }
         try await snapshot(timr, "\(path)/timr.png")
         try await snapshot(droppr, "\(path)/droppr.png")
-
-        let sloppr = SlopprHandoverTool(brains: BrainToolManager(), support: data)
-        defer { sloppr.didDisable() }
-        sloppr.opened(byHand: true)
-        _ = try sloppr.create(idea: "Count my cups of tea")
-        sloppr.refresh()
-        try await snapshot(sloppr, "\(path)/sloppr-home.png")
-        sloppr.select(sloppr.projects.first)
-        try await until("preview") { sloppr.preview?.main != nil }
-        try await snapshot(sloppr, "\(path)/sloppr-building.png")
 
         // Playr's own screen code, with a made-up track, so no music or sign-in is needed
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -334,65 +323,5 @@ final class BrainToolTests: BrainTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
         await fulfillment(of: [ended], timeout: 3)
         XCTAssertFalse(p.isRunning)
-    }
-}
-
-/// The simpler Sloppr: create, preview, keep, change and undo.
-@MainActor
-final class SlopprHandoverTests: XCTestCase {
-    func testDraftIsPreviewedKeptChangedAndUndone() async throws {
-        let support = FileManager.default.temporaryDirectory.appendingPathComponent("sloppr-\(UUID().uuidString)")
-        let brains = BrainToolManager()
-        let sloppr = SlopprHandoverTool(brains: brains, support: support)
-        defer { sloppr.didDisable(); brains.stopAll(); try? FileManager.default.removeItem(at: support) }
-
-        let p = try sloppr.create(idea: "Count my \"cups\" of tea")
-        let brief = try String(contentsOf: p.folder.appendingPathComponent("BRIEF.md"), encoding: .utf8)
-        XCTAssertTrue(brief.contains("> Count my \"cups\" of tea"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: p.folder.appendingPathComponent("GUIDE.md").path))
-
-        // The check in the brief is what the agent will run, so it has to work as written
-        let command = try XCTUnwrap(brief.components(separatedBy: "```").dropFirst().first)
-        try await ProcessRunner.run(URL(fileURLWithPath: "/bin/zsh"), ["-c", command.trimmingCharacters(in: .whitespacesAndNewlines)], logCategory: "Test")
-
-        sloppr.refresh()
-        sloppr.select(sloppr.projects.first)
-        let preview = try XCTUnwrap(sloppr.preview)
-        try await wait("starter") { preview.main != nil }
-
-        // The agent saves: broken first, then the guide's own example, with an id that isn't its to choose
-        let file = p.folder.appendingPathComponent("Tool.swift")
-        try "nonsense(".write(to: file, atomically: true, encoding: .utf8)
-        try await wait("problem shown") { preview.buildProblem != nil }
-        XCTAssertNotNil(preview.main, "The working version stays up")
-        let guide = try XCTUnwrap(BrainBuilder.guide)
-        let example = try XCTUnwrap(guide.components(separatedBy: "```swift\n").dropFirst().first?.components(separatedBy: "```").first)
-        try example.write(to: file, atomically: true, encoding: .utf8)
-        try await wait("new version") { "\(preview.main as Any)".contains("Count: 0") }
-        XCTAssertNil(preview.buildProblem)
-        let json = p.folder.appendingPathComponent("tool.json")
-        try String(contentsOf: json, encoding: .utf8).replacingOccurrences(of: "\"\(p.id)\"", with: "\"../../evil\"").write(to: json, atomically: true, encoding: .utf8)
-
-        try sloppr.install(p)
-        let tools = support.appendingPathComponent("Tools")
-        XCTAssertEqual(brains.loadInstalled(from: tools).map(\.id), [p.id])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: p.folder.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tools.appendingPathComponent("\(p.id)/BRIEF.md").path))
-
-        // Undo brings the old code back; the changed version goes to the Bin
-        let live = tools.appendingPathComponent(p.id), code = live.appendingPathComponent("Tool.swift")
-        let snapshot = try DropInToolHistory.snapshot(toolID: p.id, sourceFolder: live, baseRoot: support.appendingPathComponent("History"))
-        try "changed".write(to: code, atomically: true, encoding: .utf8)
-        try sloppr.goBack(.init(id: p.id, name: p.name, folder: live, undoID: snapshot.id), to: snapshot)
-        XCTAssertEqual(try String(contentsOf: code, encoding: .utf8), example)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tools.path), [p.id])
-    }
-
-    private func wait(_ what: String, _ check: () -> Bool) async throws {
-        let end = Date().addingTimeInterval(20)
-        while !check() {
-            guard Date() < end else { throw ShelfError("Timed out: \(what)") }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
     }
 }

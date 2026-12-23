@@ -6,6 +6,7 @@ import ShelfCore
 import ShelfUI
 import ShortcutsPickerTool
 import SlopKit
+import SlopperTool
 import SwiftUI
 import VidRippaTool
 import YTMusicTool
@@ -20,6 +21,12 @@ enum BuiltInBrain {
     static let vidrippr = tool(VidRippaTool.toolManifest, permissions: VidRippaTool.permissions, match: VidRippaTool.match) { AnyView(VidRipprIconView(size: $0)) }
     static let deletr = tool(AppCleanseTool.toolManifest, permissions: AppCleanseTool.permissions, match: AppCleanseTool.match) { AnyView(DeletrIconView(size: $0)) }
     static let shortcuttr = tool(ShortcutsPickerTool.toolManifest, match: ShortcutsPickerTool.match)
+
+    static func sloppr(previews: ToolPreviews) -> BrainTool {
+        let t = tool(SlopprBrain.manifest, icon: { AnyView(SlopprIconView(size: $0)) })
+        t.previews = previews
+        return t
+    }
 
     static func tool(
         _ manifest: ShelfToolManifest, permissions: [ShelfPermissionRequirement] = [],
@@ -49,6 +56,9 @@ enum BuiltInBrain {
         case VidRippaTool.toolManifest.id: VidRipprBrain.main()
         case AppCleanseTool.toolManifest.id: DeletrBrain.main()
         case ShortcutsPickerTool.toolManifest.id: ShortcuttrBrain.main()
+        case SlopprBrain.manifest.id:
+            SlopprBrain.builtIn = [YTMusicTool.toolManifest, VidRippaTool.toolManifest, DropZoneTool.toolManifest, AppCleanseTool.toolManifest, ShortcutsPickerTool.toolManifest]
+            SlopprBrain.main()
         default: break
         }
         exit(2)

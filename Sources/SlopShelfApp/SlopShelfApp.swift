@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     // The separate test app uses the new versions, whose work happens outside the shelf
-    lazy var sloppr = SlopprHandoverTool(brains: brainTools)
+    lazy var sloppr = BuiltInBrain.sloppr(previews: ToolPreviews(manager: brainTools))
     lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, BuiltInBrain.vidrippr, BuiltInBrain.droppr, BuiltInBrain.deletr, BuiltInBrain.shortcuttr, sloppr]
 
     var notch: NotchController!
@@ -292,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         }
         model.setEnabled(slopper.id, enabled: true)
         notch?.open(toolID: slopper.id, byHand: true)
-        if ShelfConfig.isTrial { return sloppr.change(toolID: toolID) }
+        if ShelfConfig.isTrial { return sloppr.request(toolID) }
         slopper.beginEditFromExternal(toolID: toolID)
     }
 

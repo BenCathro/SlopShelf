@@ -20,9 +20,9 @@
 | `DropInToolLifecycle.swift` | ~670 | `DropInToolCreatorRegistry`, `DropInDevShelfRegistry`, `DropInDevTestChecklistRegistry`, `DropInToolFiles` (tool ID checks, safe install/replace, Bin moves, change fingerprint), `DropInToolHistory` (snapshots/restore), `DropInToolStoreService` (preflight secret scan & submission), `ShelfDirectoryWatcher` (live hot-reload) |
 | `Sources/SlopWire/` | Messages between the shelf and a tool's brain (`SlopNode`, `SlopToBrain`, `SlopToShelf`), and `SlopSession` (finds and stops everything a brain started) |
 | `Sources/SlopKit/` | What a brain is written with (`SlopTool`, `@Live`, `@Saved`, `Row`, `Button`…). Copied into the app and compiled into personal tools |
-| `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager` |
+| `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager`, `ToolPreviews` (the tool being built, inside Sloppr's screen) |
 | `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools run as a second copy of the app, `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
-| `Sources/Tools/Slopper/SlopprHandover.swift` | The simpler Sloppr. **Trial app only for now** |
+| `Sources/Tools/Slopper/SlopprBrain.swift` | The simpler Sloppr: first request, handover, setup guides, keep and undo. **Trial app only for now** |
 | `Sources/BrainBridge/ToolBrain.swift` | Runs a built-in tool's existing logic inside a brain: `ToolBrain` describes its screen, `BrainHost` stands in for the shelf |
 | `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain (trial). `DropZoneTool.swift` is the everyday version |
 | `Sources/Tools/ShortcutsPicker/ShortcuttrBrain.swift` | Shortcuttr as a brain (trial): `ShortcutsPickerTool`'s logic with a new screen |
@@ -92,7 +92,8 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Shortcuttr brain | `ShortcuttrBrainTests` | Uses a stand-in for `/usr/bin/shortcuts` (`SLOPSHELF_SHORTCUTS_CLI`, debug builds only) |
 | VidRippr brain | `VidRipprBrainTests` | Stand-in download tools. `VIDRIPPR_BIN=<folder>` also downloads a local clip with the real ones |
 | Deletr brain | `DeletrBrainTests` | Throwaway home folder and app, with a folder in place of the Bin and a script in place of the admin prompt (`SLOPSHELF_TEST_BIN`, `SLOPSHELF_TEST_ADMIN`, debug builds only) |
-| Brains and simpler Sloppr | `BrainTool\|SlopprHandover` | Crash, freeze, sleep, live reload, speed, drafts; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
+| Brains | `BrainTool` | Crash, freeze, sleep, live reload, speed; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
+| Simpler Sloppr | `SlopprBrain` | Handover, preview, keep, change, undo, crash, freeze, Quit, setup guides |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
 | Sloppr | `Slopper` | Hardware summary, draft brief, ready-to-test detection, error/badge clearing |

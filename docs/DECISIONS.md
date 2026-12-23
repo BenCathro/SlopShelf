@@ -79,7 +79,14 @@
   - Each brain leads its own session. After any exit the shelf finds and stops every helper still in that session.
   - Playr's brain is a full app with the shelf's identity, so macOS can send it a quit or open request meant for the shelf. It passes these on.
   - **[Rejected] Loading personal tools into the shelf as plugins:** worked, but a faulty tool closed the whole shelf.
-- **[In-Test] Sloppr only hands over a brief and shows the tool being built:**
-  - *Why:* The user found it was doing too much. The trial version drops the built-in chat, checklists, setup guides and Slop Store submission.
+- **[In-Test] Sloppr takes the first request; the rest of the chat happens with the coding agent:**
+  - *Why:* The user found Sloppr was doing too much. The agent asks the questions, takes feedback and keeps the testing checklist. The brief tells it to.
+  - Setup guides stay in Sloppr. An agent it can't open, such as a local one in Terminal, gets the request by copy and paste.
+  - Sloppr is a brain like the others. The shelf runs the tool being built as a separate preview, so a fault in either leaves the other alone. Only Sloppr may ask for one, because it runs code from any folder.
+- **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
+  - Nothing proves who is submitting, so anyone can propose files over someone else's tool.
+  - A Swift tool can do anything the user can, and an installed download isn't checked against what was reviewed.
+  - Released versions can't run Swift tools, and a listing can't say which version it needs.
+  - A tool changed in Sloppr contains `BRIEF.md`, with the user's folder path, and submission doesn't leave it out.
 - **[Shipped] UI display names intentionally differ from Swift targets/IDs (`VidRippr`→`VidRippaTool`, `Droppr`→`DropZoneTool`, `Deletr`→`AppCleanseTool`, `Sloppr`→`SlopperTool`, `Shortcuttr`→`ShortcutsPickerTool`, `Playr (YT)`→`YTMusicTool`):**
   - *Why:* Keeps `UserDefaults` namespaces (`tool.<id>.*`) and Drop-In/SwiftPM module names backwards-compatible across rebrands. Do not rename targets without a migration plan.
