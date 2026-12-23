@@ -213,7 +213,7 @@ public final class BrainTool: ShelfTool {
                 let program: URL, args: [String]
                 switch self.source {
                 case .folder(let folder):
-                    (program, args) = (try await BrainBuilder.build(id: self.id, folder: folder), [])
+                    (program, args) = (try await BrainBuilder.build(id: self.id, name: self.manifest.name, folder: folder), [])
                     self.runningProgram = program
                 case .program(let url, let a): (program, args) = (url, a)
                 }
@@ -302,7 +302,7 @@ public final class BrainTool: ShelfTool {
         buildTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let built = try await BrainBuilder.build(id: self.id, folder: folder)
+                let built = try await BrainBuilder.build(id: self.id, name: self.manifest.name, folder: folder)
                 guard self.enabled, !Task.isCancelled else { return }
                 self.buildProblem = nil
                 guard built != self.runningProgram else { return }

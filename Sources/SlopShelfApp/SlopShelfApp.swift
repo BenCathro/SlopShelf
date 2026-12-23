@@ -522,11 +522,17 @@ func cliMain(_ args: [String]) async -> Int32 {
 
 // MARK: - Entry Point ------------------------------------------------------------
 
-@main
-struct SlopShelfEntry {
+@_cdecl("slopshelf_main")
+public func slopShelfMain() { MainActor.assumeIsolated { SlopShelfEntry.main() } }
+
+public enum SlopShelfEntry {
     @MainActor
-    static func main() {
+    public static func main() {
         let args = CommandLine.arguments
+        if args.contains("--program-names") {
+            BuiltInBrain.programNames.forEach { print($0) }
+            exit(0)
+        }
         if args.contains("--cli") || args.contains("--plan") || args.contains("--formats") || args.contains("--check-tools") {
             let sem = DispatchSemaphore(value: 0)
             var code: Int32 = 0

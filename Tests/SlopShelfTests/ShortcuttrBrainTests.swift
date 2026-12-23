@@ -122,6 +122,18 @@ final class ShortcuttrBrainTests: BrainTestCase {
         XCTAssertFalse(shows(tool, "was stopped"), "Quitting isn't a crash")
     }
 
+    /// Ending a stuck tool from Activity Monitor must bring it back without pressing Restart.
+    func testEndingAFrozenToolBringsItBack() async throws {
+        let tool = try await make()
+        let stuck = try XCTUnwrap(tool.brainPID)
+        kill(stuck, SIGSTOP)
+        tool.opened(byHand: true)
+        try await until("freeze noticed", seconds: 8) { tool.status == .notResponding }
+        kill(stuck, SIGKILL)
+        try await until("back", seconds: 5) { tool.status == .running && tool.brainPID != nil && tool.brainPID != stuck }
+        XCTAssertEqual(names(tool).count, 24)
+    }
+
     func testSleepsReadyAndRunsFromTheMenuBar() async throws {
         let tool = try await make(idleSeconds: 0.3)
         tool.event(try XCTUnwrap(find(tool, in: try card(tool, "Slow One")) { $0.kind == "iconbutton" }).id, "tap")

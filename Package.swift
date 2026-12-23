@@ -15,7 +15,9 @@ let package = Package(
         .library(name: "YTMusicTool", targets: ["YTMusicTool"]),
         .library(name: "AppCleanseTool", targets: ["AppCleanseTool"]),
         .library(name: "SlopperTool", targets: ["SlopperTool"]),
-        .executable(name: "SlopShelf", targets: ["SlopShelfApp"])
+        // What the finished app contains: see scripts/programs.sh
+        .library(name: "SlopShelfMain", type: .dynamic, targets: ["SlopShelfApp"]),
+        .executable(name: "SlopShelf", targets: ["Launcher"])
     ],
     targets: [
         .target(
@@ -69,7 +71,8 @@ let package = Package(
             dependencies: ["ShelfCore", "ShelfUI", "ShelfBrains", "SlopKit"],
             path: "Sources/Tools/Slopper"
         ),
-        .executableTarget(
+        .executableTarget(name: "Launcher", dependencies: ["SlopShelfApp"], path: "Sources/Launcher"),
+        .target(
             name: "SlopShelfApp",
             dependencies: [
                 "ShelfCore",

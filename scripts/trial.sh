@@ -20,11 +20,8 @@ copy_tools() {
 
 build_app() {
   swift build -c release --arch arm64
-  local bin="$(swift build -c release --arch arm64 --show-bin-path)"
-  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/SlopKit"
-  # Replace by rename: overwriting a signed program in place makes macOS refuse to run it
-  cp "$bin/SlopShelf" "$APP/Contents/MacOS/SlopShelf.new"
-  mv -f "$APP/Contents/MacOS/SlopShelf.new" "$APP/Contents/MacOS/SlopShelf"
+  mkdir -p "$APP/Contents/Resources/SlopKit"
+  ./scripts/programs.sh "$APP"
   cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
   cp Sources/SlopWire/*.swift Sources/SlopKit/*.swift Resources/SlopKit/GUIDE.md "$APP/Contents/Resources/SlopKit/"
   cat > "$APP/Contents/Info.plist" <<PLIST
@@ -45,7 +42,7 @@ build_app() {
 </dict></plist>
 PLIST
   # Same private certificate as scripts/build.sh, so permissions survive rebuilding
-  codesign --force --sign "${CODESIGN_IDENTITY:-D1134DFC30F0009FC97332715FAF8241AA77542A}" "$APP"
+  codesign --force --deep --sign "${CODESIGN_IDENTITY:-D1134DFC30F0009FC97332715FAF8241AA77542A}" "$APP"
 }
 
 # Process IDs of every Slop Shelf program, with where each one lives

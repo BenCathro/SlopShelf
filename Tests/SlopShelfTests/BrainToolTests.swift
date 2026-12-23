@@ -19,6 +19,18 @@ final class BrainToolTests: BrainTestCase {
         return tool
     }
 
+    /// Activity Monitor shows the file's name, and macOS cuts it at 31 bytes.
+    func testProgramNamesAreRecognisable() {
+        XCTAssertEqual(BrainBuilder.programName("Timr"), "Timr (Slop Shelf)")
+        XCTAssertEqual(BrainBuilder.programName("Playr (YT)"), "Playr (Slop Shelf)")
+        XCTAssertEqual(BrainBuilder.programName("../a/b:c"), "-a-b-c (Slop Shelf)")
+        XCTAssertEqual(BrainBuilder.programName(" "), "Tool (Slop Shelf)")
+        for name in ["Count My Cups Of Tea Every Day", "ÉÉÉÉÉÉÉÉÉÉÉÉÉ", "🫖🫖🫖🫖🫖🫖🫖"] {
+            XCTAssertLessThanOrEqual(BrainBuilder.programName(name).utf8.count, 31)
+            XCTAssertTrue(BrainBuilder.programName(name).hasSuffix(" (Slop Shelf)"))
+        }
+    }
+
     func testCrashKeepsShelfAndCountdown() async throws {
         let tool = make("timr")
         tool.didEnable()
@@ -223,7 +235,7 @@ final class BrainToolTests: BrainTestCase {
     /// macOS hands a crashed program's helpers to another parent, so they used to carry on.
     func testCrashStopsHelpers() async throws {
         let folder = try helpedFolder()
-        _ = try await BrainBuilder.build(id: "test-helped", folder: folder)
+        _ = try await BrainBuilder.build(id: "test-helped", name: "Test", folder: folder)
         @Sendable @MainActor func check(_ ending: String) async throws {
             let marker = "98\(Int.random(in: 1000...9999))"
             let tool = BrainTool(manifest: ShelfToolManifest(id: "test-helped", name: "Helped", tagline: "", symbol: "star"), source: .folder(folder), dataFolder: data.appendingPathComponent(ending))
@@ -260,7 +272,7 @@ final class BrainToolTests: BrainTestCase {
 
     /// If the shelf is force-stopped, even a frozen brain must go, along with its helpers.
     func testFrozenBrainGoesWhenTheShelfDoes() async throws {
-        let program = try await BrainBuilder.build(id: "test-helped", folder: try helpedFolder())
+        let program = try await BrainBuilder.build(id: "test-helped", name: "Test", folder: try helpedFolder())
         let marker = "96\(Int.random(in: 1000...9999))"
         let p = try LineProcess(program, maxLine: 1000, onLine: { _ in }, onError: { _ in }, onExit: { _ in })
         for line in [#"{"type":"hello","folder":"\#(data.path)"}"#, #"{"type":"drop","text":"\#(marker)"}"#] { p.write(Data(line.utf8)) }
@@ -304,7 +316,7 @@ final class BrainToolTests: BrainTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "@main final class Broken: SlopTool { var body: [UI] { Text(nope) } }".write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
         do {
-            _ = try await BrainBuilder.build(id: "test-broken", folder: folder)
+            _ = try await BrainBuilder.build(id: "test-broken", name: "Test", folder: folder)
             XCTFail("Should not compile")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Tool.swift:1"), error.localizedDescription)

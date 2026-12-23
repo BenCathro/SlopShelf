@@ -37,7 +37,15 @@ public enum BrainBuilder {
         return places.compactMap { $0 }.lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
     }
 
-    static func build(id: String, folder: URL) async throws -> URL {
+    /// What Activity Monitor shows, such as “Timr (Slop Shelf)”. macOS keeps at most 31 bytes of it.
+    public static func programName(_ tool: String) -> String {
+        var name = String(tool.components(separatedBy: " (")[0].map { "/:".contains($0) || $0.isNewline ? "-" : $0 }).trimmingCharacters(in: .whitespaces)
+        while name.hasPrefix(".") { name.removeFirst() }
+        while name.utf8.count > 18 { name.removeLast() }
+        return "\(name.isEmpty ? "Tool" : name) (Slop Shelf)"
+    }
+
+    static func build(id: String, name: String, folder: URL) async throws -> URL {
         let fm = FileManager.default
         let own = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
@@ -51,9 +59,9 @@ public enum BrainBuilder {
         let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(ShelfConfig.isTrial ? "SlopShelf Trial" : "SlopShelf", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
-        let output = cache.appendingPathComponent("brain-\(digest)")
+        let output = cache.appendingPathComponent("build-\(digest)", isDirectory: true).appendingPathComponent(programName(name))
         if fm.isExecutableFile(atPath: output.path) { return output }
-        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         // Asking for the developer folder first avoids macOS's surprise "install tools" window
         guard (try? await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/xcode-select"), ["-p"], logCategory: "Brains")) != nil else {
@@ -77,8 +85,10 @@ public enum BrainBuilder {
         // One step, so another copy building the same tool never finds it missing
         guard rename(temporary.path, output.path) == 0 else { throw ShelfError("Couldn't save the finished tool: \(String(cString: strerror(errno)))") }
         // Keep the last few builds, so undoing an edit is instant
-        let old = ((try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix("brain-") }
+        let all = (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        // An earlier way of naming them
+        for file in all where file.lastPathComponent.hasPrefix("brain-") { try? fm.removeItem(at: file) }
+        let old = all.filter { $0.lastPathComponent.hasPrefix("build-") }
             .sorted { modified($0) > modified($1) }
         for file in old.dropFirst(3) { try? fm.removeItem(at: file) }
         return output

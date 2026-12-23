@@ -21,7 +21,7 @@
 | `Sources/SlopWire/` | Messages between the shelf and a tool's brain (`SlopNode`, `SlopToBrain`, `SlopToShelf`), and `SlopSession` (finds and stops everything a brain started) |
 | `Sources/SlopKit/` | What a brain is written with (`SlopTool`, `@Live`, `@Saved`, `Row`, `Button`…). Copied into the app and compiled into personal tools |
 | `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager`, `ToolPreviews` (the tool being built, inside Sloppr's screen) |
-| `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools run as a second copy of the app, `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
+| `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools, each its own program (`Droppr (Slop Shelf)`…) running the app's code with `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
 | `Sources/Tools/Slopper/SlopprBrain.swift` | The simpler Sloppr: first request, handover, setup guides, keep and undo. |
 | `Sources/BrainBridge/ToolBrain.swift` | Runs a built-in tool's existing logic inside a brain: `ToolBrain` describes its screen, `BrainHost` stands in for the shelf |
 | `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain. `DropZoneTool.swift` is the earlier version, used only with `shelf.useOldTools` |
@@ -66,8 +66,9 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 
 | Path | Responsibility |
 |---|---|
-| `Sources/SlopShelfApp/SlopShelfApp.swift` (~485) | `@main SlopShelfEntry`, `AppDelegate` (`ShelfHostContext`, menu bar lazy `menuNeedsUpdate`, `builtInTools`, `DistributedNotificationCenter` agent inspection), and headless `--cli` / `--plan` / `--formats` / `--check-tools` harness |
+| `Sources/SlopShelfApp/SlopShelfApp.swift` (~485) | `SlopShelfEntry`, `AppDelegate` (`ShelfHostContext`, menu bar lazy `menuNeedsUpdate`, `builtInTools`, `DistributedNotificationCenter` agent inspection), and headless `--cli` / `--plan` / `--formats` / `--check-tools` harness |
 | `scripts/build.sh` | Builds `arm64` release binary, assembles `dist/SlopShelf.app` + `dist/SlopShelf.zip` (bumps `scripts/.build_number`) |
+| `scripts/programs.sh`, `scripts/Launcher.c` | Puts the shared code (`libSlopShelfMain.dylib`) into the app, with a tiny named launcher for the shelf and each built-in tool. `Sources/Launcher/` does the same job for `swift build` and the tests |
 | `scripts/trial.sh` + `trial/` | Builds the separate "Slop Shelf Trial" test app and its sample tools |
 | `scripts/release.sh` | Tags and publishes GitHub Release + zip artifact for in-app auto-updater |
 | `scripts/generate_app_icon.swift` | Generates `Resources/AppIcon.icns` with optical drip borders |

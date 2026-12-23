@@ -11,7 +11,7 @@ import SwiftUI
 import VidRippaTool
 import YTMusicTool
 
-/// Built-in tools whose work runs in a second copy of this same program, started with `--brain <id>`.
+/// Built-in tools, each running as a separate program. They all use the app's own code, started with `--brain <id>`.
 /// Being the same app, they share its permissions, settings and sign-ins.
 @MainActor
 enum BuiltInBrain {
@@ -35,10 +35,19 @@ enum BuiltInBrain {
         BrainTool(
             // Everything being tried out starts switched on
             manifest: ShelfConfig.isTrial ? manifest.enabledByDefault : manifest,
-            source: .program(Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]), args: ["--brain", manifest.id]),
+            source: .program(program(for: manifest), args: ["--brain", manifest.id]),
             dataFolder: ShelfPaths.support.appendingPathComponent("ToolData/\(manifest.id)", isDirectory: true),
             icon: icon, permissions: permissions, match: match
         )
+    }
+
+    /// The app holds a small program for each tool, so each has its own name in Activity Monitor.
+    static var programNames: [String] { all.map { BrainBuilder.programName($0.name) } }
+    private static let all = [YTMusicTool.toolManifest, VidRippaTool.toolManifest, DropZoneTool.toolManifest, AppCleanseTool.toolManifest, ShortcutsPickerTool.toolManifest, SlopprBrain.manifest]
+    private static func program(for manifest: ShelfToolManifest) -> URL {
+        let shelf = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let own = shelf.deletingLastPathComponent().appendingPathComponent(BrainBuilder.programName(manifest.name))
+        return FileManager.default.isExecutableFile(atPath: own.path) ? own : shelf
     }
 
     static func run(_ id: String) -> Never {
@@ -57,7 +66,7 @@ enum BuiltInBrain {
         case AppCleanseTool.toolManifest.id: DeletrBrain.main()
         case ShortcutsPickerTool.toolManifest.id: ShortcuttrBrain.main()
         case SlopprBrain.manifest.id:
-            SlopprBrain.builtIn = [YTMusicTool.toolManifest, VidRippaTool.toolManifest, DropZoneTool.toolManifest, AppCleanseTool.toolManifest, ShortcutsPickerTool.toolManifest]
+            SlopprBrain.builtIn = all.filter { $0.id != id }
             SlopprBrain.main()
         default: break
         }
@@ -73,6 +82,7 @@ enum BuiltInBrain {
         // Afterwards, because launching puts in the standard handlers
         NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
+                Self.shared.takeOwnName()
                 for id in [kAEQuitApplication, kAEReopenApplication] {
                     NSAppleEventManager.shared().setEventHandler(Self.shared, andSelector: #selector(Self.passOn(_:reply:)), forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(id))
                 }
@@ -80,7 +90,23 @@ enum BuiltInBrain {
         }
     }
 
+    /// Activity Monitor would otherwise call this “Slop Shelf”. There is no public way to change it, so carry on without if this one goes.
+    private func takeOwnName() {
+        typealias Current = @convention(c) () -> CFTypeRef?
+        typealias SetItem = @convention(c) (Int32, CFTypeRef, CFString, CFString, UnsafeMutableRawPointer?) -> OSStatus
+        guard let services = CFBundleGetBundleWithIdentifier("com.apple.LaunchServices" as CFString),
+              let current = CFBundleGetFunctionPointerForName(services, "_LSGetCurrentApplicationASN" as CFString),
+              let setItem = CFBundleGetFunctionPointerForName(services, "_LSSetApplicationInformationItem" as CFString),
+              let key = CFBundleGetDataPointerForName(services, "_kLSDisplayNameKey" as CFString),
+              let app = unsafeBitCast(current, to: Current.self)() else { return }
+        let name = BrainBuilder.programName(YTMusicTool.toolManifest.name)
+        _ = unsafeBitCast(setItem, to: SetItem.self)(-2, app, key.load(as: CFString.self), name as CFString, nil)
+    }
+
     @objc private func passOn(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        // Someone ending Playr itself. The shelf then starts it afresh.
+        if event.eventID == kAEQuitApplication, let sender = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value,
+           NSRunningApplication(processIdentifier: sender)?.bundleIdentifier == "com.apple.ActivityMonitor" { exit(1) }
         let shelf = getppid()
         // The shelf has already gone, so there is nothing to pass it to
         guard shelf > 1 else { exit(0) }

@@ -89,6 +89,9 @@
   - Web and script tools keep working as they are. macOS already runs their pages and helpers outside the shelf; a page that crashes is now reloaded, up to twice a minute. The new Sloppr can still change them, but new tools are Swift.
   - The build stops if the files personal tools are compiled with are missing or don't compile.
 - **[In-Test] A tool saves before it tells the shelf anything:** `SlopRuntime.send` writes waiting `@Saved` values first, and `saveNow()` covers work that must be on record before it starts. Without this, a crash in the gap lost typed text or the note that a shortcut was cut short.
+- **[In-Test] Every tool has its own name in Activity Monitor, such as “Droppr (Slop Shelf)”:** ending a stuck one restarts only that tool.
+  - *How:* Activity Monitor uses the program's file name, so each tool has a tiny launcher and all share one library. Links to one file don't work, and full copies would add about 14 MB each.
+  - Playr registers with macOS as an app, so its name is set through a private LaunchServices call, as Chrome does. If that goes, only the name is lost.
 - **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
   - Nothing proves who is submitting, so anyone can propose files over someone else's tool.
   - A Swift tool can do anything the user can, and an installed download isn't checked against what was reviewed.

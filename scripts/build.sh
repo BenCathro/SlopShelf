@@ -24,16 +24,9 @@ echo "Building SlopShelf ($VERSION build $BUILD_NUMBER) for arm64…"
 swift build -c release --arch arm64
 echo "$BUILD_NUMBER" > "$BUILD_FILE"
 
-BIN="$ROOT/.build/arm64-apple-macosx/release/SlopShelf"
-if [[ ! -f "$BIN" ]]; then
-  BIN="$ROOT/.build/release/SlopShelf"
-fi
-
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/SlopKit"
-cp "$BIN" "$APP/Contents/MacOS/SlopShelf"
-# Drop debug info: it records the developer's home folder path for every source file
-strip -S "$APP/Contents/MacOS/SlopShelf"
+mkdir -p "$APP/Contents/Resources/SlopKit"
+./scripts/programs.sh "$APP"
 
 if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
