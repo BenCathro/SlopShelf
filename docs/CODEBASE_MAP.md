@@ -21,6 +21,7 @@
 | `Sources/SlopWire/` | Messages between the shelf and a tool's brain (`SlopNode`, `SlopToBrain`, `SlopToShelf`), and `SlopSession` (finds and stops everything a brain started) |
 | `Sources/SlopKit/` | What a brain is written with (`SlopTool`, `@Live`, `@Saved`, `Row`, `Button`…). Copied into the app and compiled into personal tools |
 | `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager`, `ToolPreviews` (the tool being built, inside Sloppr's screen) |
+| `Sources/ShelfCore/AlertOverShelf.swift` | Keeps questions in front of the open shelf. Tests: `AlertOverShelfTests` |
 | `Sources/ShelfBrains/ToolGuard.swift` | What a personal Swift tool is blocked from until the user allows it, and where those choices are kept. Tests: `ToolPermissionTests` |
 | `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools, each its own program (`Droppr (Slop Shelf)`…) running the app's code with `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
 | `Sources/Tools/Slopper/SlopprBrain.swift` | The simpler Sloppr: first request, handover, setup guides, keep and undo. |

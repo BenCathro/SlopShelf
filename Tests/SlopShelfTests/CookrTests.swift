@@ -78,9 +78,15 @@ final class CookrTests: BrainTestCase {
         let tool = try await make()
         try await crash(tool)
         XCTAssertTrue(shows(tool, "Smells of nothing yet"))
+        var carriedOn = false
+        shelf.whileAsking = {
+            DispatchQueue.main.async { carriedOn = true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
         try press(tool, "Tip It Out")
         try await until("asked") { shelf.asked == 1 }
         XCTAssertNotNil(button(tool, "Serve"), "Said no, so it's still cooking")
+        XCTAssertTrue(carriedOn, "Other tools aren't held up by a question")
         shelf.answer = true
         try press(tool, "Tip It Out")
         try await until("empty") { button(tool, "Cook") != nil }

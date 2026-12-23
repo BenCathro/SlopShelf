@@ -388,11 +388,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         a.messageText = title
         a.informativeText = message
         buttons.forEach { a.addButton(withTitle: $0) }
-        if let panel = notch?.openPanel {
-            a.window.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
-        }
         let wasHeld = notch?.hold ?? false
-        let response = a.runModal()
+        let response = a.runModal(above: notch?.openPanel)
         // Give the pointer time to travel back before the shelf auto-closes.
         if notch?.openPanel != nil {
             notch.releaseHold(for: 1.5)

@@ -350,6 +350,7 @@ final class SlopprBrainTests: BrainTestCase {
     var opened: [String] = []
     var answer = false
     var asked = 0
+    var whileAsking: () -> Void = {}
     var testing: [String] = []
     func setDraftTestingInShelf(draftID: String, enabled: Bool) { testing = enabled ? [draftID] : [] }
     var isShelfOpen: Bool { true }
@@ -367,6 +368,6 @@ final class SlopprBrainTests: BrainTestCase {
     func reloadDropInTools() { reload() }
     func updateMenuBarSummary() {}
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; return answer }
-    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; return answer }
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; whileAsking(); return answer }
     func alertModal(title: String, message: String) {}
 }

@@ -585,14 +585,18 @@ public final class BrainTool: ShelfTool {
             previews?.stop()
             answer { _ in }
         case "permission":
-            let yes = askPermission(m.text.flatMap(ShelfPermissionKind.init(rawValue:)))
-            answer { r in
-                r.on = yes != nil
-                if let yes { (r.tokens, r.allowed) = yes }
+            whileShelfCarriesOn { [weak self] in
+                let yes = self?.askPermission(m.text.flatMap(ShelfPermissionKind.init(rawValue:)))
+                answer { r in
+                    r.on = yes != nil
+                    if let yes { (r.tokens, r.allowed) = yes }
+                }
             }
         case "confirm":
-            let yes = host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
-            answer { $0.on = yes }
+            whileShelfCarriesOn { [weak self] in
+                let yes = self?.host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
+                answer { $0.on = yes }
+            }
         case "files", "file", "folder", "app":
             guard picker == nil else { answer { _ in }; return }
             let panel = NSOpenPanel()
@@ -624,6 +628,11 @@ public final class BrainTool: ShelfTool {
             }
         default: answer { _ in }
         }
+    }
+
+    /// Asking from inside a message would hold up messages from every tool until the question was answered.
+    private func whileShelfCarriesOn(_ question: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform { MainActor.assumeIsolated(question) }
     }
 
     // MARK: - Permissions
