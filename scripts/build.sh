@@ -52,6 +52,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Slop Shelf tools you have allowed can control other apps, such as playing music.</string>
   <key>NSMicrophoneUsageDescription</key><string>Slop Shelf tools can capture microphone audio and display live input levels when you enable audio recording tools.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Slop Shelf tools can record displays, windows, regions, and system audio when you use screen recording tools.</string>
 </dict></plist>

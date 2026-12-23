@@ -101,7 +101,7 @@ public struct SlopUpdate: Codable, Equatable, Sendable {
 
 /// Shelf → brain.
 public struct SlopToBrain: Codable, Sendable {
-    public var type: String              // hello, event, opened, closed, drop, reply, ping, clicked, checkUpdate, installUpdate, request
+    public var type: String              // hello, event, opened, closed, drop, reply, ping, clicked, checkUpdate, installUpdate, request, permissions
     public var version: Int?
     public var folder: String?           // hello: where the tool keeps its own data
     public var rev: Int?                 // event: the screen the user was looking at
@@ -112,6 +112,8 @@ public struct SlopToBrain: Codable, Sendable {
     public var on: Bool?
     public var files: [String]?
     public var seq: Int?                 // ping / reply
+    public var tokens: [String]?         // any: lifts blocks on things the user has allowed or given
+    public var allowed: [String]?        // hello, permissions, reply: what the user has allowed. Missing for built-in tools, which aren't blocked
     public init(_ type: String) { self.type = type }
 }
 
@@ -134,7 +136,7 @@ public struct SlopToShelf: Codable, Sendable {
     public var on: Bool?
     public var files: [String]?
     public var seq: Int?
-    public var name: String?             // ask: files, file, folder, app, confirm, stopPreview. act: open, reveal, share, copy, close, show, settings, feedback, alert, toolsChanged, testDraft
+    public var name: String?             // ask: files, file, folder, app, confirm, permission, stopPreview. act: open, reveal, share, copy, close, show, settings, feedback, alert, toolsChanged, testDraft
     public var prompt: String?           // ask: the button in a file window
     public init(_ type: String) { self.type = type }
 }

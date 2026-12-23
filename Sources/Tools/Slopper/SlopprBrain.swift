@@ -291,10 +291,28 @@ public final class SlopprBrain: SlopTool {
 
     private func keep(_ p: Project) {
         if p.isNew, p.older == true { return keepOlder(p) }
-        finish(p) {
-            if p.isNew { try self.install(p) } else { self.changes[p.id] = nil }
-            return p.id
+        guard !working else { return }
+        let new = newPermissions(p)
+        working = true
+        Task {
+            let sure = new.isEmpty ? true : await confirm(
+                "Keep “\(p.name)”?",
+                "\(p.isNew ? "It" : "This version") can now ask to \(ListFormatter.localizedString(byJoining: new.map(\.use))). It can't do that until you allow it.", button: "Keep"
+            )
+            working = false
+            guard sure else { return }
+            finish(p) {
+                if p.isNew { try self.install(p) } else { self.changes[p.id] = nil }
+                return p.id
+            }
         }
+    }
+    /// What this version may ask for that the one before it couldn't.
+    private func newPermissions(_ p: Project) -> [ShelfPermissionKind] {
+        guard p.older != true else { return [] }
+        let before = p.undoID.flatMap { undo in DropInToolHistory.listSnapshots(toolID: p.id).first { $0.id == undo } }.flatMap { DropInToolFiles.manifest(in: $0.folderURL) }
+        let had = Set((before?.permissions ?? []).map(\.kind))
+        return BrainTool.askable.filter { kind in !had.contains(kind) && DropInToolFiles.manifest(in: folder(of: p))?.permissions?.contains { $0.kind == kind } == true }
     }
 
     private func keepOlder(_ p: Project) {
@@ -334,7 +352,10 @@ public final class SlopprBrain: SlopTool {
             working = false
             guard sure else { return }
             finish(p) {
-                if p.isNew { try self.bin(self.folder(of: p)) } else { try self.goBack(p) }
+                if p.isNew {
+                    try self.bin(self.folder(of: p))
+                    try? FileManager.default.removeItem(at: BrainTool.permissionFile(for: self.dataRoot.appendingPathComponent("draft-\(p.id)")))
+                } else { try self.goBack(p) }
                 if p.isNew, p.older == true { self.forgetTesting(p) }
                 return nil
             }
@@ -369,12 +390,14 @@ public final class SlopprBrain: SlopTool {
         // The folder name decides the id, so an agent can't make this replace another tool
         try write(DropInManifest(
             id: p.id, name: m.name, version: m.version, tagline: m.tagline, details: m.details, symbol: m.symbol,
-            category: m.category, accent: m.accent, preferredSize: m.preferredSize, personal: true, kind: "swift", entrypoint: m.entrypoint
+            category: m.category, accent: m.accent, preferredSize: m.preferredSize, personal: true, kind: "swift", entrypoint: m.entrypoint, permissions: m.permissions
         ), in: staging)
         try fm.moveItem(at: staging, to: destination)
         // Anything set up while trying it out comes along
         let data = dataRoot.appendingPathComponent(p.id)
-        if !fm.fileExists(atPath: data.path) { try? fm.moveItem(at: dataRoot.appendingPathComponent("draft-\(p.id)"), to: data) }
+        let tried = dataRoot.appendingPathComponent("draft-\(p.id)")
+        if !fm.fileExists(atPath: data.path) { try? fm.moveItem(at: tried, to: data) }
+        try? fm.moveItem(at: BrainTool.permissionFile(for: tried), to: BrainTool.permissionFile(for: data))
         DropInToolCreatorRegistry.recordAuthored(p.id)
         try bin(from)
     }

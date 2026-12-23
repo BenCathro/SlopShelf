@@ -147,6 +147,10 @@ public func Permission(_ kind: String, why: String, optional: Bool, tone: Banner
         if $0.name == "dismiss" { onDismiss() }
     }
 }
+/// For when macOS itself says no: explains why it's needed, with a button that opens the right part of System Settings.
+public func Permission(_ p: SlopPermission, why: String, retry: String = "Try Again", onRetry: @escaping () -> Void, onDismiss: @escaping () -> Void) -> UI {
+    Permission(p.rawValue, why: why, optional: true, retry: retry, onRetry: onRetry, onDismiss: onDismiss)
+}
 /// A small coloured label.
 public func Tag(_ t: String, symbol: String? = nil) -> UI { UI("tag") { $0.text = t; $0.symbol = symbol } }
 /// The same sign the closed shelf shows.

@@ -53,6 +53,46 @@ struct BrainToolView: View {
     private var restart: some View { ShelfCapsuleButton("Restart") { tool.restart() } }
 }
 
+/// The tool's own settings, then a switch for each thing a personal tool may ask to use.
+struct BrainSettingsView: View {
+    @ObservedObject var tool: BrainTool
+    var body: some View {
+        VStack(spacing: 10) {
+            if let settings = tool.settings { BrainNodeView(node: settings, tool: tool) }
+            ToolPermissionRows(tool: tool)
+        }
+    }
+}
+
+struct ToolPermissionRows: View {
+    @ObservedObject var tool: BrainTool
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(tool.declared, id: \.kind) { need in
+                ShelfSettingsRow("Allow \(need.kind.title)", detail: need.reason) {
+                    Toggle("", isOn: Binding(get: { tool.choices.allowed.contains(need.kind) }, set: { tool.setAllowed(need.kind, $0) }))
+                        .labelsHidden().toggleStyle(ShelfSwitchStyle())
+                        .accessibilityLabel("Allow \(tool.manifest.name) to \(need.kind.use)")
+                }
+            }
+        }
+    }
+}
+
+public extension ShelfPermissionKind {
+    /// Finishes “Allow Timr to …”.
+    var use: String {
+        switch self {
+        case .microphone: return "use the microphone"
+        case .screenRecording: return "record the screen and its sound"
+        case .automation: return "control other apps"
+        case .filesAndFolders: return "use your Desktop, Documents, Downloads and iCloud Drive folders and other disks"
+        case .fullDiskAccess: return "read everything on this Mac"
+        case .appManagement: return "change other apps"
+        }
+    }
+}
+
 private struct FilesOverTool: EnvironmentKey { static let defaultValue = false }
 private extension EnvironmentValues {
     /// True while files are being dragged over the tool, so its drop area can light up.

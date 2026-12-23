@@ -72,6 +72,12 @@ public final class BrainTool: ShelfTool {
     private var watcher: ShelfDirectoryWatcher?
     private var enabled = false
     private var runningProgram: URL?
+    /// Personal tools only. New at each launch.
+    private var toolGuard: ToolGuard?
+    /// What tool.json says it may ask for.
+    @Published private(set) var declared: [ShelfPermissionRequirement] = []
+    @Published private(set) var choices = ToolChoices()
+    private var choicesFile: URL { ToolGuard.permissionFile(for: dataFolder) }
 
     /// For tests: extra environment, such as a throwaway home folder.
     var environment: [String: String] = [:]
@@ -97,6 +103,8 @@ public final class BrainTool: ShelfTool {
         guard !enabled else { return }
         enabled = true
         if case .folder(let url) = source {
+            choices = ToolChoices.load(choicesFile)
+            readDeclared(url)
             let w = ShelfDirectoryWatcher(rootURL: url) { [weak self] in MainActor.assumeIsolated { self?.codeChanged() } }
             w.start()
             watcher = w
@@ -134,7 +142,7 @@ public final class BrainTool: ShelfTool {
 
     public override var hasActiveWork: Bool { askToQuit && process != nil }
     public override var keepsOpen: Bool { staysOpen && process != nil }
-    public override var permissionRequirements: [ShelfPermissionRequirement] { permissions }
+    public override var permissionRequirements: [ShelfPermissionRequirement] { permissions + declared }
     var takesFiles: Bool { accepts.contains("files") }
 
     public override func badgeClicked() -> Bool {
@@ -173,7 +181,7 @@ public final class BrainTool: ShelfTool {
         return nil
     }
     public override func makeView() -> AnyView { AnyView(BrainToolView(tool: self)) }
-    public override func makeSettingsView() -> AnyView? { settings.map { AnyView(BrainNodeView(node: $0, tool: self)) } }
+    public override func makeSettingsView() -> AnyView? { settings == nil && declared.isEmpty ? nil : AnyView(BrainSettingsView(tool: self)) }
 
     public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
         if let match { return match(input) }
@@ -237,6 +245,13 @@ public final class BrainTool: ShelfTool {
             MainActor.assumeIsolated { if let self, self.session == current { self.drainInbox() } }
         }
         inbox = box
+        var (program, args) = (program, args)
+        if case .folder(let code) = source {
+            let g = ToolGuard(dataFolder: dataFolder, codeFolder: code, home: environment["CFFIXED_USER_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser)
+            toolGuard = g
+            try? FileManager.default.createDirectory(at: dataFolder, withIntermediateDirectories: true)
+            (program, args) = (ToolGuard.program, ["-p", g.rules, program.path] + args)
+        }
         let p = try LineProcess(
             program, args, env: environment, maxLine: SlopWire.maxMessageBytes,
             onLine: { box.add($0) },
@@ -251,6 +266,10 @@ public final class BrainTool: ShelfTool {
         var hello = SlopToBrain("hello")
         hello.version = SlopWire.version
         hello.folder = dataFolder.path
+        if let toolGuard {
+            hello.allowed = choices.allowed.map(\.rawValue)
+            hello.tokens = choices.allowed.flatMap(toolGuard.tokens) + choices.given.compactMap(toolGuard.token(forFile:))
+        }
         write(hello)
         if isShowing { write(SlopToBrain("opened")) }
         expectReply()
@@ -297,6 +316,7 @@ public final class BrainTool: ShelfTool {
 
     private func codeChanged() {
         guard enabled, case .folder(let folder) = source else { return }
+        readDeclared(folder)
         // Build first, so the old version stays usable until the new one is ready
         buildTask?.cancel()
         buildTask = Task { [weak self] in
@@ -371,6 +391,13 @@ public final class BrainTool: ShelfTool {
     // MARK: - Shelf → brain
 
     private func write(_ m: SlopToBrain) {
+        var m = m
+        // Dropping or choosing a file is what lets a personal tool use it
+        if let toolGuard, let files = m.files, !files.isEmpty {
+            m.tokens = (m.tokens ?? []) + files.compactMap(toolGuard.token(forFile:))
+            choices.give(files)
+            choices.save(choicesFile)
+        }
         if let data = try? JSONEncoder().encode(m) { process?.write(data) }
     }
 
@@ -422,7 +449,16 @@ public final class BrainTool: ShelfTool {
             process?.killNow()
             return
         }
-        if let screen { show(screen) }
+        if let screen {
+            if !hasScreen, toolGuard != nil, let pid = process?.pid, !ToolGuard.isGuarded(pid) {
+                shelfLog("\(id): macOS isn't applying the tool's limits, so it was stopped", category: "Brains")
+                process?.killNow()
+                stop()
+                status = .failed("This version of macOS can't limit what \(manifest.name) can use, so it wasn't started.")
+                return
+            }
+            show(screen)
+        }
         for m in others { receive(m) }
     }
 
@@ -548,6 +584,12 @@ public final class BrainTool: ShelfTool {
         case "stopPreview":
             previews?.stop()
             answer { _ in }
+        case "permission":
+            let yes = askPermission(m.text.flatMap(ShelfPermissionKind.init(rawValue:)))
+            answer { r in
+                r.on = yes != nil
+                if let yes { (r.tokens, r.allowed) = yes }
+            }
         case "confirm":
             let yes = host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
             answer { $0.on = yes }
@@ -581,6 +623,59 @@ public final class BrainTool: ShelfTool {
                 answer { $0.files = chosen }
             }
         default: answer { _ in }
+        }
+    }
+
+    // MARK: - Permissions
+
+    /// For Sloppr, which moves a tool's folders when you keep or discard it.
+    public nonisolated static func permissionFile(for dataFolder: URL) -> URL { ToolGuard.permissionFile(for: dataFolder) }
+    public nonisolated static let askable = ToolGuard.askable
+
+    private func readDeclared(_ folder: URL) {
+        var seen: Set<ShelfPermissionKind> = []
+        let new = (DropInToolFiles.manifest(in: folder)?.permissions ?? []).filter { ToolGuard.askable.contains($0.kind) && seen.insert($0.kind).inserted }
+            .map { ShelfPermissionRequirement(kind: $0.kind, reason: String($0.reason.prefix(200)), withoutPermission: $0.withoutPermission ?? "", optional: $0.optional ?? true) }
+        if new != declared { declared = new }
+    }
+
+    /// `nil` means no.
+    private func askPermission(_ kind: ShelfPermissionKind?) -> (tokens: [String], allowed: [String])? {
+        guard let toolGuard else { return ([], []) }
+        guard let kind, let need = declared.first(where: { $0.kind == kind }) else {
+            shelfLog("\(id): asked for \(kind?.rawValue ?? "something unknown"), which isn't listed in its tool.json", category: "Brains")
+            return nil
+        }
+        if !choices.allowed.contains(kind) {
+            // Like macOS, ask once. Afterwards it's changed in the tool's settings.
+            guard !choices.refused.contains(kind), isShowing, let host else { return nil }
+            let yes = host.confirmModalKeepingShelfOpen(
+                title: "Allow “\(manifest.name)” to \(kind.use)?",
+                message: "It says: “\(need.reason)”\n\nThis is only for \(manifest.name). You can change it in its settings. macOS may ask about Slop Shelf as well.",
+                confirmTitle: "Allow", cancelTitle: "Don't Allow"
+            )
+            if yes { choices.allowed.insert(kind) } else { choices.refused.insert(kind) }
+            choices.save(choicesFile)
+            guard yes else { return nil }
+        }
+        return (toolGuard.tokens(for: kind), choices.allowed.map(\.rawValue))
+    }
+
+    func setAllowed(_ kind: ShelfPermissionKind, _ on: Bool) {
+        guard choices.allowed.contains(kind) != on else { return }
+        if on { choices.allowed.insert(kind); choices.refused.remove(kind) } else { choices.allowed.remove(kind); choices.refused.insert(kind) }
+        choices.save(choicesFile)
+        if on {
+            guard process != nil, let toolGuard else { return }
+            var m = SlopToBrain("permissions")
+            m.allowed = choices.allowed.map(\.rawValue)
+            m.tokens = toolGuard.tokens(for: kind)
+            deliver(m)
+        } else if process != nil {
+            // A block can't be put back while it runs
+            process?.killNow()
+            stop()
+            start()
         }
     }
 
@@ -676,6 +771,11 @@ public final class BrainToolManager {
             order.append(tool)
         }
         for (id, old) in tools where found[id] !== old { old.didDisable() }
+        // A different tool given the same id later must ask for itself
+        for file in (try? FileManager.default.contentsOfDirectory(at: dataRoot, includingPropertiesForKeys: nil)) ?? [] where file.lastPathComponent.hasSuffix(ToolGuard.permissionSuffix) {
+            let id = String(file.lastPathComponent.dropLast(ToolGuard.permissionSuffix.count))
+            if found[id] == nil, !id.hasPrefix("draft-") { try? FileManager.default.removeItem(at: file) }
+        }
         tools = found
         onLoaded()
         return order

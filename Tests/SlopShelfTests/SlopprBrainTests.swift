@@ -320,7 +320,7 @@ final class SlopprBrainTests: BrainTestCase {
     }
 }
 
-@MainActor private final class StandInShelf: ShelfHostContext {
+@MainActor final class StandInShelf: ShelfHostContext {
     var reload: () -> Void = {}
     var opened: [String] = []
     var answer = false

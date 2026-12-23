@@ -92,6 +92,13 @@
 - **[In-Test] Every tool has its own name in Activity Monitor, such as “Droppr (Slop Shelf)”:** ending a stuck one restarts only that tool.
   - *How:* Activity Monitor uses the program's file name, so each tool has a tiny launcher and all share one library. Links to one file don't work, and full copies would add about 14 MB each.
   - Playr registers with macOS as an app, so its name is set through a private LaunchServices call, as Chrome does. If that goes, only the name is lost.
+- **[In-Test] Personal Swift tools each have their own permissions, all off to begin with:**
+  - *Why:* macOS counts a tool as part of Slop Shelf, so Full Disk Access given for Deletr would also reach every personal tool.
+  - *How:* `ToolGuard` starts each one through `/usr/bin/sandbox-exec`. The shelf lifts a block in the running tool with a one-off token whose name is secret and new at each launch. Dropping or choosing a file gives access to that file only. Choices sit beside the tool's data folder, where it can't reach them.
+  - Full Disk Access, App Management and the camera are never available. Slop Shelf's own data and settings can't be changed by a tool.
+  - Apple has deprecated `sandbox-exec`. If it goes or stops working, personal tools don't start, rather than run without limits.
+  - *Limits:* This isn't protection against a hostile tool, which can still use the internet and most of the home folder, or start another program that asks macOS for itself. Web and script tools run through the shelf and aren't covered.
+  - **[Rejected] Making macOS treat each tool as its own app:** Tools compiled on the user's Mac look like a new app after every save, so macOS would keep asking.
 - **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
   - Nothing proves who is submitting, so anyone can propose files over someone else's tool.
   - A Swift tool can do anything the user can, and an installed download isn't checked against what was reviewed.

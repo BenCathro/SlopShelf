@@ -65,9 +65,25 @@ public final class ToolPreviews: ObservableObject {
     func stop() { node = nil; use(nil) }
 }
 
+/// So you can see what a tool may ask for before keeping it. The shelf reads this from the tool's files, not from the tool.
+private struct PreviewPermissions: View {
+    @ObservedObject var tool: BrainTool
+    var body: some View {
+        if !tool.declared.isEmpty {
+            Divider().opacity(0.3)
+            ToolPermissionRows(tool: tool)
+        }
+    }
+}
+
 struct ToolPreviewView: View {
     @ObservedObject var previews: ToolPreviews
     var body: some View {
-        if let tool = previews.current { BrainToolView(tool: tool, inside: true).id(ObjectIdentifier(tool)) }
+        if let tool = previews.current {
+            VStack(spacing: 10) {
+                BrainToolView(tool: tool, inside: true)
+                PreviewPermissions(tool: tool)
+            }.id(ObjectIdentifier(tool))
+        }
     }
 }

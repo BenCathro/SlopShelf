@@ -45,6 +45,9 @@ public protocol SlopTool: AnyObject {
 
 public enum SlopInput: String { case files, text, urls }
 
+/// Things a tool can't use until the user allows them for that tool. List the ones you need in tool.json.
+public enum SlopPermission: String, Sendable { case microphone, screenRecording, automation, filesAndFolders }
+
 @MainActor
 public extension SlopTool {
     var settings: [UI] { [] }
@@ -125,6 +128,14 @@ public extension SlopTool {
         await SlopRuntime.shared.ask("confirm") { $0.text = title; $0.detail = detail; $0.files = [button] }.on ?? false
     }
 
+    /// Asks the user the first time. Call it from the button that needs it, just before using it, and carry on without if it's false.
+    /// macOS may then ask as well, the first time any tool uses it.
+    func allow(_ permission: SlopPermission) async -> Bool {
+        if isAllowed(permission) { return true }
+        return await SlopRuntime.shared.ask("permission") { $0.text = permission.rawValue }.on ?? false
+    }
+    func isAllowed(_ permission: SlopPermission) -> Bool { SlopRuntime.shared.allowed?.contains(permission.rawValue) ?? true }
+
     /// Folder for this tool's own files.
     var folder: URL { SlopRuntime.shared.folder }
 
@@ -190,6 +201,8 @@ final class SlopRuntime {
     static let shared = SlopRuntime()
 
     private(set) var folder = FileManager.default.temporaryDirectory
+    /// `nil` for built-in tools, which aren't blocked.
+    private(set) var allowed: Set<String>?
     private var tool: (any SlopTool)?
     var badge: SlopBadge? {
         didSet { if badge != oldValue { var m = SlopToShelf("badge"); m.badge = badge; send(m) } }
@@ -218,6 +231,7 @@ final class SlopRuntime {
             FileHandle.standardError.write(Data("This is a Slop Shelf tool. Open it from Slop Shelf.\n".utf8))
             exit(2)
         }
+        take(hello)
         if let path = hello.folder {
             folder = URL(fileURLWithPath: path, isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -242,8 +256,17 @@ final class SlopRuntime {
         }
     }
 
+    /// Lifts blocks the shelf has cleared, before anything uses what they cover.
+    private func take(_ m: SlopToBrain) {
+        if let a = m.allowed { allowed = Set(a) }
+        guard let tokens = m.tokens, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_extension_consume") else { return }
+        let consume = unsafeBitCast(f, to: (@convention(c) (UnsafePointer<CChar>) -> Int64).self)
+        for token in tokens { _ = consume(token) }
+    }
+
     private func receive(_ m: SlopToBrain) {
         guard let tool else { return }
+        take(m)
         switch m.type {
         case "event":
             if let table = tables.first(where: { $0.rev == m.rev }) { table.actions[m.id ?? ""]?.forEach { $0(m) } }
@@ -258,6 +281,7 @@ final class SlopRuntime {
             if let text = m.text { tool.dropped(text: text) }
         case "reply": asks.removeValue(forKey: m.seq ?? -1)?.resume(returning: m)
         case "ping": var p = SlopToShelf("pong"); p.seq = m.seq; send(p)
+        case "permissions": tool.redraw()
         case "stop": finish()
         default: break
         }
