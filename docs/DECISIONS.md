@@ -83,6 +83,12 @@
   - *Why:* The user found Sloppr was doing too much. The agent asks the questions, takes feedback and keeps the testing checklist. The brief tells it to.
   - Setup guides stay in Sloppr. An agent it can't open, such as a local one in Terminal, gets the request by copy and paste.
   - Sloppr is a brain like the others. The shelf runs the tool being built as a separate preview, so a fault in either leaves the other alone. Only Sloppr may ask for one, because it runs code from any folder.
+- **[In-Test] The normal build uses the separate tools, with nothing to convert:**
+  - *Why:* The app's identity and signing certificate stay the same, and the new tools read the same settings, files and web data. Going back to an earlier version works too, but earlier versions can't run Swift tools.
+  - `defaults write local.slopshelf.app shelf.useOldTools -bool true` brings back the earlier built-in tools until the new ones are agreed.
+  - Web and script tools keep working as they are. macOS already runs their pages and helpers outside the shelf; a page that crashes is now reloaded, up to twice a minute. The new Sloppr can still change them, but new tools are Swift.
+  - The build stops if the files personal tools are compiled with are missing or don't compile.
+- **[In-Test] A tool saves before it tells the shelf anything:** `SlopRuntime.send` writes waiting `@Saved` values first, and `saveNow()` covers work that must be on record before it starts. Without this, a crash in the gap lost typed text or the note that a shortcut was cut short.
 - **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
   - Nothing proves who is submitting, so anyone can propose files over someone else's tool.
   - A Swift tool can do anything the user can, and an installed download isn't checked against what was reviewed.

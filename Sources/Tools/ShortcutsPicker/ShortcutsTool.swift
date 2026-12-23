@@ -362,6 +362,9 @@ public final class ShortcutsPickerTool: ShelfTool {
         }
     }
 
+    /// Called just before a shortcut starts.
+    var willRun: () -> Void = {}
+
     func runShortcut(name: String) {
         runTask?.cancel()
         let runID = UUID()
@@ -375,6 +378,7 @@ public final class ShortcutsPickerTool: ShelfTool {
 
         let files = model.stagedFiles
         let text = model.stagedText
+        willRun()
 
         runTask = Task { [weak self] in
             guard let self else { return }

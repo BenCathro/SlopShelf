@@ -678,7 +678,7 @@ private struct DevToolStatusBarView: View {
                     Button {
                         tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: false)
                     } label: {
-                        Text("Checklist")
+                        Text(ShelfConfig.usesOldTools ? "Checklist" : "Sloppr")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 8)
@@ -686,7 +686,7 @@ private struct DevToolStatusBarView: View {
                             .background(Capsule().fill(ShelfTheme.slopprDevColor.opacity(0.38)))
                     }
                     .buttonStyle(.plain)
-                    .help("Back to Sloppr testing checklist")
+                    .help("Back to Sloppr")
 
                     Button {
                         tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: true)

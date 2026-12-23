@@ -30,7 +30,7 @@ if [[ ! -f "$BIN" ]]; then
 fi
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/SlopKit"
 cp "$BIN" "$APP/Contents/MacOS/SlopShelf"
 # Drop debug info: it records the developer's home folder path for every source file
 strip -S "$APP/Contents/MacOS/SlopShelf"
@@ -38,6 +38,12 @@ strip -S "$APP/Contents/MacOS/SlopShelf"
 if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
+
+# What personal Swift tools are compiled with on the user's Mac, and the guide their coding agent reads
+KIT="$APP/Contents/Resources/SlopKit"
+cp Sources/SlopWire/*.swift Sources/SlopKit/*.swift Resources/SlopKit/GUIDE.md "$KIT/"
+# Compiled the way the app does it, because a missing or broken file here would only show up on someone's Mac
+xcrun swiftc -swift-version 5 -typecheck -parse-as-library -target arm64-apple-macosx13.0 "$KIT"/*.swift trial/timr/Tool.swift
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

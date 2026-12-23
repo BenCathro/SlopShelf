@@ -33,6 +33,11 @@ public final class ShortcuttrBrain: ToolBrain {
         m.selectedFolder = remembered.folder
         if let name = remembered.running { m.lastError = "“\(name)” was stopped before it finished." }
         m.recomputeVisible()
+        // Written down first, so a crash straight after it starts is still reported
+        tool.willRun = { [weak self] in
+            self?.changed()
+            self?.saveNow()
+        }
     }
     /// One folder for each brain. Any whose brain has gone were left by a crash.
     private func makeTempFolder() {

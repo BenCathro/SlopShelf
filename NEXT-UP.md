@@ -8,7 +8,7 @@
 ## Needs Review / Sign-Off
 - [ ] **Bug-hunt fixes** (merged, not released): still try by hand Playr Albums/Playlists with real music, Sloppr Cancel, Remove, and two displays.
 - [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): every tool now runs outside the shelf in the trial app. Try each with `./scripts/trial.sh` and agree it's as good as the current one. Playr needs its own YouTube sign-in there.
-- [ ] Then, in order: include the SlopKit files in `scripts/build.sh` and decide what happens to existing settings, sign-ins and web tools; remove replaced code and measure against the current app.
+- [ ] Then: remove replaced code and measure against the current app. **Merging this branch makes the separate tools, and a Sloppr without Slop Store submission, part of the next release**, so agree both first.
 
 ## In Progress
 - *(none)*

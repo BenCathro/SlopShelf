@@ -7,6 +7,9 @@ public enum ShelfConfig {
     public static let appMaturity: ShelfMaturity = .beta
     /// True only in the separate test app written by `scripts/trial.sh`.
     public static let isTrial = Bundle.main.object(forInfoDictionaryKey: "ShelfTrial") as? Bool ?? false
+    /// The way back to the earlier built-in tools, which run inside the shelf. Goes once the new ones have been agreed:
+    /// `defaults write local.slopshelf.app shelf.useOldTools -bool true`, then reopen.
+    public static let usesOldTools = !isTrial && UserDefaults.standard.bool(forKey: "shelf.useOldTools")
     public static let bundleIdentifier = "local.slopshelf.app"
 
     /// Main app repository for Releases (auto-updates) and Issues (1-click feedback).

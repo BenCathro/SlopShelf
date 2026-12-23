@@ -519,6 +519,16 @@ public final class DropInTool: ShelfTool {
         dispatchWebEvent(name: "slopshelf:settings", payload: settingValues)
     }
 
+    private var pageCrashes: [Date] = []
+    /// macOS runs the page in a program of its own. If that stops, the shelf is fine but the page would stay blank.
+    func pageStopped() {
+        shelfLog("\(id): its page stopped unexpectedly", category: "DropIn")
+        pageCrashes = pageCrashes.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
+        let again = pageCrashes.count < 3
+        if again { reloadWebView() } else { cancelAllWebProcesses() }
+        webErrorText = again ? "\(manifest.name) stopped and was restarted." : "\(manifest.name) keeps stopping. The rest of your shelf isn't affected."
+    }
+
     public func reloadWebView() {
         cancelAllWebProcesses()
         webErrorText = ""
@@ -1950,6 +1960,8 @@ private struct DropInWebToolView: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { tool?.pageStopped() }
+
         weak var tool: DropInTool?
         weak var webView: WKWebView?
         var lastReloadToken: UUID?

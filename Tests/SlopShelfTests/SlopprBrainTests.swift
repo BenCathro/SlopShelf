@@ -1,6 +1,8 @@
 import AppKit
-import ShelfCore
+@testable import ShelfCore
 import SlopWire
+import SwiftUI
+import WebKit
 import XCTest
 @testable import ShelfBrains
 @testable import SlopperTool
@@ -8,7 +10,7 @@ import XCTest
 /// Uses a stand-in agent app, Bin and clipboard, so no real agent is opened and nothing of the user's is touched.
 final class SlopprBrainTests: BrainTestCase {
     private let board = NSPasteboard(name: .init("slopshelf-test-\(getpid())"))
-    private var manager = BrainToolManager()
+    private lazy var manager = BrainToolManager(dataRoot: support.appendingPathComponent("ToolData"))
     private var support: URL { data.appendingPathComponent("Library/Application Support/SlopShelf") }
     private var installed: URL { support.appendingPathComponent("Tools") }
     private var drafts: URL { support.appendingPathComponent("Drafts") }
@@ -21,6 +23,7 @@ final class SlopprBrainTests: BrainTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
+        shelf = StandInShelf()
         cachedBefore = names(caches)
     }
     override func tearDown() async throws {
@@ -175,6 +178,82 @@ final class SlopprBrainTests: BrainTestCase {
         try await until("same draft again") { tool.status == .running && previews.current?.status == .running && button(tool, "Keep") != nil }
     }
 
+    private func webTool(in folder: URL, id: String, name: String, page: String) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"{"id":"\#(id)","name":"\#(name)","version":"1.0.0","tagline":"","symbol":"star","kind":"web","entrypoint":"index.html"}"#
+            .write(to: folder.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        try page.write(to: folder.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+    }
+
+    /// Tools made before Swift ones must still be listed, tried, kept, changed and undone.
+    func testOlderWebDraftsAndToolsStillWork() async throws {
+        seed("tool.slopper.selectedDesktopApp", "codex")
+        try webTool(in: drafts.appendingPathComponent("old-recorder"), id: "old-recorder", name: "Recorder", page: "one")
+        let tool = try await make()
+        try press(tool, "Open")
+        try await until("draft") { shows(tool, "This is a web tool") }
+        XCTAssertNil(tool.previews?.current)
+        try press(tool, "Show on Shelf")
+        try await until("on the shelf") { shelf.testing == ["old-recorder"] && shelf.opened == [DropInTool.devToolID(forDraftID: "old-recorder")] }
+        try press(tool, "Copy the request, for a new chat")
+        try await until("copied") { board.string(forType: .string)?.contains("SLOP_BRIEF.md") == true }
+
+        try press(tool, "Keep")
+        try await until("kept") { shelf.opened.last == "old-recorder" && names(drafts).isEmpty }
+        XCTAssertEqual(shelf.testing, [])
+        let live = installed.appendingPathComponent("old-recorder")
+        XCTAssertEqual(names(installed), ["old-recorder"])
+
+        tool.request("old-recorder")
+        try await until("asks") { find(tool) { $0.detail == "What should change?" } != nil }
+        try type(tool, "Bigger button")
+        try await until("can hand over") { ready(tool, "Hand Over") }
+        try press(tool, "Hand Over")
+        try await until("changing") { button(tool, "Undo Changes") != nil }
+        try await until("agent opened", seconds: 10) { timesOpened == 1 }
+        XCTAssertTrue(try String(contentsOf: live.appendingPathComponent("SLOP_BRIEF.md"), encoding: .utf8).hasSuffix("> Bigger button\n"))
+        try "two".write(to: live.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        shelf.answer = true
+        try press(tool, "Undo Changes")
+        try await until("undone") { button(tool, "Change") != nil }
+        XCTAssertEqual(try String(contentsOf: live.appendingPathComponent("index.html"), encoding: .utf8), "one")
+    }
+
+    func testWebDraftNeverReplacesAnotherToolWithoutAsking() async throws {
+        try webTool(in: drafts.appendingPathComponent("second"), id: "first", name: "Second", page: "new")
+        try webTool(in: installed.appendingPathComponent("first"), id: "first", name: "First", page: "mine")
+        let tool = try await make()
+        let page = installed.appendingPathComponent("first/index.html")
+        try press(tool, "Open")
+        try await until("draft") { button(tool, "Keep") != nil }
+        try press(tool, "Keep")
+        try await until("asked") { shelf.asked == 1 && ready(tool, "Keep") }
+        XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "mine")
+        XCTAssertEqual(names(drafts), ["second"])
+    }
+
+    /// The page is a separate program. One that keeps stopping must not be restarted for ever.
+    func testCrashedWebPageComesBack() async throws {
+        let folder = installed.appendingPathComponent("page")
+        try webTool(in: folder, id: "page", name: "Page", page: "<title>hello</title>")
+        let tool = DropInTool(definition: try XCTUnwrap(DropInToolFiles.manifest(in: folder)), folderURL: folder)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: -5000, y: 0, width: 460, height: 300), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: tool.makeView())
+        window.orderBack(nil)
+        defer { window.close() }
+        func web(_ v: NSView?) -> WKWebView? { (v as? WKWebView) ?? v?.subviews.lazy.compactMap { web($0) }.first }
+        func page() -> Int32 { (web(window.contentView)?.value(forKey: "_webProcessIdentifier") as? Int32) ?? 0 }
+        var last: Int32 = 0
+        for n in 1...3 {
+            try await until("page \(n)", seconds: 10) { page() > 1 && page() != last && web(window.contentView)?.title == "hello" }
+            last = page()
+            kill(last, SIGKILL)
+            try await until("noticed \(n)", seconds: 10) { tool.webErrorText.contains(n < 3 ? "was restarted" : "keeps stopping") && page() != last }
+        }
+    }
+
     /// A crash or a sleep mustn't lose what was being typed.
     func testTypingSurvivesACrash() async throws {
         let tool = try await make()
@@ -246,6 +325,8 @@ final class SlopprBrainTests: BrainTestCase {
     var opened: [String] = []
     var answer = false
     var asked = 0
+    var testing: [String] = []
+    func setDraftTestingInShelf(draftID: String, enabled: Bool) { testing = enabled ? [draftID] : [] }
     var isShelfOpen: Bool { true }
     func isToolVisible(_ id: String) -> Bool { true }
     var activePanelWindow: NSWindow? { nil }

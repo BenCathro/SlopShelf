@@ -108,6 +108,10 @@ public extension SlopTool {
     func closeShelf() { act("close") }
     /// For Sloppr: look for installed tools again, then open one.
     func toolsChanged(open id: String?) { act("toolsChanged", text: id) }
+    /// Writes `@Saved` values to disk now, for something that must be on record before the next step starts.
+    func saveNow() { SlopRuntime.shared.flushSaved() }
+    /// For Sloppr: puts an older web or script draft on the shelf to try, or takes it off.
+    func testDraft(_ id: String, _ on: Bool) { send("act") { $0.name = "testDraft"; $0.text = id; $0.on = on } }
     /// For Sloppr: returns once the tool in its `ToolPreview` has been told to stop.
     func stopPreview() async { _ = await SlopRuntime.shared.ask("stopPreview") }
 
@@ -312,6 +316,8 @@ final class SlopRuntime {
     // MARK: Messages
 
     func send(_ m: SlopToShelf) {
+        // First, so the shelf never shows something a crash could then lose
+        flushSaved()
         guard var data = try? encoder.encode(m) else { return }
         data.append(10)
         do { try output.write(contentsOf: data) } catch { exit(0) }
@@ -341,7 +347,7 @@ final class SlopRuntime {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.flushSaved() } }
     }
 
-    private func flushSaved() {
+    func flushSaved() {
         guard saveQueued else { return }
         saveQueued = false
         try? JSONEncoder().encode(values).write(to: stateFile, options: .atomic)

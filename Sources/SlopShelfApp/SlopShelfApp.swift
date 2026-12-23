@@ -25,13 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     lazy var slopper = SlopperTool()
     let brainTools = BrainToolManager()
     var builtInTools: [ShelfTool] {
-        if ShelfConfig.isTrial { return trialTools }
-        return [vidRippa, dropZone, shortcutsPicker, ytMusic, appCleanse, slopper]
+        ShelfConfig.usesOldTools ? [vidRippa, dropZone, shortcutsPicker, ytMusic, appCleanse, slopper] : separateTools
     }
 
-    // The separate test app uses the new versions, whose work happens outside the shelf
+    // Their work happens outside the shelf. The ones above are only for `usesOldTools`.
     lazy var sloppr = BuiltInBrain.sloppr(previews: ToolPreviews(manager: brainTools))
-    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, BuiltInBrain.vidrippr, BuiltInBrain.droppr, BuiltInBrain.deletr, BuiltInBrain.shortcuttr, sloppr]
+    lazy var separateTools: [ShelfTool] = [BuiltInBrain.vidrippr, BuiltInBrain.droppr, BuiltInBrain.shortcuttr, BuiltInBrain.playr, BuiltInBrain.deletr, sloppr]
+    private var toolWatchers: [ShelfDirectoryWatcher] = []
 
     var notch: NotchController!
     var statusItem: NSStatusItem!
@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         brainTools.onToolsChanged = { [weak self] in self?.reloadTools() }
         model.onMenuBarNeedsRefresh = { [weak self] in self?.updateMenuBarSummary() }
         reloadTools()
+        if !ShelfConfig.usesOldTools { watchToolFolders() }
 
         notch = NotchController(
             model: model,
@@ -107,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
 
         Task {
-            if !ShelfConfig.isTrial && model.isEnabled(vidRippa.id) {
+            if ShelfConfig.usesOldTools && model.isEnabled(vidRippa.id) {
                 _ = await vidRippa.prepareOnLaunch()
             }
             if reopenPermissions {
@@ -153,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             tool.cancelAllWork()
         }
         brainTools.stopAll()
-        if ShelfConfig.isTrial { trialTools.forEach { $0.didDisable() } }
+        if !ShelfConfig.usesOldTools { separateTools.forEach { $0.didDisable() } }
         // Synchronously terminate any lingering child processes & remove active temp directories
         let sem = DispatchSemaphore(value: 0)
         Task.detached {
@@ -162,6 +163,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         }
         _ = sem.wait(timeout: .now() + 2.5)
         ShelfLogger.shared.flush()
+    }
+
+    /// Picks up personal tools as they are added, changed or removed, and web drafts while they are being tried.
+    private func watchToolFolders() {
+        toolWatchers = [
+            ShelfDirectoryWatcher(rootURL: ShelfPaths.dropInTools) { [weak self] in self?.reloadTools() },
+            ShelfDirectoryWatcher(rootURL: ShelfPaths.draftTools) { [weak self] in
+                if !DropInDevShelfRegistry.testingDraftIDs.isEmpty { self?.reloadTools() }
+            }
+        ]
+        toolWatchers.forEach { $0.start() }
     }
 
     private func reloadTools() {
@@ -290,22 +302,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             openSlopprForDraft(draftID: draftID, showHandoff: true)
             return
         }
-        model.setEnabled(slopper.id, enabled: true)
-        notch?.open(toolID: slopper.id, byHand: true)
-        if ShelfConfig.isTrial { return sloppr.request(toolID) }
+        model.setEnabled("slopper", enabled: true)
+        notch?.open(toolID: "slopper", byHand: true)
+        guard ShelfConfig.usesOldTools else { return sloppr.request(toolID) }
         slopper.beginEditFromExternal(toolID: toolID)
     }
 
     func openSlopprForDraft(draftID: String, showHandoff: Bool) {
-        model.setEnabled(slopper.id, enabled: true)
-        notch?.open(toolID: slopper.id, byHand: true)
+        model.setEnabled("slopper", enabled: true)
+        notch?.open(toolID: "slopper", byHand: true)
+        guard ShelfConfig.usesOldTools else { return sloppr.request(DropInTool.devToolID(forDraftID: draftID)) }
         slopper.openDraftFromExternal(draftID: draftID, showHandoff: showHandoff)
     }
 
     func setDraftTestingInShelf(draftID: String, enabled: Bool) {
         DropInDevShelfRegistry.setTesting(draftID, enabled: enabled)
         reloadTools()
-        slopper.syncTestingInShelfState()
+        if ShelfConfig.usesOldTools { slopper.syncTestingInShelfState() }
     }
 
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {

@@ -22,12 +22,12 @@
 | `Sources/SlopKit/` | What a brain is written with (`SlopTool`, `@Live`, `@Saved`, `Row`, `Button`…). Copied into the app and compiled into personal tools |
 | `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager`, `ToolPreviews` (the tool being built, inside Sloppr's screen) |
 | `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools run as a second copy of the app, `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
-| `Sources/Tools/Slopper/SlopprBrain.swift` | The simpler Sloppr: first request, handover, setup guides, keep and undo. **Trial app only for now** |
+| `Sources/Tools/Slopper/SlopprBrain.swift` | The simpler Sloppr: first request, handover, setup guides, keep and undo. |
 | `Sources/BrainBridge/ToolBrain.swift` | Runs a built-in tool's existing logic inside a brain: `ToolBrain` describes its screen, `BrainHost` stands in for the shelf |
-| `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain (trial). `DropZoneTool.swift` is the everyday version |
-| `Sources/Tools/ShortcutsPicker/ShortcuttrBrain.swift` | Shortcuttr as a brain (trial): `ShortcutsPickerTool`'s logic with a new screen |
-| `Sources/Tools/VidRippa/VidRipprBrain.swift` | VidRippr as a brain (trial): `VidRippaTool`'s logic with a new screen. `DownloadRecords` notes running downloads so a crash can be reported and tidied up |
-| `Sources/Tools/AppCleanse/DeletrBrain.swift` | Deletr as a brain (trial): `AppCleanseTool`'s logic with a new screen |
+| `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain. `DropZoneTool.swift` is the earlier version, used only with `shelf.useOldTools` |
+| `Sources/Tools/ShortcutsPicker/ShortcuttrBrain.swift` | Shortcuttr as a brain: `ShortcutsPickerTool`'s logic with a new screen |
+| `Sources/Tools/VidRippa/VidRipprBrain.swift` | VidRippr as a brain: `VidRippaTool`'s logic with a new screen. `DownloadRecords` notes running downloads so a crash can be reported and tidied up |
+| `Sources/Tools/AppCleanse/DeletrBrain.swift` | Deletr as a brain: `AppCleanseTool`'s logic with a new screen |
 | `Sources/Tools/AppCleanse/CleanseJournal.swift` | Notes a removal while it runs, so one that is cut short can still be recovered. Used by both versions of Deletr |
 | `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |

@@ -14,18 +14,27 @@ public enum BrainBuilder {
            let files = try? fm.contentsOfDirectory(at: bundled, includingPropertiesForKeys: nil), !files.isEmpty {
             return files.filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
         }
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        #if DEBUG
+        let sources = repository.appendingPathComponent("Sources")
         return ["SlopWire", "SlopKit"].flatMap {
             (try? fm.contentsOfDirectory(at: sources.appendingPathComponent($0), includingPropertiesForKeys: nil)) ?? []
         }.filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
+        #else
+        return []
+        #endif
     }
+    #if DEBUG
+    // Left out of finished builds, where it would record the developer's home folder path
+    private static let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    #endif
 
     /// What a coding agent needs to know to write a tool.
     public static var guide: String? {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/SlopKit/GUIDE.md")
-        return [Bundle.main.resourceURL?.appendingPathComponent("SlopKit/GUIDE.md"), repo].compactMap { $0 }
-            .lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
+        var places = [Bundle.main.resourceURL?.appendingPathComponent("SlopKit/GUIDE.md")]
+        #if DEBUG
+        places.append(repository.appendingPathComponent("Resources/SlopKit/GUIDE.md"))
+        #endif
+        return places.compactMap { $0 }.lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
     }
 
     static func build(id: String, folder: URL) async throws -> URL {
@@ -34,6 +43,7 @@ public enum BrainBuilder {
             .filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
         guard !own.isEmpty else { throw ShelfError("There's no Swift file in this tool's folder yet.") }
         let kit = kitFiles
+        guard !kit.isEmpty else { throw ShelfError("This copy of Slop Shelf is missing the files it builds tools with. Download it again.") }
         var hash = SHA256()
         for file in kit + own { hash.update(data: try Data(contentsOf: file)); hash.update(data: Data([0])) }
         let digest = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()

@@ -521,6 +521,10 @@ public final class BrainTool: ShelfTool {
         case "toolsChanged" where previews != nil:
             host?.reloadDropInTools()
             if let id = m.text { host?.openTool(id: id, byHand: true) }
+        case "testDraft" where previews != nil:
+            guard let id = m.text else { return }
+            host?.setDraftTestingInShelf(draftID: id, enabled: m.on ?? false)
+            if m.on == true { host?.openTool(id: DropInTool.devToolID(forDraftID: id), byHand: true) }
         case "feedback": host?.showFeedback(prefillTitle: m.text, prefillDetails: m.detail, toolID: id)
         case "alert": host?.alertModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "")
         default: break
@@ -640,8 +644,9 @@ public final class BrainToolManager {
     public var onToolsChanged: () -> Void = {}
     var onLoaded: () -> Void = {}
     private var tools: [String: BrainTool] = [:]
+    private let dataRoot: URL
 
-    public init() {}
+    public init(dataRoot: URL = ShelfPaths.support.appendingPathComponent("ToolData", isDirectory: true)) { self.dataRoot = dataRoot }
 
     /// Reuses tools that are already loaded, so refreshing the list never interrupts a running brain.
     /// `reserved` holds the built-in tools' ids, which a personal tool can't take over.
@@ -665,7 +670,7 @@ public final class BrainToolManager {
             )
             let tool: BrainTool
             if let old = tools[d.id], old.manifest == manifest, old.source == .folder(folder) { tool = old } else {
-                tool = BrainTool(manifest: manifest, source: .folder(folder), dataFolder: ShelfPaths.support.appendingPathComponent("ToolData/\(d.id)", isDirectory: true))
+                tool = BrainTool(manifest: manifest, source: .folder(folder), dataFolder: dataRoot.appendingPathComponent(d.id, isDirectory: true))
             }
             found[d.id] = tool
             order.append(tool)

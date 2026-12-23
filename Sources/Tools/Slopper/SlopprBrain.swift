@@ -21,6 +21,8 @@ public final class SlopprBrain: SlopTool {
         var id: String, name: String
         /// For a change to a tool you already have: the copy to go back to.
         var undoID: String?
+        /// A web or script tool, made before tools were written in Swift. It is tried on the shelf rather than here.
+        var older: Bool?
         var isNew: Bool { undoID == nil }
     }
     private struct Mine { let id: String, name: String, symbol: String, tagline: String }
@@ -32,7 +34,7 @@ public final class SlopprBrain: SlopTool {
     @Saved("current") private var current: Project? = nil
     /// Tools being changed, and which saved copy each can go back to.
     @Saved("changes") private var changes: [String: String] = [:]
-    @Saved("agent") private var agentID: String? = nil
+    @Saved("agent") private var agentID: String? = ShelfStore(toolID: "slopper").string("selectedDesktopApp")
     @Live private var agents: [DetectedDesktopAgent] = []
     @Live private var projects: [Project] = []
     @Live private var mine: [Mine] = []
@@ -107,9 +109,18 @@ public final class SlopprBrain: SlopTool {
             IconButton("folder", "Show its folder") { self.open(self.folder(of: p).path) }
         }
         Divider()
-        if !working { ToolPreview(id: p.id, name: p.name, folder: folder(of: p).path, isDraft: p.isNew).key("preview") }
+        if p.older == true {
+            let ready = !p.isNew || SlopperEngine.loadDraft(at: folder(of: p))?.isReadyToTest == true
+            Row {
+                Text(ready ? "This is a web tool, so you try it on the shelf." : "Waiting for your agent's first version.").style(.caption)
+                Spacer()
+                Button("Show on Shelf", symbol: "play.fill") { p.isNew ? self.testDraft(p.id, true) : self.toolsChanged(open: p.id) }.disabled(!ready)
+            }
+        } else if !working {
+            ToolPreview(id: p.id, name: p.name, folder: folder(of: p).path, isDraft: p.isNew).key("preview")
+        }
         Divider()
-        Text("Carry on the chat in \(agent?.kind.displayName ?? "your agent"). This updates each time it saves.").style(.caption)
+        Text("Carry on the chat in \(agent?.kind.displayName ?? "your agent"). The tool updates each time it saves.").style(.caption)
         Row {
             if let agent {
                 Button("Open \(agent.kind.displayName)", symbol: "arrow.up.right") { SlopperEngine.openDesktopAgent(agent, folderURL: self.folder(of: p)) }
@@ -167,27 +178,29 @@ public final class SlopprBrain: SlopTool {
 
     // MARK: Projects
 
-    private func folder(of p: Project) -> URL { (p.isNew ? drafts : toolsRoot).appendingPathComponent(p.id, isDirectory: true) }
+    private func folder(of p: Project) -> URL {
+        if !p.isNew, p.older == true, let folder = DropInToolFiles.installedFolder(id: p.id) { return folder }
+        return (p.isNew ? drafts : toolsRoot).appendingPathComponent(p.id, isDirectory: true)
+    }
 
     private func refresh() {
         agents = SlopperEngine.detectDesktopAgents()
         let installed = manifests(in: toolsRoot)
         mine = installed.map { Mine(id: $0.key, name: $0.value.name, symbol: $0.value.symbol, tagline: $0.value.tagline) }.sorted { $0.name < $1.name }
-        projects = (manifests(in: drafts).map { Project(id: $0.key, name: $0.value.name) }
-            + changes.compactMap { id, undo in installed[id].map { Project(id: id, name: $0.name, undoID: undo) } }).sorted { $0.name < $1.name }
+        // A web draft may not have a tool.json yet
+        let drafted = SlopperEngine.loadAllDrafts().map { Project(id: $0.id, name: $0.displayName, older: $0.manifest?.kind == "swift" ? nil : true) }
+        projects = (drafted + changes.compactMap { id, undo in
+            installed[id].map { Project(id: id, name: $0.name, undoID: undo, older: $0.kind == "swift" ? nil : true) }
+        }).sorted { $0.name < $1.name }
         if let c = current { current = projects.first { $0.id == c.id && $0.isNew == c.isNew } }
         if let a = asking, installed[a] == nil { asking = nil }
     }
 
     private func manifests(in root: URL) -> [String: DropInManifest] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-        return Dictionary(folders.compactMap { f in manifest(in: f).map { (f.lastPathComponent, $0) } }) { a, _ in a }
-    }
-    /// Only Swift tools: Sloppr can't preview the older web and script kinds.
-    private func manifest(in folder: URL) -> DropInManifest? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("tool.json")),
-              let m = try? JSONDecoder().decode(DropInManifest.self, from: data), m.kind == "swift" else { return nil }
-        return m
+        return Dictionary(folders.compactMap { f in
+            DropInToolFiles.manifest(in: f).map { ($0.kind == "swift" ? f.lastPathComponent : $0.id, $0) }
+        }) { a, _ in a }
     }
 
     private func select(_ p: Project?) {
@@ -199,9 +212,10 @@ public final class SlopprBrain: SlopTool {
     /// The shelf's "Edit in Sloppr" button, as well as Change here.
     public func requested(_ toolID: String) {
         refresh()
+        if let draft = DropInTool.draftID(fromDevToolID: toolID) { return select(projects.first { $0.id == draft && $0.isNew }) }
         select(projects.first { $0.id == toolID && !$0.isNew })
         guard current == nil else { return }
-        guard mine.contains(where: { $0.id == toolID }) else { problem = "Sloppr can only change Swift tools."; return }
+        guard mine.contains(where: { $0.id == toolID }) else { problem = "Sloppr couldn't find that tool."; return }
         if asking != toolID { change = "" }
         asking = toolID
     }
@@ -225,11 +239,14 @@ public final class SlopprBrain: SlopTool {
         guard !text.isEmpty else { return }
         attempt {
             try DropInToolFiles.validateToolID(id)
-            let folder = toolsRoot.appendingPathComponent(id)
-            guard let m = manifest(in: folder) else { throw ShelfError("Sloppr can only change Swift tools.") }
-            let p = Project(id: id, name: m.name, undoID: try DropInToolHistory.snapshot(toolID: id, sourceFolder: folder).id)
+            guard let folder = DropInToolFiles.installedFolder(id: id), let m = DropInToolFiles.manifest(in: folder) else { throw ShelfError("Sloppr couldn't find that tool.") }
+            let p = Project(id: id, name: m.name, undoID: try DropInToolHistory.snapshot(toolID: id, sourceFolder: folder).id, older: m.kind == "swift" ? nil : true)
             changes[id] = p.undoID
-            try writeBrief(folder: folder, request: text, isNew: false)
+            if p.older == true {
+                try writeOlderBrief(folder: folder, manifest: m, request: text)
+            } else {
+                try writeBrief(folder: folder, request: text, isNew: false)
+            }
             (change, asking) = ("", nil)
             refresh()
             select(p)
@@ -257,7 +274,8 @@ public final class SlopprBrain: SlopTool {
     }
 
     private func request(_ p: Project) -> String {
-        "Read BRIEF.md and GUIDE.md in \(folder(of: p).path), then \(p.isNew ? "build this Slop Shelf tool" : "make the change it asks for to this Slop Shelf tool") with me."
+        if p.older == true { return olderRequest(p) }
+        return "Read BRIEF.md and GUIDE.md in \(folder(of: p).path), then \(p.isNew ? "build this Slop Shelf tool" : "make the change it asks for to this Slop Shelf tool") with me."
     }
     private func handOver(_ p: Project) {
         guard let agent else { return copyRequest(p) }
@@ -272,10 +290,38 @@ public final class SlopprBrain: SlopTool {
     // MARK: Finishing
 
     private func keep(_ p: Project) {
+        if p.isNew, p.older == true { return keepOlder(p) }
         finish(p) {
             if p.isNew { try self.install(p) } else { self.changes[p.id] = nil }
             return p.id
         }
+    }
+
+    private func keepOlder(_ p: Project) {
+        guard !working else { return }
+        problem = ""
+        guard let draft = SlopperEngine.loadDraft(at: folder(of: p)), draft.isReadyToTest else {
+            problem = "This draft isn't finished yet. Your agent still needs to add its files."
+            return
+        }
+        working = true
+        Task {
+            var replace = false
+            if let old = SlopperEngine.toolReplaced(byPublishing: draft) {
+                replace = await confirm("Replace “\(old.name)”?", "It has the same ID as this draft. The version you have now is saved, then goes to the Bin.", button: "Replace")
+                guard replace else { working = false; return }
+            }
+            working = false
+            finish(p) {
+                let kept = try SlopperEngine.publishDraft(draft, replacingExisting: replace, moveToBin: { try self.bin($0) })
+                self.forgetTesting(p)
+                return kept.id
+            }
+        }
+    }
+    private func forgetTesting(_ p: Project) {
+        DropInDevTestChecklistRegistry.clear(draftID: p.id)
+        testDraft(p.id, false)
     }
 
     private func discard(_ p: Project) {
@@ -289,6 +335,7 @@ public final class SlopprBrain: SlopTool {
             guard sure else { return }
             finish(p) {
                 if p.isNew { try self.bin(self.folder(of: p)) } else { try self.goBack(p) }
+                if p.isNew, p.older == true { self.forgetTesting(p) }
                 return nil
             }
         }
@@ -312,7 +359,7 @@ public final class SlopprBrain: SlopTool {
 
     private func install(_ p: Project) throws {
         let from = folder(of: p)
-        guard let m = manifest(in: from) else { throw ShelfError("tool.json is missing or isn't valid.") }
+        guard let m = DropInToolFiles.manifest(in: from), m.kind == "swift" else { throw ShelfError("tool.json is missing or isn't valid.") }
         let fm = FileManager.default
         let destination = toolsRoot.appendingPathComponent(p.id, isDirectory: true)
         guard !fm.fileExists(atPath: destination.path) else { throw ShelfError("You already have a tool called \(p.id).") }
@@ -404,6 +451,21 @@ public final class SlopprBrain: SlopTool {
         \(others.isEmpty ? "" : "\n## Tools they already have\n\n\(others)\n")
         """.write(to: folder.appendingPathComponent("BRIEF.md"), atomically: true, encoding: .utf8)
         if let guide = BrainBuilder.guide { try guide.write(to: folder.appendingPathComponent("GUIDE.md"), atomically: true, encoding: .utf8) }
+    }
+
+    /// Web and script tools keep the brief they were made with.
+    private func writeOlderBrief(folder: URL, manifest m: DropInManifest, request: String) throws {
+        let brief = SlopperEngine.buildBriefMarkdown(folderURL: folder, slug: m.id, roughIdea: request, catalog: [], isEdit: true, isStoreUpdate: false, existingManifest: m, issue: nil)
+        try (brief + "\n\n## What the user asked for\n\n> \(request.replacingOccurrences(of: "\n", with: "\n> "))\n").write(to: folder.appendingPathComponent("SLOP_BRIEF.md"), atomically: true, encoding: .utf8)
+    }
+    private func olderRequest(_ p: Project) -> String {
+        let folder = folder(of: p)
+        var text = "Read SLOP_BRIEF.md and the files in \(folder.path), then "
+        text += p.isNew ? "carry on building this Slop Shelf tool with me." : "make the change it asks for at the end, with me."
+        text += " Give me a short checklist of things to test in this chat, and keep track of it here."
+        let notes = DropInDevTestChecklistRegistry.generalNote(forDraftID: p.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.isNew, !notes.isEmpty { text += "\n\nMy notes from testing it:\n\(notes)" }
+        return text
     }
 
     static let starter = """
