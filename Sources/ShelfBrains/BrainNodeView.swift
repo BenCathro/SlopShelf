@@ -210,7 +210,7 @@ struct BrainNodeView: View {
             Button(action: tap) {
                 Text(node.text ?? "").font(.system(size: node.size ?? 11, weight: .medium)).foregroundColor(tint ?? .secondary).contentShape(Rectangle())
             }.buttonStyle(.plain)
-        case "button": ShelfCapsuleButton(node.text ?? "", symbol: node.symbol, tint: tint, action: tap).keyboardShortcut(node.main == true ? .defaultAction : nil)
+        case "button": ShelfCapsuleButton(node.text ?? "", symbol: node.symbol, tint: tint, minWidth: node.width.map { CGFloat($0) }, action: tap).keyboardShortcut(node.main == true ? .defaultAction : nil)
         case "iconbutton" where node.style == "plain":
             Button(action: tap) {
                 Image(systemName: node.symbol ?? "questionmark").font(.system(size: node.size ?? 11, weight: .semibold)).foregroundColor(tint ?? .secondary)

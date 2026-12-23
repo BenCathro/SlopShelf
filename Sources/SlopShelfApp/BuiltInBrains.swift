@@ -6,6 +6,7 @@ import ShelfUI
 import ShortcutsPickerTool
 import SlopKit
 import SwiftUI
+import VidRippaTool
 import YTMusicTool
 
 /// Built-in tools whose work runs in a second copy of this same program, started with `--brain <id>`.
@@ -15,6 +16,7 @@ enum BuiltInBrain {
     static let playr = tool(YTMusicTool.toolManifest)
     static let droppr = tool(DropZoneTool.toolManifest, permissions: DropZoneTool.permissions, match: DropZoneTool.match) { AnyView(DropprIconView(size: $0)) }
 
+    static let vidrippr = tool(VidRippaTool.toolManifest, permissions: VidRippaTool.permissions, match: VidRippaTool.match) { AnyView(VidRipprIconView(size: $0)) }
     static let shortcuttr = tool(ShortcutsPickerTool.toolManifest, match: ShortcutsPickerTool.match)
 
     static func tool(
@@ -41,6 +43,7 @@ enum BuiltInBrain {
             PlayrBrain.startBrain()
             app.run()
         case DropZoneTool.toolManifest.id: DropprBrain.main()
+        case VidRippaTool.toolManifest.id: VidRipprBrain.main()
         case ShortcutsPickerTool.toolManifest.id: ShortcuttrBrain.main()
         default: break
         }

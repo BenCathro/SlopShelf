@@ -134,26 +134,30 @@ public final class VidRippaTool: ShelfTool {
     public let form = VidRippaModel()
     private let store = ShelfStore(toolID: "vidrippa")
 
-    private var lastSubmitted = ""
-    private var unseenFile: URL?
+    var lastSubmitted = ""
+    private(set) var unseenFile: URL?
     private var newsBadge: ShelfBadge?
-    private var clipSeen = -1
+    var clipSeen = -1
     private var folderPicker: NSOpenPanel?
-    private var lastUpdateCheck = Date.distantPast
-    private var toolTask: Task<Bool, Never>?
-    private struct PendingUpdate {
+    private var choosingFolder = false
+    var lastUpdateCheck = Date.distantPast
+    private(set) var toolTask: Task<Bool, Never>?
+    struct PendingUpdate {
         let spec: DependencySpec
         let current: String
         let latest: String
     }
-    private var pendingUpdates: [PendingUpdate] = []
+    private(set) var pendingUpdates: [PendingUpdate] = []
     private var infoTask: Task<Void, Never>?
     private var urlSub: AnyCancellable?
     private var lookedUp = ""
     private var infoCache: [String: (info: MediaJSON, at: Date)] = [:]
     private var installing = false
 
-    private let setupProgress = SetupProgressModel()
+    let setupProgress = SetupProgressModel()
+    /// A brain can't open windows, so it shows the progress on its own screen instead.
+    var showsSetupWindow = true
+    private var setupShownAt = Date.distantPast
     private var setupWindow: NSWindow?
 
     public static let toolManifest = ShelfToolManifest(
@@ -297,6 +301,13 @@ public final class VidRippaTool: ShelfTool {
         return true
     }
 
+    /// The saved file has been shown to the user, or doesn't need to be.
+    func sawNews() {
+        unseenFile = nil
+        newsBadge = nil
+        refreshBadges()
+    }
+
     public override func menuBarItems() -> [NSMenuItem] {
         var items: [NSMenuItem] = []
         let dlItem = NSMenuItem(title: "VidRippa: Download Video…", action: #selector(menuNewDownload), keyEquivalent: "d")
@@ -434,7 +445,7 @@ public final class VidRippaTool: ShelfTool {
         return true
     }
 
-    private func setPendingUpdates(_ updates: [PendingUpdate]) {
+    func setPendingUpdates(_ updates: [PendingUpdate]) {
         pendingUpdates = updates
         availableUpdate = ShelfUpdate(updates.map {
             .init(name: $0.spec.name, current: $0.current, latest: $0.latest, page: $0.spec.releasePage($0.latest))
@@ -447,7 +458,7 @@ public final class VidRippaTool: ShelfTool {
 
     // MARK: Folder & Clipboard Helpers
 
-    private var lastFolder: URL? {
+    var lastFolder: URL? {
         get { store.string("lastFolder", legacyKey: "lastFolder").map { URL(fileURLWithPath: $0) } }
         set { store.set(newValue?.path, for: "lastFolder"); showFolder() }
     }
@@ -486,12 +497,12 @@ public final class VidRippaTool: ShelfTool {
         lookUp(link, force: false)
     }
 
-    private func nextDownload() {
+    func nextDownload() {
         form.current = nil
         opened(byHand: false)
     }
 
-    private func clearForm() {
+    func clearForm() {
         infoTask?.cancel()
         infoTask = nil
         form.url = ""
@@ -509,13 +520,13 @@ public final class VidRippaTool: ShelfTool {
         refreshBadges()
     }
 
-    private func dismiss(_ job: DownloadJob) {
+    func dismiss(_ job: DownloadJob) {
         form.jobs.removeAll { $0 === job }
         if form.current === job { form.current = nil }
         refreshBadges()
     }
 
-    private func cancelJob(_ job: DownloadJob) {
+    func cancelJob(_ job: DownloadJob) {
         job.task?.cancel()
         job.task = nil
         form.jobs.removeAll { $0 === job }
@@ -524,7 +535,7 @@ public final class VidRippaTool: ShelfTool {
         refreshBadges()
     }
 
-    private func retry(_ job: DownloadJob) {
+    func retry(_ job: DownloadJob) {
         infoTask?.cancel()
         lookedUp = job.req.url
         form.url = job.req.url
@@ -552,7 +563,7 @@ public final class VidRippaTool: ShelfTool {
         infoCache = infoCache.filter { $0.value.at > cutoff }
     }
 
-    private func lookUp(_ raw: String, force: Bool) {
+    func lookUp(_ raw: String, force: Bool) {
         let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard force || url != lookedUp else { return }
         guard url.hasPrefix("http") else {
@@ -634,7 +645,7 @@ public final class VidRippaTool: ShelfTool {
 
     // MARK: Submission & Execution (with 10Hz progress throttling!)
 
-    private func submit() {
+    func submit() {
         let url = form.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard url.hasPrefix("http"), form.cachedPlan != nil else {
             form.error = "Paste a video link first."
@@ -667,8 +678,22 @@ public final class VidRippaTool: ShelfTool {
         }
     }
 
-    private func chooseFolder(_ then: @escaping () -> Void) {
+    func chooseFolder(_ then: @escaping () -> Void) {
         if let folderPicker { folderPicker.makeKeyAndOrderFront(nil); return }
+        guard !choosingFolder else { return }
+        choosingFolder = true
+        Task {
+            let start = lastFolder.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            let chosen = await host?.choose(ShelfFileRequest(.folder, button: "Save Here", message: "Choose where downloads go", startIn: start))
+            choosingFolder = false
+            guard let chosen else { return showFolderPanel(then) }
+            guard let dest = chosen.first else { return }
+            lastFolder = dest
+            then()
+        }
+    }
+
+    private func showFolderPanel(_ then: @escaping () -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -792,7 +817,7 @@ public final class VidRippaTool: ShelfTool {
         host?.notifyClosedShelf(toolID: id, badge: what, message: text)
     }
 
-    private func refreshBadges() {
+    func refreshBadges() {
         let running = form.jobs.filter(\.isRunning)
         // Use continuous `overall` progress so the closed notch bar & menu bar never jump backwards to 0% on re-encode!
         let overalls = running.compactMap(\.overall)
@@ -830,7 +855,7 @@ public final class VidRippaTool: ShelfTool {
 
         if !missing.isEmpty {
             let list = missing.map { "• \($0.name)  (~\($0.approxMB) MB, from \($0.source))" }.joined(separator: "\n")
-            let ok = host?.confirmModal(
+            let ok = await host?.confirm(
                 title: "VidRippa needs to download its media tools",
                 message: "\(list)\n\nThey're saved in ~/Library/Application Support/SlopShelf/bin and only downloaded once.",
                 confirmTitle: "Download",
@@ -891,10 +916,12 @@ public final class VidRippaTool: ShelfTool {
     }
 
     private func showSetupWindow(_ heading: String) {
-        host?.closeShelfNow()
+        setupProgress.active = true
+        if showsSetupWindow { host?.closeShelfNow() }
         setupProgress.heading = heading
         setupProgress.detail = "Connecting…"
         setupProgress.fraction = nil
+        guard showsSetupWindow else { return }
         if setupWindow == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SetupProgressView(m: setupProgress)))
             w.title = "Slop Shelf — VidRippa"
@@ -909,6 +936,9 @@ public final class VidRippaTool: ShelfTool {
     }
 
     private func updateSetup(_ label: String, _ got: Int64, _ total: Int64) {
+        // Reports arrive far faster than anyone can read them
+        guard got <= 0 || got >= total || Date().timeIntervalSince(setupShownAt) > 0.1 else { return }
+        setupShownAt = Date()
         let mb: (Int64) -> String = { String(format: "%.1f", Double($0) / 1_000_000) }
         if total > 0 {
             setupProgress.fraction = Double(got) / Double(total)
@@ -920,6 +950,7 @@ public final class VidRippaTool: ShelfTool {
     }
 
     private func hideSetupWindow() {
+        setupProgress.active = false
         setupWindow?.orderOut(nil)
     }
 }

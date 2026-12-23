@@ -14,6 +14,8 @@ public protocol ToolBrain: SlopTool {
     var model: AnyPublisher<Void, Never> { get }
     /// True while something on screen would be lost if the brain slept.
     var hasSomethingToKeep: Bool { get }
+    /// Shown in Finder when the user clicks the next "done" notification.
+    var filesToReveal: [String] { get }
     /// Runs after anything has changed, once per redraw. Save here what must survive a sleep or a crash.
     func changed()
 }
@@ -21,6 +23,7 @@ public protocol ToolBrain: SlopTool {
 @MainActor
 public extension ToolBrain {
     var hasSomethingToKeep: Bool { false }
+    var filesToReveal: [String] { [] }
     func changed() {}
     var askBeforeQuitting: Bool { tool.hasActiveWork }
     var staysOpen: Bool { tool.keepsOpen }
@@ -38,7 +41,7 @@ public extension ToolBrain {
         host.attach(self)
         tool.didEnable()
     }
-    func opened() { host.visible = true; tool.opened(byHand: true) }
+    func opened() { host.opened(self) }
     func closed() { host.visible = false; tool.hidden(); tool.closed() }
     func badgeClicked() { _ = tool.badgeClicked() }
     func checkForUpdate() { Task { await tool.checkForUpdate() } }
@@ -106,6 +109,11 @@ public final class BrainHost: ShelfHostContext {
         }
     }
 
+    public func opened(_ brain: any ToolBrain) {
+        visible = true
+        brain.tool.opened(byHand: true)
+    }
+
     // MARK: ShelfHostContext
 
     public var isShelfOpen: Bool { visible }
@@ -119,7 +127,9 @@ public final class BrainHost: ShelfHostContext {
     public func closeShelfNow() { brain?.closeShelf() }
     public func openTool(id: String, byHand: Bool) { brain?.showTool() }
     public func openToolSettings(id: String) { brain?.showSettings() }
-    public func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) { notify(message, badge: badge) }
+    public func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {
+        notify(message, badge: badge, reveal: badge == .done ? brain?.filesToReveal ?? [] : [])
+    }
     public func notify(_ message: String, badge: ShelfBadge, reveal: [String] = []) {
         brain?.notify(message, badge: Self.badge(badge), reveal: reveal)
     }

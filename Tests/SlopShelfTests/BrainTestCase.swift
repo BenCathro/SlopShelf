@@ -71,6 +71,17 @@ class BrainTestCase: XCTestCase {
         return [node.text, node.detail].compactMap { $0 } + (node.children ?? []).flatMap(texts)
     }
     final func shows(_ tool: BrainTool, _ text: String) -> Bool { texts(tool.main).contains { $0.contains(text) } }
+    /// Sets one of the brain's settings before it starts.
+    final func seed(_ key: String, _ value: Any) {
+        CFPreferencesSetAppValue(key as CFString, value as CFPropertyList, settingsName as CFString)
+        CFPreferencesAppSynchronize(settingsName as CFString)
+    }
+    /// Sets one of the brain's `@Saved` values before it starts.
+    final func seedSaved(_ name: String, json: String) throws {
+        let folder = data.appendingPathComponent("ToolData")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([name: Data(json.utf8)]).write(to: folder.appendingPathComponent("saved.json"))
+    }
     final func saved(_ key: String) -> Any? {
         CFPreferencesAppSynchronize(settingsName as CFString)
         return CFPreferencesCopyAppValue(key as CFString, settingsName as CFString)

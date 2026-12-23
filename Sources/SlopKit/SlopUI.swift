@@ -38,6 +38,7 @@ public struct UI {
     public func mono() -> UI { with { $0.mono = true } }
     /// Takes up all the free width. In a `Row`, several of these share it equally.
     public func fill(_ align: SideAlign = .leading) -> UI { with { $0.fill = true; $0.align = align.rawValue } }
+    public func aligned(_ side: SideAlign) -> UI { with { $0.align = side.rawValue } }
     /// Shortens in the middle, which suits file names.
     public func cutMiddle() -> UI { with { $0.cut = "middle" } }
     /// Return presses this button.

@@ -494,6 +494,12 @@ public struct DownloadRequest {
     public var info: MediaJSON?
     public var choice: String?
     public var editor: VideoEditor
+    /// Names this download's hidden working folder, so it can be found again after a crash.
+    let workID = String(UUID().uuidString.prefix(6))
+
+    static func workFolder(in dest: URL, videoID: String, workID: String) -> URL {
+        dest.appendingPathComponent(".vidrippa-\(videoID)-\(workID)", isDirectory: true)
+    }
 
     public init(url: String, start: Double?, end: Double?, dest: URL, info: MediaJSON? = nil, choice: String? = nil, editor: VideoEditor = .resolve) {
         self.url = url
@@ -636,7 +642,7 @@ public enum VidRippaPipeline {
         }
         let name = "\(VidRippaFormat.safeName(channel, limit: 40))\(VidRippaSettings.nameSeparator)\(VidRippaFormat.safeName(title))\(suffix)"
 
-        let tmp = req.dest.appendingPathComponent(".vidrippa-\(vid)-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let tmp = DownloadRequest.workFolder(in: req.dest, videoID: vid, workID: req.workID)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let tmpID = await ProcessRegistry.shared.register(tempDir: tmp)
         defer {

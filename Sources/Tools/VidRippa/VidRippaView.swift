@@ -137,7 +137,7 @@ private struct QualityButton: View {
 
 // MARK: - Thumbnail & Card Helpers -----------------------------------------------
 
-private func thumbnailURL(_ info: MediaJSON) -> URL? {
+func thumbnailURL(_ info: MediaJSON) -> URL? {
     if mediaStr(info, "extractor_key").lowercased() == "youtube", !mediaStr(info, "id").isEmpty {
         return URL(string: "https://i.ytimg.com/vi/\(mediaStr(info, "id"))/mqdefault.jpg")
     }
@@ -158,16 +158,16 @@ private struct VideoThumbnail: View {
     }
 }
 
-private func shortResolution(_ s: String) -> String {
+func shortResolution(_ s: String) -> String {
     guard let a = s.lastIndex(of: "("), let b = s.lastIndex(of: ")"), a < b else { return s }
     return String(s[s.index(after: a)..<b])
 }
 
-private func withoutNote(_ s: String) -> String {
+func withoutNote(_ s: String) -> String {
     s.range(of: " (").map { String(s[..<$0.lowerBound]).trimmingCharacters(in: .whitespaces) } ?? s
 }
 
-private func shortAudio(_ s: String) -> String {
+func shortAudio(_ s: String) -> String {
     withoutNote(s).components(separatedBy: " · ").filter { !$0.hasSuffix("kHz") }.joined(separator: " · ")
 }
 
@@ -601,6 +601,7 @@ struct VidRippaSettingsSection: View {
 
 @MainActor
 final class SetupProgressModel: ObservableObject {
+    @Published var active = false
     @Published var heading = ""
     @Published var detail = ""
     @Published var fraction: Double?

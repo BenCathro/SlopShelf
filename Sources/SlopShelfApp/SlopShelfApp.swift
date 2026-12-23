@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
 
     // The separate test app uses the new versions, whose work happens outside the shelf
     lazy var sloppr = SlopprHandoverTool(brains: brainTools)
-    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, BuiltInBrain.droppr, BuiltInBrain.shortcuttr, sloppr]
+    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, BuiltInBrain.vidrippr, BuiltInBrain.droppr, BuiltInBrain.shortcuttr, sloppr]
 
     var notch: NotchController!
     var statusItem: NSStatusItem!
