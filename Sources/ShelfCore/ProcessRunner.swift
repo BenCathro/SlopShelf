@@ -367,19 +367,31 @@ public final class LineProcess: @unchecked Sendable {
             allRead.signal()
         }
         Thread.detachNewThread { [self] in
-            // Notice the exit but don't collect it yet, so the number can't be reused while its helpers are found
-            var info = siginfo_t()
-            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            // Notice the exit but don't collect it yet, so the number can't be reused while its helpers are found.
+            // macOS also returns from this when the child is only paused, so check what happened.
+            while true {
+                var info = siginfo_t()
+                let result = waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT)
+                if result == 0, [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(info.si_code) { break }
+                if result == -1, errno == ECHILD { break }
+                usleep(50_000)
+            }
             lock.lock()
             let grace = insist ? 0 : 0.5
             lock.unlock()
             SlopSession.stopMembers(of: pid, grace: grace)
             _ = allRead.wait(timeout: .now() + 0.5)
             var status: Int32 = 0
-            lock.lock()
-            while waitpid(pid, &status, 0) == -1, errno == EINTR {}
-            gone = true
-            lock.unlock()
+            // Never wait while holding the lock: the main thread needs it to stop the child
+            var collected = false
+            while !collected {
+                lock.lock()
+                let result = waitpid(pid, &status, WNOHANG)
+                collected = result == pid || (result == -1 && errno != EINTR)
+                gone = collected
+                lock.unlock()
+                if !collected { usleep(10_000) }
+            }
             onExit(status != 0)
         }
         Task { [self] in await ProcessRegistry.shared.register(brain: self) }

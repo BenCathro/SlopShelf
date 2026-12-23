@@ -126,33 +126,34 @@ public final class DropZoneTool: ShelfTool {
     public let model = DropZoneModel()
     private var filePicker: NSOpenPanel?
 
+    public static let toolManifest = ShelfToolManifest(
+        id: "dropzone",
+        name: "Droppr",
+        tagline: "Park files & folders to drag anywhere, AirDrop, or Share",
+        details: "A reference-only staging tray for moving files across apps and Spaces. Supports real multi-file drag-out (Drag All), QuickLook thumbnails, 1-click AirDrop/Share, and optional Keep mode. Never moves or deletes original files.",
+        symbol: "tray.and.arrow.down.fill",
+        category: .files,
+        accent: .blue,
+        preferredSize: .standard,
+        inPicker: true,
+        defaultEnabled: false,
+        defaultPinned: true
+    )
+
     public init() {
-        super.init(manifest: ShelfToolManifest(
-            id: "dropzone",
-            name: "Droppr",
-            tagline: "Park files & folders to drag anywhere, AirDrop, or Share",
-            details: "A reference-only staging tray for moving files across apps and Spaces. Supports real multi-file drag-out (Drag All), QuickLook thumbnails, 1-click AirDrop/Share, and optional Keep mode. Never moves or deletes original files.",
-            symbol: "tray.and.arrow.down.fill",
-            category: .files,
-            accent: .blue,
-            preferredSize: .standard,
-            inPicker: true,
-            defaultEnabled: false,
-            defaultPinned: true
-        ))
+        super.init(manifest: Self.toolManifest)
         refreshBadge()
     }
 
-    public override var permissionRequirements: [ShelfPermissionRequirement] {
-        [
-            ShelfPermissionRequirement(
-                kind: .filesAndFolders,
-                reason: "Reads file metadata and QuickLook thumbnails for items parked from Desktop, Documents, or Downloads across relaunches.",
-                withoutPermission: "Can still park, preview, drag, and AirDrop files from unprotected folders like ~/Movies or external drives.",
-                optional: true
-            )
-        ]
-    }
+    public override var permissionRequirements: [ShelfPermissionRequirement] { Self.permissions }
+    public static let permissions: [ShelfPermissionRequirement] = [
+        ShelfPermissionRequirement(
+            kind: .filesAndFolders,
+            reason: "Reads file metadata and QuickLook thumbnails for items parked from Desktop, Documents, or Downloads across relaunches.",
+            withoutPermission: "Can still park, preview, drag, and AirDrop files from unprotected folders like ~/Movies or external drives.",
+            optional: true
+        )
+    ]
 
     public override func makeIconView(size: CGFloat) -> AnyView {
         AnyView(DropprIconView(size: size))
@@ -197,7 +198,8 @@ public final class DropZoneTool: ShelfTool {
         refreshBadge()
     }
 
-    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
+    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch { Self.match(input) }
+    public static func match(_ input: ShelfInput) -> ShelfInputMatch {
         if case .files(let urls) = input, !urls.isEmpty {
             let label = urls.count == 1
                 ? "Park \"\(urls[0].lastPathComponent)\" in Droppr"

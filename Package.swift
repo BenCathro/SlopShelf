@@ -32,6 +32,8 @@ let package = Package(
         .target(name: "SlopWire", path: "Sources/SlopWire"),
         // What a brain is written with. Also copied into the app and compiled into personal tools.
         .target(name: "SlopKit", dependencies: ["SlopWire"], path: "Sources/SlopKit"),
+        // Lets a built-in tool's existing logic run inside a brain
+        .target(name: "BrainBridge", dependencies: ["ShelfCore", "SlopKit"], path: "Sources/BrainBridge"),
         .target(
             name: "ShelfBrains",
             dependencies: ["ShelfCore", "ShelfUI", "SlopWire"],
@@ -39,17 +41,17 @@ let package = Package(
         ),
         .target(
             name: "VidRippaTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "SlopKit", "BrainBridge"],
             path: "Sources/Tools/VidRippa"
         ),
         .target(
             name: "DropZoneTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "SlopKit"],
             path: "Sources/Tools/DropZone"
         ),
         .target(
             name: "ShortcutsPickerTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "SlopKit", "BrainBridge"],
             path: "Sources/Tools/ShortcutsPicker"
         ),
         .target(
@@ -59,7 +61,7 @@ let package = Package(
         ),
         .target(
             name: "AppCleanseTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "SlopKit", "BrainBridge"],
             path: "Sources/Tools/AppCleanse"
         ),
         .target(

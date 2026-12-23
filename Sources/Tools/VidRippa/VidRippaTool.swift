@@ -156,21 +156,23 @@ public final class VidRippaTool: ShelfTool {
     private let setupProgress = SetupProgressModel()
     private var setupWindow: NSWindow?
 
+    public static let toolManifest = ShelfToolManifest(
+        id: "vidrippa",
+        name: "VidRippr",
+        tagline: "Download best-quality videos ready for Resolve, FCP & Premiere",
+        details: "Downloads the highest-quality video & audio streams and remuxes or hardware-encodes to 10-bit H.265 only when needed by your chosen editor and Apple Silicon decoders. Downloads yt-dlp, deno, and ffmpeg (~150 MB) on first use.",
+        symbol: "arrow.down.circle",
+        category: .media,
+        accent: .red,
+        maturity: .beta,
+        preferredSize: .standard,
+        inPicker: true,
+        defaultEnabled: false,
+        defaultPinned: true
+    )
+
     public init() {
-        super.init(manifest: ShelfToolManifest(
-            id: "vidrippa",
-            name: "VidRippr",
-            tagline: "Download best-quality videos ready for Resolve, FCP & Premiere",
-            details: "Downloads the highest-quality video & audio streams and remuxes or hardware-encodes to 10-bit H.265 only when needed by your chosen editor and Apple Silicon decoders. Downloads yt-dlp, deno, and ffmpeg (~150 MB) on first use.",
-            symbol: "arrow.down.circle",
-            category: .media,
-            accent: .red,
-            maturity: .beta,
-            preferredSize: .standard,
-            inPicker: true,
-            defaultEnabled: false,
-            defaultPinned: true
-        ))
+        super.init(manifest: Self.toolManifest)
 
         urlSub = form.$url
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
@@ -182,16 +184,15 @@ public final class VidRippaTool: ShelfTool {
 
     // MARK: ShelfTool Overrides
 
-    public override var permissionRequirements: [ShelfPermissionRequirement] {
-        [
-            ShelfPermissionRequirement(
-                kind: .filesAndFolders,
-                reason: "Saves downloaded and converted videos directly into protected folders like Downloads, Desktop, or Documents.",
-                withoutPermission: "Can still inspect links and save videos to unprotected locations like ~/Movies or external drives.",
-                optional: true
-            )
-        ]
-    }
+    public override var permissionRequirements: [ShelfPermissionRequirement] { Self.permissions }
+    public static let permissions: [ShelfPermissionRequirement] = [
+        ShelfPermissionRequirement(
+            kind: .filesAndFolders,
+            reason: "Saves downloaded and converted videos directly into protected folders like Downloads, Desktop, or Documents.",
+            withoutPermission: "Can still inspect links and save videos to unprotected locations like ~/Movies or external drives.",
+            optional: true
+        )
+    ]
 
     public override func makeIconView(size: CGFloat) -> AnyView {
         AnyView(VidRipprIconView(size: size))
@@ -241,7 +242,8 @@ public final class VidRippaTool: ShelfTool {
         refreshBadges()
     }
 
-    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
+    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch { Self.match(input) }
+    public static func match(_ input: ShelfInput) -> ShelfInputMatch {
         switch input {
         case .webURL(let url):
             let host = url.host?.lowercased() ?? ""

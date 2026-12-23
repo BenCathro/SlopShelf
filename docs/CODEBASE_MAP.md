@@ -23,6 +23,8 @@
 | `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager` |
 | `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools run as a second copy of the app, `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
 | `Sources/Tools/Slopper/SlopprHandover.swift` | The simpler Sloppr. **Trial app only for now** |
+| `Sources/BrainBridge/ToolBrain.swift` | Runs a built-in tool's existing logic inside a brain: `ToolBrain` describes its screen, `BrainHost` stands in for the shelf |
+| `Sources/Tools/DropZone/DropprBrain.swift` | Droppr as a brain (trial). `DropZoneTool.swift` is the everyday version |
 | `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
@@ -82,6 +84,7 @@ All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSaf
 | Permissions | `Permissions` | Centralized permission states, guidance, declarations |
 | Data safety, reloads, bridge access, updater swap | `ShelfSafetyTests` | Bin/snapshot on remove, publish & restore; running tools survive refreshes; bridge limited to the tool page; Cancel then Run; update rollback; display switching |
 | Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
+| Droppr brain | `DropprBrainTests` | Real brain, own settings. `BrainTestCase` is the shared base |
 | Brains and simpler Sloppr | `BrainTool\|SlopprHandover` | Crash, freeze, sleep, live reload, speed, drafts; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |

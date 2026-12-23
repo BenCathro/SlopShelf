@@ -239,6 +239,21 @@ public protocol ShelfHostContext: AnyObject {
     /// As `confirmModal` / `alertModal`, but the shelf stays open behind the dialog, so its content isn't destroyed.
     func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
     func alertModalKeepingShelfOpen(title: String, message: String)
+    /// These two let a tool ask from outside the shelf's own program, where the answer can't come back at once.
+    func confirm(title: String, message: String, confirmTitle: String, cancelTitle: String) async -> Bool
+    /// `nil` means the tool should show its own file window.
+    func choose(_ request: ShelfFileRequest) async -> [URL]?
+}
+
+public struct ShelfFileRequest: Sendable {
+    public enum Kind: String, Sendable { case files, folder, app }
+    public let kind: Kind
+    public let button: String
+    public let message: String?
+    public let startIn: URL?
+    public init(_ kind: Kind, button: String, message: String? = nil, startIn: URL? = nil) {
+        self.kind = kind; self.button = button; self.message = message; self.startIn = startIn
+    }
 }
 
 public extension ShelfHostContext {
@@ -246,6 +261,10 @@ public extension ShelfHostContext {
     func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool {
         confirmModal(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle)
     }
+    func confirm(title: String, message: String, confirmTitle: String, cancelTitle: String) async -> Bool {
+        confirmModal(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle)
+    }
+    func choose(_ request: ShelfFileRequest) async -> [URL]? { nil }
     func alertModalKeepingShelfOpen(title: String, message: String) { alertModal(title: title, message: message) }
     var catalogSummaries: [ShelfToolSummary] { [] }
     var storeToolIDs: Set<String> { [] }
@@ -351,6 +370,9 @@ open class ShelfTool: ObservableObject, Identifiable {
 
     /// Called when the shelf closes while this tool was active.
     open func closed() {}
+
+    /// Called when another tool or pane replaces this one while the shelf stays open.
+    open func hidden() {}
 
     /// Called when the user enables this tool (or at launch if enabled).
     open func didEnable() {}

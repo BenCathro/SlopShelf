@@ -8,8 +8,17 @@ import UniformTypeIdentifiers
 /// The whole tool: its screen, plus the shelf's own notes when the brain is starting, stuck or broken.
 struct BrainToolView: View {
     @ObservedObject var tool: BrainTool
+    @State private var targeted = false
 
     var body: some View {
+        if tool.takesFiles {
+            screen.environment(\.filesOverTool, targeted).onDrop(of: [.fileURL], isTargeted: $targeted) { drop($0, on: tool) }
+        } else {
+            screen
+        }
+    }
+
+    private var screen: some View {
         VStack(spacing: 10) {
             switch tool.status {
             case .notResponding:
@@ -41,10 +50,30 @@ struct BrainToolView: View {
     private var restart: some View { ShelfCapsuleButton("Restart") { tool.restart() } }
 }
 
+private struct FilesOverTool: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+    /// True while files are being dragged over the tool, so its drop area can light up.
+    var filesOverTool: Bool { get { self[FilesOverTool.self] } set { self[FilesOverTool.self] = newValue } }
+}
+
+@MainActor private func drop(_ providers: [NSItemProvider], on tool: BrainTool) -> Bool {
+    Task { @MainActor in
+        var urls: [URL] = []
+        for p in providers where p.canLoadObject(ofClass: URL.self) {
+            let url: URL? = await withCheckedContinuation { c in _ = p.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }
+            if let url { urls.append(url) }
+        }
+        if !urls.isEmpty { _ = tool.handle(.files(urls)) }
+    }
+    return true
+}
+
 /// Draws one node and everything inside it, using the shelf's own controls.
 struct BrainNodeView: View {
     let node: SlopNode
     let tool: BrainTool
+    @Environment(\.filesOverTool) private var filesOver
+    @Environment(\.multilineTextAlignment) private var multiline
 
     var body: some View {
         decorated.disabled(node.disabled == true).opacity(node.disabled == true ? 0.5 : 1)
@@ -62,6 +91,7 @@ struct BrainNodeView: View {
     @ViewBuilder private var decorated: some View {
         let base = tappable
             .frame(width: node.width.map { CGFloat($0) })
+            .frame(maxWidth: node.fill == true ? .infinity : nil, alignment: Alignment(horizontal: alignment, vertical: .center))
             .overlay {
                 if let files = node.files, node.kind != "text" {
                     ShelfFileDragSource(
@@ -70,6 +100,9 @@ struct BrainNodeView: View {
                         onFinished: { tool.dragEnded(node.id, accepted: $0) }
                     )
                 }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let name = node.remove { BrainRemoveButton(name: name) { tool.event(node.id, "remove") } }
             }
         if let items = node.menu {
             base.help(node.help ?? "").contextMenu { BrainMenuItems(items: items, tool: tool) }
@@ -92,14 +125,18 @@ struct BrainNodeView: View {
         // Layout
         case "column":
             VStack(alignment: alignment, spacing: node.spacing ?? 10) { kids }
+                .multilineTextAlignment(alignment == .leading ? .leading : alignment == .trailing ? .trailing : .center)
                 .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
         case "row":
             HStack(spacing: node.spacing ?? 8) { kids }
         case "card":
             VStack(alignment: alignment, spacing: node.spacing ?? 8) { kids }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+                .padding(.horizontal, node.style == "compact" ? 9 : 12).padding(.vertical, node.style == "compact" ? 6 : 10)
                 .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
-                .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(ShelfTheme.cardFill))
+                .background(RoundedRectangle(cornerRadius: node.style == "compact" ? 10 : ShelfTheme.cardRadius, style: .continuous)
+                    .fill(node.on == true && filesOver ? Color.blue.opacity(0.14) : tint.map { $0.opacity(0.18) } ?? ShelfTheme.cardFill))
+                .overlay(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous)
+                    .stroke(node.on == true && filesOver ? Color.blue.opacity(0.7) : .clear, lineWidth: 1.2))
         case "grid":
             LazyVGrid(columns: [GridItem(.adaptive(minimum: node.min ?? 94), spacing: node.spacing ?? 8)], spacing: node.spacing ?? 8) { kids }
         case "tile":
@@ -118,26 +155,75 @@ struct BrainNodeView: View {
         case "symbol":
             Image(systemName: node.symbol ?? "questionmark").font(.system(size: node.size ?? 14, weight: .semibold)).foregroundColor(tint ?? .white)
         case "banner":
-            if node.live == true { ShelfBanner(node.text ?? "", style: bannerStyle, onDismiss: tap) } else { ShelfBanner(node.text ?? "", style: bannerStyle) }
+            ShelfBanner(
+                node.text ?? "", style: bannerStyle, symbol: node.symbol, monospaced: node.mono == true, lineLimit: node.lines,
+                dismissLabel: node.style == "error" ? "Dismiss error" : "Dismiss notice",
+                onDismiss: node.live == true ? tap : nil,
+                trailing: { kids },
+                footer: {
+                    if node.report == true {
+                        Button { tool.event(node.id, "report") } label: {
+                            Label("Report this error on GitHub", systemImage: "ladybug").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain).padding(.leading, 20)
+                    }
+                }
+            )
+        case "permission":
+            if let kind = ShelfPermissionKind(rawValue: node.symbol ?? "") {
+                ShelfPermissionCallout(
+                    kind: kind, toolName: tool.manifest.name, why: node.text ?? "", optional: node.on == true, style: bannerStyle,
+                    retryTitle: node.detail, onRetry: tap, onDismiss: { tool.event(node.id, "dismiss") }
+                )
+            }
+        case "tag":
+            HStack(spacing: 3) {
+                if let s = node.symbol { Image(systemName: s) }
+                Text(node.text ?? "")
+            }
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(tint ?? .white)
+            .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+            .background(Capsule().fill((tint ?? .white).opacity(0.2)))
+            .fixedSize()
+        case "status":
+            if let badge = BrainTool.badge(SlopBadge(kind: node.style ?? "", text: node.text, value: node.value)) { ShelfBadgeView(badge: badge).frame(width: 18) }
+        case "toolicon": tool.makeIconView(size: node.size ?? 28)
         case "progress":
-            if let v = node.value { ProgressView(value: min(max(v, 0), 1)).tint(tint ?? .blue) } else { ProgressView().controlSize(.small) }
+            if let v = node.value { ProgressView(value: min(max(v, 0), 1)).tint(tint ?? .blue) }
+            else if node.style == "bar" { ProgressView().progressViewStyle(.linear) }
+            else { ProgressView().controlSize(.small) }
         case "dial": BrainDial(node: node, tint: tint ?? .blue)
         case "clock":
             TimelineView(.periodic(from: Date(timeIntervalSince1970: node.until ?? node.from ?? 0), by: 1)) { t in
                 Text(clockText(node, at: t.date)).font(.system(size: node.size ?? 20, weight: .semibold)).monospacedDigit()
             }
-        case "picture": BrainPicture(source: node.url ?? "", size: node.size ?? 60)
+        case "picture": BrainPicture(source: node.url ?? "", width: node.width ?? node.size ?? 60, height: node.size ?? 60)
         case "fileicon": ShelfFileThumbnail(path: node.url ?? "", size: node.size ?? 44)
 
         // Controls
-        case "button": ShelfCapsuleButton(node.text ?? "", symbol: node.symbol, tint: tint, action: tap)
+        case "button" where node.style == "plain":
+            Button(action: tap) {
+                Text(node.text ?? "").font(.system(size: node.size ?? 11, weight: .medium)).foregroundColor(tint ?? .secondary).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        case "button": ShelfCapsuleButton(node.text ?? "", symbol: node.symbol, tint: tint, action: tap).keyboardShortcut(node.main == true ? .defaultAction : nil)
+        case "iconbutton" where node.style == "plain":
+            Button(action: tap) {
+                Image(systemName: node.symbol ?? "questionmark").font(.system(size: node.size ?? 11, weight: .semibold)).foregroundColor(tint ?? .secondary)
+                    .frame(width: 22, height: 22).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(node.text ?? "").accessibilityLabel(node.text ?? "")
         case "iconbutton" where node.size != nil:
             ShelfRoundButton(symbol: node.symbol ?? "questionmark", name: node.text ?? "", tint: tint, size: node.size ?? 32, action: tap)
+                .keyboardShortcut(node.main == true ? .defaultAction : nil)
         case "pills":
             HStack(spacing: 5) {
                 ForEach(node.children ?? []) { o in
                     Button { tool.event(o.id, "tap") } label: {
-                        Text(o.text ?? "").font(.system(size: 10.5, weight: o.on == true ? .semibold : .medium)).lineLimit(1).fixedSize()
+                        HStack(spacing: 4) {
+                            if let s = o.symbol { Image(systemName: s).font(.system(size: 9)).foregroundColor(.yellow) }
+                            Text(o.text ?? "").lineLimit(1).fixedSize()
+                        }
+                            .font(.system(size: 10.5, weight: o.on == true ? .semibold : .medium))
                             .foregroundColor(o.on == true ? .white : .secondary)
                             .padding(.horizontal, 8).frame(height: 20)
                             .background(Capsule().fill(Color.white.opacity(o.on == true ? 0.16 : 0.05)))
@@ -150,6 +236,7 @@ struct BrainNodeView: View {
         case "textbox": BrainTextBox(node: node, tool: tool)
         case "slider": BrainSlider(node: node, tool: tool)
         case "toggle": BrainToggle(node: node, tool: tool)
+        case "choice" where node.style == "columns": BrainColumnMenu(node: node, tool: tool)
         case "choice":
             ShelfCapsuleMenu(title: node.text ?? "", name: node.detail ?? "") { BrainMenuItems(items: node.children ?? [], tool: tool) }
         case "droparea": BrainDropArea(node: node, tool: tool) { kids }
@@ -181,17 +268,19 @@ struct BrainNodeView: View {
         let font: Font
         switch node.style {
         case "title": font = .system(size: node.size ?? 14, weight: .semibold)
-        case "caption": font = .system(size: node.size ?? 11)
+        case "caption": font = .system(size: node.size ?? 11, weight: node.bold == true ? .semibold : .regular)
         case "number": font = .system(size: node.size ?? 12, weight: .medium).monospacedDigit()
         case "mono": font = .system(size: node.size ?? 11, design: .monospaced)
-        default: font = .system(size: node.size ?? 12.5)
+        default: font = .system(size: node.size ?? 12.5, weight: node.bold == true ? .semibold : .regular)
         }
         return t.font(font)
             .foregroundColor(tint ?? (caption ? .secondary : .white))
+            .multilineTextAlignment(node.align == "trailing" ? .trailing : node.align == "leading" ? .leading : multiline)
+            .truncationMode(node.cut == "middle" ? .middle : .tail)
             .lineLimit(node.lines ?? (number ? 1 : nil))
             .fixedSize(horizontal: number, vertical: node.lines == nil)
             // Shortened text gets the free space before a Spacer does
-            .layoutPriority(node.lines == nil ? 0 : 1)
+            .layoutPriority(node.lines == nil || node.fill == true ? 0 : 1)
     }
 }
 
@@ -230,6 +319,106 @@ private struct BrainMenuItems: View {
                     if item.on == true { Label(item.text ?? "", systemImage: "checkmark") } else { Text(item.text ?? "") }
                 }
             }
+        }
+    }
+}
+
+private struct BrainRemoveButton: View {
+    let name: String
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        // Watches the whole tile without catching clicks or drags meant for it
+        ZStack(alignment: .topTrailing) {
+            HoverWatcher { hovering = $0 }
+            Button(action: action) {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundColor(.white.opacity(0.85))
+                    .background(Circle().fill(Color.black.opacity(0.6)))
+            }
+            .buttonStyle(.plain).padding(3).help(name).accessibilityLabel(name)
+            .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
+        }
+    }
+}
+
+private struct HoverWatcher: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Watcher { let w = Watcher(); w.changed = changed; return w }
+    func updateNSView(_ v: Watcher, context: Context) { v.changed = changed }
+    final class Watcher: NSView {
+        var changed: (Bool) -> Void = { _ in }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseEntered(with event: NSEvent) { changed(true) }
+        override func mouseExited(with event: NSEvent) { changed(false) }
+    }
+}
+
+/// A drop-down whose options line up in columns, which SwiftUI menus can't do.
+private struct BrainColumnMenu: View {
+    let node: SlopNode
+    let tool: BrainTool
+    @StateObject private var menu = Controller()
+
+    var body: some View {
+        Button { menu.show(node.children ?? []) { tool.event($0, "tap") } } label: { ShelfCapsuleLabel(title: node.text ?? "") }
+            .buttonStyle(.plain)
+            .background(Anchor(view: menu.anchor))
+            .fixedSize()
+            .help(node.detail ?? "")
+            .accessibilityLabel("\(node.detail ?? ""): \(node.text ?? "")")
+    }
+
+    private struct Anchor: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ v: NSView, context: Context) {}
+    }
+
+    @MainActor final class Controller: NSObject, ObservableObject {
+        let anchor = NSView()
+        private var pick: (String) -> Void = { _ in }
+
+        func show(_ all: [SlopNode], pick: @escaping (String) -> Void) {
+            self.pick = pick
+            let chosen = all.filter { $0.on == true }, menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.appearance = NSAppearance(named: .darkAqua)
+            let style = columns(all.map { $0.cells ?? [] })
+            for (i, o) in (chosen + all.filter { $0.on != true }).enumerated() {
+                let selected = o.on == true
+                let item = NSMenuItem(title: o.text ?? "", action: #selector(picked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = o.id
+                item.state = selected ? .on : .off
+                item.attributedTitle = NSAttributedString(string: (o.cells ?? []).joined(separator: "\t"), attributes: [.font: font(selected), .paragraphStyle: style])
+                item.setAccessibilityLabel((o.text ?? "") + (selected ? ", selected" : ""))
+                menu.addItem(item)
+                if i == 0, !chosen.isEmpty, all.count > 1 { menu.addItem(.separator()) }
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY + 4 : -4), in: anchor)
+        }
+
+        @objc private func picked(_ item: NSMenuItem) { if let id = item.representedObject as? String { pick(id) } }
+        private func font(_ selected: Bool) -> NSFont { .monospacedDigitSystemFont(ofSize: 13, weight: selected ? .bold : .regular) }
+
+        /// Columns that are all numbers line up on the right.
+        private func columns(_ rows: [[String]]) -> NSParagraphStyle {
+            var x: CGFloat = 0, stops: [NSTextTab] = []
+            for c in 0..<(rows.map(\.count).min() ?? 0) {
+                let cells = rows.map { $0[c] }
+                let w = cells.map { ceil(($0 as NSString).size(withAttributes: [.font: font(true)]).width) }.max() ?? 0
+                let right = cells.contains { $0.first?.isNumber == true || $0.hasPrefix("~") }
+                if c > 0 { stops.append(NSTextTab(textAlignment: right ? .right : .left, location: right ? x + w : x)) }
+                x += w + (w > 0 ? 16 : 1)
+            }
+            let p = NSMutableParagraphStyle()
+            p.tabStops = stops
+            return p
         }
     }
 }
@@ -338,7 +527,8 @@ private struct BrainEqualiser: View {
 
 private struct BrainPicture: View {
     let source: String
-    let size: CGFloat
+    let width: CGFloat
+    let height: CGFloat
     var body: some View {
         Group {
             if source.hasPrefix("/"), let image = NSImage(contentsOfFile: source) {
@@ -349,8 +539,8 @@ private struct BrainPicture: View {
                 }
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.16, style: .continuous))
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: height * 0.16, style: .continuous))
     }
 }
 
@@ -376,16 +566,30 @@ private struct BrainTextBox: View {
     @State private var echo = EchoFilter<String>()
 
     var body: some View {
-        TextField("", text: Binding(get: { text }, set: { new in
-            guard new != text else { return }
-            text = new
-            echo.didSend(new)
-            tool.event(node.id, "change") { $0.text = new }
-        }), prompt: Text(node.detail ?? "").foregroundColor(.gray))
+        HStack(spacing: 6) {
+            if let s = node.symbol { Image(systemName: s).font(.system(size: 11.5, weight: .medium)).foregroundColor(.secondary) }
+            field
+            if node.symbol != nil, !text.isEmpty {
+                Button { change("") } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11.5)).foregroundColor(.secondary) }
+                    .buttonStyle(.plain).help("Clear").accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 12).frame(height: node.size ?? 30)
+        .shelfGlass(Capsule())
+    }
+
+    private func change(_ new: String) {
+        guard new != text else { return }
+        text = new
+        echo.didSend(new)
+        tool.event(node.id, "change") { $0.text = new }
+    }
+
+    private var field: some View {
+        TextField("", text: Binding(get: { text }, set: change), prompt: Text(node.detail ?? "").foregroundColor(.gray))
             .textFieldStyle(.plain)
             .font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 12).frame(height: 30)
-            .shelfGlass(Capsule())
+            .multilineTextAlignment(node.align == "centre" ? .center : .leading)
             .accessibilityLabel(node.detail ?? "")
             .onSubmit { tool.event(node.id, "submit") }
             .onAppear { text = node.text ?? "" }
@@ -439,11 +643,16 @@ private struct BrainDropArea<Content: View>: View {
     let node: SlopNode
     let tool: BrainTool
     @ViewBuilder let content: () -> Content
-    @State private var targeted = false
+    @Environment(\.filesOverTool) private var targeted
 
     var body: some View {
+        let colour = brainColour(node.tint) ?? .blue
         VStack(spacing: 8) {
-            Image(systemName: node.symbol ?? "tray.and.arrow.down").font(.system(size: 22, weight: .semibold)).foregroundColor(.secondary)
+            if let symbol = node.symbol {
+                Image(systemName: symbol).font(.system(size: 22, weight: .semibold)).foregroundColor(.secondary)
+            } else {
+                tool.makeIconView(size: 28)
+            }
             Text(targeted ? "Release to add" : node.text ?? "").font(.system(size: 13, weight: .semibold))
             if let detail = node.detail, !detail.isEmpty {
                 Text(detail).font(.system(size: 11)).foregroundColor(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -452,23 +661,8 @@ private struct BrainDropArea<Content: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(targeted ? Color.blue.opacity(0.16) : ShelfTheme.cardFill))
+        .background(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous).fill(targeted ? colour.opacity(0.16) : ShelfTheme.cardFill))
         .overlay(RoundedRectangle(cornerRadius: ShelfTheme.cardRadius, style: .continuous)
-            .strokeBorder(targeted ? Color.blue.opacity(0.8) : Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
-        .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
-            Task { @MainActor in
-                var urls: [URL] = []
-                for p in providers { if let url = await fileURL(p) { urls.append(url) } }
-                if !urls.isEmpty { _ = tool.handle(.files(urls)) }
-            }
-            return true
-        }
-    }
-
-    private func fileURL(_ p: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { c in
-            if !p.canLoadObject(ofClass: URL.self) { c.resume(returning: nil); return }
-            _ = p.loadObject(ofClass: URL.self) { url, _ in c.resume(returning: url) }
-        }
+            .strokeBorder(targeted ? colour.opacity(0.8) : Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
     }
 }

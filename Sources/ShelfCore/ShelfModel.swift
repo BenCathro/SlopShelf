@@ -19,9 +19,12 @@ public final class ShelfModel: ObservableObject {
             if !selectedToolID.isEmpty {
                 UserDefaults.standard.set(selectedToolID, forKey: "shelf.lastSelectedToolID")
             }
+            if oldValue != selectedToolID { allTools.first { $0.id == oldValue }?.hidden() }
         }
     }
-    @Published public var activeSystemPane: ShelfSystemPane? = nil
+    @Published public var activeSystemPane: ShelfSystemPane? = nil {
+        didSet { if activeSystemPane != nil { activeTool?.hidden() } }
+    }
     @Published public var toolPickerOpen = false
     @Published public var pinned = false
     /// Direction of the last tool-settings swipe (+1 forward / -1 backward) for horizontal card transitions.

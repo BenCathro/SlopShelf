@@ -33,6 +33,31 @@ public struct UI {
     public func width(_ w: Double) -> UI { with { $0.width = w } }
     /// Shortens long text with "…" after this many lines.
     public func lines(_ n: Int) -> UI { with { $0.lines = n } }
+    public func bold(_ b: Bool = true) -> UI { with { $0.bold = b ? true : nil } }
+    /// Fixed-width letters.
+    public func mono() -> UI { with { $0.mono = true } }
+    /// Takes up all the free width. In a `Row`, several of these share it equally.
+    public func fill(_ align: SideAlign = .leading) -> UI { with { $0.fill = true; $0.align = align.rawValue } }
+    /// Shortens in the middle, which suits file names.
+    public func cutMiddle() -> UI { with { $0.cut = "middle" } }
+    /// Return presses this button.
+    public func returnKey() -> UI { with { $0.main = true } }
+    /// Keyboard shortcut (⌘ and this letter) for a menu bar item.
+    public func shortcut(_ letter: String) -> UI { with { $0.shortcut = letter } }
+    /// Shows a small remove button on a tile while the pointer is over it.
+    public func onRemove(_ name: String, _ action: @escaping () -> Void) -> UI {
+        with { $0.remove = name }.handling { if $0.name == "remove" { action() } }
+    }
+    /// On an error banner: offers to report it.
+    public func onReport(_ action: @escaping () -> Void) -> UI {
+        with { $0.report = true }.handling { if $0.name == "report" { action() } }
+    }
+    /// Plain words instead of a capsule.
+    public func plain() -> UI { with { $0.style = "plain" } }
+    /// A smaller card, for rows in a list.
+    public func compact() -> UI { with { $0.style = "compact" } }
+    /// A card that lights up while files are dragged over the tool.
+    public func highlightsDrops() -> UI { with { $0.on = true } }
     /// Makes a tile, card, row or picture clickable.
     public func onTap(_ action: @escaping () -> Void) -> UI { handling { if $0.name == "tap" { action() } } }
     /// Right-click menu.
@@ -107,13 +132,29 @@ public func Divider() -> UI { UI("divider") }
 
 public func Text(_ t: String) -> UI { UI("text") { $0.text = t } }
 public func Symbol(_ name: String) -> UI { UI("symbol") { $0.symbol = name } }
-public func Banner(_ t: String, tone: BannerTone = .info, onDismiss: (() -> Void)? = nil) -> UI {
-    let u = UI("banner") { $0.text = t; $0.style = tone.rawValue }
-    return onDismiss.map { f in u.handling { _ in f() } } ?? u
+/// Anything in the final braces goes beside the text.
+public func Banner(_ t: String, tone: BannerTone = .info, symbol: String? = nil, onDismiss: (() -> Void)? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
+    let u = box("banner", nil, nil, c()).with { $0.text = t; $0.style = tone.rawValue; $0.symbol = symbol }
+    return onDismiss.map { f in u.handling { if $0.name == "tap" { f() } } } ?? u
 }
+/// Asks for a macOS permission such as "fullDiskAccess" or "appManagement", with the button that opens the right setting.
+public func Permission(_ kind: String, why: String, optional: Bool, tone: BannerTone = .warning, retry: String, onRetry: @escaping () -> Void, onDismiss: @escaping () -> Void) -> UI {
+    UI("permission") { $0.symbol = kind; $0.text = why; $0.on = optional; $0.style = tone.rawValue; $0.detail = retry }.handling {
+        if $0.name == "tap" { onRetry() }
+        if $0.name == "dismiss" { onDismiss() }
+    }
+}
+/// A small coloured label.
+public func Tag(_ t: String, symbol: String? = nil) -> UI { UI("tag") { $0.text = t; $0.symbol = symbol } }
+/// The same sign the closed shelf shows.
+public func Status(_ badge: SlopBadge) -> UI { UI("status") { $0.style = badge.kind; $0.text = badge.text; $0.value = badge.value } }
+/// This tool's own icon.
+public func ToolIcon() -> UI { UI("toolicon") }
 public enum BannerTone: String { case info, success, warning, error }
 /// `nil` shows a spinner instead of a bar.
 public func Progress(_ fraction: Double?) -> UI { UI("progress") { $0.value = fraction } }
+/// Like `Progress`, but a moving bar when the amount isn't known.
+public func ProgressBar(_ fraction: Double?) -> UI { UI("progress") { $0.value = fraction; $0.style = "bar" } }
 /// A round dial, from 0 to 1, with text in the middle.
 public func Dial(_ fraction: Double, _ text: String) -> UI { UI("dial") { $0.value = fraction; $0.text = text } }
 /// A dial that counts down smoothly by itself.
@@ -142,6 +183,10 @@ public func TextBox(_ prompt: String, _ text: String, onSubmit: (() -> Void)? = 
         if $0.name == "submit" { onSubmit?() }
     }
 }
+/// A `TextBox` with a magnifying glass and a clear button.
+public func SearchBox(_ prompt: String, _ text: String, onChange: @escaping (String) -> Void) -> UI {
+    TextBox(prompt, text, onChange: onChange).with { $0.symbol = "magnifyingglass" }
+}
 public func Toggle(_ title: String, _ on: Bool, onChange: @escaping (Bool) -> Void) -> UI {
     UI("toggle") { $0.text = title; $0.on = on }.handling { onChange($0.on ?? false) }
 }
@@ -153,6 +198,18 @@ public func Slider(_ value: Double, in range: ClosedRange<Double>, step: Double?
 public func Choice(_ name: String, _ options: [String], selected: String, onChange: @escaping (String) -> Void) -> UI {
     var u = UI("choice") { $0.text = selected; $0.detail = name }
     u.children = options.map { o in Button(o) { onChange(o) }.with { $0.on = o == selected } }
+    return u
+}
+/// A drop-down list whose options line up in columns. `id` is what `onChange` receives.
+public func ColumnChoice(_ name: String, title: String, _ options: [(id: String, label: String, cells: [String])], selected: String?, onChange: @escaping (String) -> Void) -> UI {
+    var u = UI("choice") { $0.text = title; $0.detail = name; $0.style = "columns" }
+    u.children = options.map { o in Button(o.label) { onChange(o.id) }.with { $0.on = o.id == selected; $0.cells = o.cells } }
+    return u
+}
+/// Like `Pills`, but each option can have a symbol and a name that isn't its identity.
+public func Pills(_ options: [(id: String, name: String, symbol: String?)], selected: String, onChange: @escaping (String) -> Void) -> UI {
+    var u = UI("pills")
+    u.children = options.map { o in Button(o.name, symbol: o.symbol) { onChange(o.id) }.with { $0.on = o.id == selected } }
     return u
 }
 /// A row of small options, for switching between a few views.
@@ -168,8 +225,8 @@ public func PlaybackBar(position: Double, at: Date, duration: Double, playing: B
 }
 /// Little moving bars that show sound is playing.
 public func Equaliser(playing: Bool) -> UI { UI("equaliser") { $0.on = playing } }
-/// An area that highlights when files are dragged over it.
-public func DropArea(_ title: String, detail: String = "", symbol: String = "tray.and.arrow.down", @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
+/// An area that highlights when files are dragged over it. It shows the tool's icon unless you name a symbol.
+public func DropArea(_ title: String, detail: String = "", symbol: String? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
     box("droparea", nil, nil, c()).with { $0.text = title; $0.detail = detail; $0.symbol = symbol }
 }
 /// A labelled row for the Settings screen.

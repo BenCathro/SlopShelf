@@ -1,7 +1,10 @@
 import AppKit
+import DropZoneTool
 import ShelfBrains
 import ShelfCore
+import ShelfUI
 import SlopKit
+import SwiftUI
 import YTMusicTool
 
 /// Built-in tools whose work runs in a second copy of this same program, started with `--brain <id>`.
@@ -9,25 +12,41 @@ import YTMusicTool
 @MainActor
 enum BuiltInBrain {
     static let playr = tool(YTMusicTool.toolManifest)
+    static let droppr = tool(DropZoneTool.toolManifest, permissions: DropZoneTool.permissions, match: DropZoneTool.match) { AnyView(DropprIconView(size: $0)) }
 
-    static func tool(_ manifest: ShelfToolManifest) -> BrainTool {
+    static func tool(
+        _ manifest: ShelfToolManifest, permissions: [ShelfPermissionRequirement] = [],
+        match: ((ShelfInput) -> ShelfInputMatch)? = nil, icon: ((CGFloat) -> AnyView)? = nil
+    ) -> BrainTool {
         BrainTool(
-            manifest: manifest,
+            // Everything being tried out starts switched on
+            manifest: ShelfConfig.isTrial ? manifest.enabledByDefault : manifest,
             source: .program(Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]), args: ["--brain", manifest.id]),
-            dataFolder: ShelfPaths.support.appendingPathComponent("ToolData/\(manifest.id)", isDirectory: true)
+            dataFolder: ShelfPaths.support.appendingPathComponent("ToolData/\(manifest.id)", isDirectory: true),
+            icon: icon, permissions: permissions, match: match
         )
     }
 
     static func run(_ id: String) -> Never {
         ShelfLogger.shared.sendToStderrOnly()
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        AppDelegate.installEditMenu()
         switch id {
-        case YTMusicTool.toolManifest.id: PlayrBrain.startBrain()
-        default: exit(2)
+        case YTMusicTool.toolManifest.id:
+            // Playr has a window of its own, so it needs the full app machinery
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            AppDelegate.installEditMenu()
+            PlayrBrain.startBrain()
+            app.run()
+        case DropZoneTool.toolManifest.id: DropprBrain.main()
+        default: break
         }
-        app.run()
-        exit(0)
+        exit(2)
+    }
+}
+
+private extension ShelfToolManifest {
+    var enabledByDefault: ShelfToolManifest {
+        ShelfToolManifest(id: id, name: name, tagline: tagline, details: details, symbol: symbol, category: category, accent: accent, maturity: maturity,
+                          preferredSize: preferredSize, inPicker: inPicker, defaultEnabled: true, defaultPinned: defaultPinned, version: version)
     }
 }

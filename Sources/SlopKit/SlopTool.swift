@@ -22,11 +22,21 @@ public protocol SlopTool: AnyObject {
     /// True while quitting would lose work, so the shelf asks first.
     var askBeforeQuitting: Bool { get }
 
+    /// True while the shelf shouldn't close just because the pointer moved away, such as when something is half filled in.
+    var staysOpen: Bool { get }
+    /// Updates waiting for something this tool uses.
+    var update: SlopUpdate? { get }
+
     func started()
     func opened()
     func closed()
     func dropped(files: [String])
     func dropped(text: String)
+    /// The user clicked this tool's notification. Any files it was set to reveal have been shown.
+    func badgeClicked()
+    /// Look for updates quietly, then set `update`.
+    func checkForUpdate()
+    func installUpdate()
     /// The user is quitting or switching the tool off: stop work and tidy up.
     func stopping()
 }
@@ -41,6 +51,11 @@ public extension SlopTool {
     var menuBar: [UI] { [] }
     var menuBarTitle: String? { nil }
     var askBeforeQuitting: Bool { false }
+    var staysOpen: Bool { false }
+    var update: SlopUpdate? { nil }
+    func badgeClicked() {}
+    func checkForUpdate() {}
+    func installUpdate() {}
     func started() {}
     func opened() {}
     func closed() {}
@@ -63,7 +78,23 @@ public extension SlopTool {
         set { SlopRuntime.shared.busy = newValue }
     }
     func notify(_ message: String, failed: Bool = false) {
-        send("notify") { $0.text = message; $0.badge = SlopBadge(kind: failed ? "failed" : "done") }
+        notify(message, badge: SlopBadge(kind: failed ? "failed" : "done"))
+    }
+    /// Shown only while the shelf is closed. Clicking it shows `reveal` in Finder, or opens this tool if there is nothing to reveal.
+    func notify(_ message: String, badge: SlopBadge, reveal: [String] = []) {
+        send("notify") { $0.text = message; $0.badge = badge; $0.files = reveal.isEmpty ? nil : reveal }
+    }
+    /// While true the shelf can't close by itself. Let go as soon as you can.
+    func holdOpen(_ held: Bool) { send("hold") { $0.on = held } }
+    /// Opens the shelf at this tool, or at its settings.
+    func showTool() { act("show") }
+    func showSettings() { act("settings") }
+    /// Opens Slop Shelf's report form with these details filled in.
+    func feedback(_ title: String, _ detail: String) {
+        send("act") { $0.name = "feedback"; $0.text = title; $0.detail = detail }
+    }
+    func alert(_ title: String, _ detail: String) {
+        send("act") { $0.name = "alert"; $0.text = title; $0.detail = detail }
     }
     func log(_ message: String) { send("log") { $0.text = message } }
     func open(_ pathOrLink: String) { act("open", text: pathOrLink) }
@@ -74,7 +105,11 @@ public extension SlopTool {
     func closeShelf() { act("close") }
 
     func chooseFiles() async -> [String] { await SlopRuntime.shared.ask("files").files ?? [] }
-    func chooseFolder() async -> String? { await SlopRuntime.shared.ask("folder").files?.first }
+    func chooseFolder() async -> String? { await choose("folder").first }
+    /// `kind` is "files", "file", "folder" or "app". `button` and `message` label the window, which starts in `startIn`.
+    func choose(_ kind: String, button: String? = nil, message: String? = nil, startIn: String? = nil) async -> [String] {
+        await SlopRuntime.shared.ask(kind) { $0.prompt = button; $0.detail = message; $0.text = startIn }.files ?? []
+    }
     func confirm(_ title: String, _ detail: String, button: String) async -> Bool {
         await SlopRuntime.shared.ask("confirm") { $0.text = title; $0.detail = detail; $0.files = [button] }.on ?? false
     }
@@ -203,6 +238,9 @@ final class SlopRuntime {
             if let table = tables.first(where: { $0.rev == m.rev }) { table.actions[m.id ?? ""]?.forEach { $0(m) } }
         case "opened": tool.opened()
         case "closed": tool.closed()
+        case "clicked": tool.badgeClicked()
+        case "checkUpdate": tool.checkForUpdate()
+        case "installUpdate": tool.installUpdate()
         case "drop":
             if let files = m.files { tool.dropped(files: files) }
             if let text = m.text { tool.dropped(text: text) }
@@ -245,6 +283,8 @@ final class SlopRuntime {
         m.menuBar = root(tool.menuBar, "m")?.children
         m.title = tool.menuBarTitle
         m.askToQuit = tool.askBeforeQuitting ? true : nil
+        m.stay = tool.staysOpen ? true : nil
+        m.update = tool.update
         m.links = tool.links.isEmpty ? nil : tool.links
         m.accepts = tool.accepts.map(\.rawValue).sorted()
         let bytes = (try? encoder.encode(m)) ?? Data()

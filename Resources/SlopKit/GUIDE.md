@@ -44,7 +44,7 @@ A tool that doesn't answer for 4 seconds is shown as "not responding".
   `Toggle("Title", on) { }`, `Slider(value, in: 0...1, step:) { }`, `Choice("Name", options, selected:) { }`, `Pills(options, selected:) { }`,
   `PlaybackBar(position:at:duration:playing:) { }`, `DropArea("Drop files here", detail:)`
 - Changes to any of them: `.tint(.blue)`, `.style(.title/.body/.caption/.number/.mono)`, `.size(20)`, `.width(60)`, `.lines(1)`, `.disabled(true)`,
-  `.help("…")`, `.key("…")`, `.onTap { }`, `.menu { Button("…") { } }` (right-click), `.dragsOut([path]) { }`
+  `.bold()`, `.cutMiddle()`, `.help("…")`, `.key("…")`, `.onRemove("…") { }` (a small cross on hover), `.onTap { }`, `.menu { Button("…") { } }` (right-click), `.dragsOut([path]) { }`
 
 Countdowns, stopwatches and playback bars move by themselves, so don't redraw on a timer.
 

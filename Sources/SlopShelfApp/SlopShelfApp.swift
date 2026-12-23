@@ -17,12 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     let dropInManager = DropInToolManager()
     let updater = AppUpdater()
 
-    let vidRippa = VidRippaTool()
-    let dropZone = DropZoneTool()
-    let shortcutsPicker = ShortcutsPickerTool()
-    let ytMusic = YTMusicTool()
-    let appCleanse = AppCleanseTool()
-    let slopper = SlopperTool()
+    lazy var vidRippa = VidRippaTool()
+    lazy var dropZone = DropZoneTool()
+    lazy var shortcutsPicker = ShortcutsPickerTool()
+    lazy var ytMusic = YTMusicTool()
+    lazy var appCleanse = AppCleanseTool()
+    lazy var slopper = SlopperTool()
     let brainTools = BrainToolManager()
     var builtInTools: [ShelfTool] {
         if ShelfConfig.isTrial { return trialTools }
@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
 
     // The separate test app uses the new versions, whose work happens outside the shelf
     lazy var sloppr = SlopprHandoverTool(brains: brainTools)
-    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, sloppr]
+    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, BuiltInBrain.droppr, sloppr]
 
     var notch: NotchController!
     var statusItem: NSStatusItem!

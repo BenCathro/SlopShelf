@@ -8,19 +8,7 @@ import YTMusicTool
 
 /// Runs the trial tools as real, separately compiled brains.
 @MainActor
-final class BrainToolTests: XCTestCase {
-    private var data: URL!
-    private var tools: [BrainTool] = []
-
-    override func setUp() async throws {
-        data = FileManager.default.temporaryDirectory.appendingPathComponent("brains-\(UUID().uuidString)")
-    }
-
-    override func tearDown() async throws {
-        tools.forEach { $0.didDisable() }
-        try? FileManager.default.removeItem(at: data)
-    }
-
+final class BrainToolTests: BrainTestCase {
     private func make(_ name: String, idleSeconds: Double = 60) -> BrainTool {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("trial/\(name)")
@@ -30,33 +18,6 @@ final class BrainToolTests: XCTestCase {
         )
         tools.append(tool)
         return tool
-    }
-
-    private func until(_ what: String, seconds: Double = 30, _ check: () -> Bool) async throws {
-        let end = Date().addingTimeInterval(seconds)
-        while !check() {
-            guard Date() < end else { return XCTFail("Timed out waiting for: \(what)") }
-            try await Task.sleep(nanoseconds: 2_000_000)
-        }
-    }
-
-    private func find(_ tool: BrainTool, _ match: (SlopNode) -> Bool) -> SlopNode? {
-        func search(_ n: SlopNode) -> SlopNode? {
-            if match(n) { return n }
-            for child in n.children ?? [] { if let found = search(child) { return found } }
-            return nil
-        }
-        return tool.main.flatMap(search)
-    }
-    private func button(_ tool: BrainTool, _ title: String) -> SlopNode? { find(tool) { $0.text == title && $0.live == true } }
-    private func press(_ tool: BrainTool, _ title: String) throws { tool.event(try XCTUnwrap(button(tool, title), title).id, "tap") }
-
-    private func memoryMB(_ pid: Int32) -> Double {
-        var info = rusage_info_v4()
-        let ok = withUnsafeMutablePointer(to: &info) { p in
-            p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
-        }
-        return ok == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : -1
     }
 
     func testCrashKeepsShelfAndCountdown() async throws {
@@ -215,19 +176,6 @@ final class BrainToolTests: XCTestCase {
         try await snapshot(playr, "\(path)/playr.png")
     }
 
-    private func snapshot(_ tool: ShelfTool, _ file: String) async throws {
-        _ = NSApplication.shared
-        let view = NSHostingView(rootView: tool.makeView().background(Color.black).environment(\.colorScheme, .dark))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        window.setContentSize(view.fittingSize)
-        try await Task.sleep(nanoseconds: 700_000_000)
-        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
-    }
-
     func testStoppingABrainStopsItsHelpers() async throws {
         try await checkHelpersStop(gently: false)
         try await checkHelpersStop(gently: true)
@@ -256,18 +204,6 @@ final class BrainToolTests: XCTestCase {
         try await until("helper", seconds: 3) { helperRunning(marker) }
         if gently { p.stop(grace: 0.2) } else { p.killNow() }
         try await until("helper gone", seconds: 1) { !helperRunning(marker) }
-    }
-
-    private func helperRunning(_ marker: String) -> Bool { !pids("sleep \(marker)").isEmpty }
-    private func pids(_ command: String) -> [Int32] {
-        var all = [Int32](repeating: 0, count: 8192)
-        let n = proc_listallpids(&all, Int32(all.count * 4))
-        return all.prefix(Int(n)).filter { pid in
-            var size = 4096, bytes = [CChar](repeating: 0, count: 4096), mib = [CTL_KERN, KERN_PROCARGS2, pid]
-            guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return false }
-            let words = bytes[4..<size].split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
-            return words.dropFirst().joined(separator: " ").contains(command)
-        }
     }
 
     /// A tool that starts a stubborn helper through `Process`, as real ones do, and a helper of that helper.
@@ -384,6 +320,20 @@ final class BrainToolTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Tool.swift:1"), error.localizedDescription)
         }
+    }
+
+    /// Pausing a program looks a lot like it ending. Mistaking one for the other used to lock up the shelf.
+    func testPausedProgramNeverBlocksTheShelf() async throws {
+        let ended = expectation(description: "ended")
+        let p = try LineProcess(URL(fileURLWithPath: "/bin/sleep"), ["60"], maxLine: 1000, onLine: { _ in }, onError: { _ in }, onExit: { _ in ended.fulfill() })
+        kill(p.pid, SIGSTOP)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let start = Date()
+        XCTAssertTrue(p.isRunning)
+        p.killNow()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+        await fulfillment(of: [ended], timeout: 3)
+        XCTAssertFalse(p.isRunning)
     }
 }
 

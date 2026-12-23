@@ -41,6 +41,22 @@ public struct SlopNode: Codable, Equatable, Identifiable, Sendable {
     public var width: Double?
     /// Longest a text may run before it is shortened with "…".
     public var lines: Int?
+    public var bold: Bool?
+    public var mono: Bool?
+    /// Take up all the free width, lined up by `align`.
+    public var fill: Bool?
+    /// Where shortened text loses its letters: "middle", or the end when missing.
+    public var cut: String?
+    /// Columns for a list that lines up its options.
+    public var cells: [String]?
+    /// Set when the item can be removed: what the button that appears on hovering is called.
+    public var remove: String?
+    /// The button that Return presses.
+    public var main: Bool?
+    /// Offers to report an error.
+    public var report: Bool?
+    /// Letter for a menu bar item's keyboard shortcut.
+    public var shortcut: String?
     public var children: [SlopNode]?
     public var menu: [SlopNode]?
 
@@ -66,9 +82,24 @@ public struct SlopBadge: Codable, Equatable, Sendable {
     }
 }
 
+/// Updates waiting for something the tool uses. The shelf shows the notice, dot and Settings row.
+public struct SlopUpdate: Codable, Equatable, Sendable {
+    public struct Item: Codable, Equatable, Sendable {
+        public var name: String, current: String, latest: String, page: String?
+        public init(name: String, current: String, latest: String, page: String? = nil) {
+            self.name = name; self.current = current; self.latest = latest; self.page = page
+        }
+    }
+    public var items: [Item]
+    public var installing = false
+    public var status = ""
+    public var failed = false
+    public init(items: [Item]) { self.items = items }
+}
+
 /// Shelf → brain.
 public struct SlopToBrain: Codable, Sendable {
-    public var type: String              // hello, event, opened, closed, drop, reply, ping, cancel
+    public var type: String              // hello, event, opened, closed, drop, reply, ping, clicked, checkUpdate, installUpdate
     public var version: Int?
     public var folder: String?           // hello: where the tool keeps its own data
     public var rev: Int?                 // event: the screen the user was looking at
@@ -93,12 +124,15 @@ public struct SlopToShelf: Codable, Sendable {
     public var menuBar: [SlopNode]?      // screen: extra items in Slop Shelf's menu bar menu
     public var title: String?            // screen: short text beside the menu bar icon
     public var askToQuit: Bool?          // screen: quitting now would lose work
+    public var stay: Bool?               // screen: don't close just because the pointer moved away
+    public var update: SlopUpdate?       // screen
     public var badge: SlopBadge?
     public var text: String?
     public var detail: String?
     public var on: Bool?
     public var files: [String]?
     public var seq: Int?
-    public var name: String?             // ask: files, folder, confirm. act: open, reveal, share, copy, sound, close
+    public var name: String?             // ask: files, file, folder, app, confirm. act: open, reveal, share, copy, close, show, settings, feedback, alert
+    public var prompt: String?           // ask: the button in a file window
     public init(_ type: String) { self.type = type }
 }

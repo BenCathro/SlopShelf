@@ -3,6 +3,7 @@ import ShelfCore
 import ShelfUI
 import SlopWire
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A tool whose brain runs as a separate program. The shelf draws its screen, so if the brain crashes or freezes,
 /// the shelf, its music and every other tool carry on.
@@ -36,6 +37,12 @@ public final class BrainTool: ShelfTool {
     private var links: [String] = []
     private var menuNodes: [SlopNode] = []
     private var askToQuit = false
+    private var staysOpen = false
+    private var holding = false
+    /// Shown in Finder when the user clicks the tool's notification.
+    private var revealOnClick: [String] = []
+    private let permissions: [ShelfPermissionRequirement]
+    private let match: ((ShelfInput) -> ShelfInputMatch)?
     /// Questions the user hasn't answered yet. The brain must stay awake to hear the answer.
     private var openQuestions = 0
     private var newBuild: URL?
@@ -63,12 +70,17 @@ public final class BrainTool: ShelfTool {
     private var enabled = false
     private var runningProgram: URL?
 
+    /// For tests: extra environment, such as a throwaway home folder.
+    var environment: [String: String] = [:]
     /// For tests and measurements.
     var brainPID: Int32? { process?.pid }
     private(set) var onScreen: () -> Void = {}
     func whenScreenArrives(_ f: @escaping () -> Void) { onScreen = f }
 
-    public init(manifest: ShelfToolManifest, source: Source, dataFolder: URL, idleSeconds: Double = 60, icon: ((CGFloat) -> AnyView)? = nil) {
+    public init(manifest: ShelfToolManifest, source: Source, dataFolder: URL, idleSeconds: Double = 60, icon: ((CGFloat) -> AnyView)? = nil,
+                permissions: [ShelfPermissionRequirement] = [], match: ((ShelfInput) -> ShelfInputMatch)? = nil) {
+        self.permissions = permissions
+        self.match = match
         self.icon = icon
         self.source = source
         self.dataFolder = dataFolder
@@ -100,11 +112,14 @@ public final class BrainTool: ShelfTool {
     public override func opened(byHand: Bool) {
         isShowing = true
         idleTask?.cancel()
+        revealOnClick = []
         if case .failed = status { return }
         deliver(SlopToBrain("opened"))
     }
 
+    public override func hidden() { closed() }
     public override func closed() {
+        guard isShowing else { return }
         isShowing = false
         guard process != nil else { return }
         deliver(SlopToBrain("closed"))
@@ -112,11 +127,25 @@ public final class BrainTool: ShelfTool {
     }
 
     public override var hasActiveWork: Bool { askToQuit && process != nil }
+    public override var keepsOpen: Bool { staysOpen && process != nil }
+    public override var permissionRequirements: [ShelfPermissionRequirement] { permissions }
+    var takesFiles: Bool { accepts.contains("files") }
+
+    public override func badgeClicked() -> Bool {
+        guard !revealOnClick.isEmpty else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting(revealOnClick.map { URL(fileURLWithPath: $0) })
+        revealOnClick = []
+        deliver(SlopToBrain("clicked"))
+        return true
+    }
+    public override func checkForUpdate() async { if enabled { deliver(SlopToBrain("checkUpdate")) } }
+    public override func installUpdate() async { deliver(SlopToBrain("installUpdate")) }
     public override func makeIconView(size: CGFloat) -> AnyView { icon?(size) ?? super.makeIconView(size: size) }
     public override func menuBarItems() -> [NSMenuItem] {
         menuNodes.map { node in
             if node.kind == "divider" { return .separator() }
-            let item = NSMenuItem(title: node.text ?? "", action: #selector(menuChosen(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: node.text ?? "", action: #selector(menuChosen(_:)), keyEquivalent: node.shortcut ?? "")
+            item.toolTip = node.help
             item.target = self
             item.representedObject = node.id
             item.isEnabled = node.disabled != true
@@ -135,6 +164,7 @@ public final class BrainTool: ShelfTool {
     public override func makeSettingsView() -> AnyView? { settings.map { AnyView(BrainNodeView(node: $0, tool: self)) } }
 
     public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
+        if let match { return match(input) }
         switch input {
         case .webURL(let url) where links.contains(url.host?.lowercased() ?? ""): return .exact(label: "Open in \(manifest.name)")
         case .files(let f) where accepts.contains("files"): return .preferred(label: "Drop \(f.count == 1 ? "file" : "\(f.count) files") in \(manifest.name)")
@@ -196,7 +226,7 @@ public final class BrainTool: ShelfTool {
         }
         inbox = box
         let p = try LineProcess(
-            program, args, maxLine: SlopWire.maxMessageBytes,
+            program, args, env: environment, maxLine: SlopWire.maxMessageBytes,
             onLine: { box.add($0) },
             onError: { shelfLog("\(id): \($0)", category: "Brains") },
             onExit: { [weak self] failed in
@@ -234,6 +264,15 @@ public final class BrainTool: ShelfTool {
         badge = nil
         menuBarTitle = nil
         askToQuit = false
+        letGo()
+    }
+
+    /// A brain that stops while holding the shelf open must not leave it stuck.
+    private func letGo() {
+        openQuestions = 0
+        guard holding else { return }
+        holding = false
+        host?.releaseHold(for: 2)
     }
 
     public func restart() {
@@ -283,6 +322,9 @@ public final class BrainTool: ShelfTool {
         pingTask?.cancel()
         badge = nil
         menuBarTitle = nil
+        askToQuit = false
+        installingUpdate = false
+        letGo()
         guard !stopping, enabled else { return }
         status = .idle
         guard failed else { return }
@@ -304,7 +346,8 @@ public final class BrainTool: ShelfTool {
         let wait = idleSeconds
         idleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
-            guard !Task.isCancelled, let self, !self.isShowing, !self.busy, self.openQuestions == 0, let p = self.process else { return }
+            // Never before its first screen: that is what stays ready while it sleeps
+            guard !Task.isCancelled, let self, !self.isShowing, !self.busy, self.hasScreen, self.openQuestions == 0, let p = self.process else { return }
             self.session += 1
             self.process = nil
             self.status = .idle
@@ -380,7 +423,15 @@ public final class BrainTool: ShelfTool {
         links = m.links ?? []
         menuNodes = m.menuBar ?? []
         askToQuit = m.askToQuit ?? false
+        staysOpen = m.stay ?? false
         if menuBarTitle != m.title { menuBarTitle = m.title }
+        let update = m.update.flatMap { u in
+            ShelfUpdate(u.items.map { .init(name: $0.name, current: $0.current, latest: $0.latest, page: $0.page.flatMap(URL.init)) })
+        }
+        if availableUpdate != update { availableUpdate = update }
+        if installingUpdate != (m.update?.installing ?? false) { installingUpdate = m.update?.installing ?? false }
+        if updateStatus != (m.update?.status ?? "") { updateStatus = m.update?.status ?? "" }
+        if updateFailed != (m.update?.failed ?? false) { updateFailed = m.update?.failed ?? false }
         defer { useNewBuildWhenFree() }
         if status != .running { status = .running }
         if !hasScreen {
@@ -391,6 +442,7 @@ public final class BrainTool: ShelfTool {
                 write(q)
             }
             queued = []
+            sleepWhenIdle()
         }
         onScreen()
     }
@@ -408,7 +460,11 @@ public final class BrainTool: ShelfTool {
             busy = m.on ?? false
             if !busy { sleepWhenIdle() }
         case "notify":
+            revealOnClick = host?.isShelfOpen == false ? m.files ?? [] : []
             if let text = m.text { host?.notifyClosedShelf(toolID: id, badge: Self.badge(m.badge) ?? .done, message: text) }
+        case "hold":
+            holding = m.on ?? false
+            if holding { host?.setHold(true) } else { host?.releaseHold(for: 4) }
         case "log": shelfLog("\(id): \((m.text ?? "").prefix(500))", category: "Brains")
         case "act": act(m)
         case "ask": ask(m)
@@ -447,6 +503,10 @@ public final class BrainTool: ShelfTool {
                 self?.sharing = nil
             }
         case "close": host?.closeShelfNow()
+        case "show": host?.openTool(id: id, byHand: true)
+        case "settings": host?.openToolSettings(id: id)
+        case "feedback": host?.showFeedback(prefillTitle: m.text, prefillDetails: m.detail, toolID: id)
+        case "alert": host?.alertModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "")
         default: break
         }
     }
@@ -455,10 +515,10 @@ public final class BrainTool: ShelfTool {
         let current = session
         openQuestions += 1
         let answer: (@escaping (inout SlopToBrain) -> Void) -> Void = { [weak self] set in
-            guard let self else { return }
+            // A question from a brain that has gone was already forgotten
+            guard let self, self.session == current, self.process != nil else { return }
             self.openQuestions -= 1
             defer { self.sleepWhenIdle(); self.useNewBuildWhenFree() }
-            guard self.session == current else { return }
             var r = SlopToBrain("reply")
             r.seq = m.seq
             set(&r)
@@ -468,20 +528,33 @@ public final class BrainTool: ShelfTool {
         case "confirm":
             let yes = host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
             answer { $0.on = yes }
-        case "files", "folder":
+        case "files", "file", "folder", "app":
             guard picker == nil else { answer { _ in }; return }
             let panel = NSOpenPanel()
-            panel.canChooseFiles = m.name == "files"
-            panel.canChooseDirectories = true
+            panel.canChooseFiles = m.name != "folder"
+            panel.canChooseDirectories = m.name == "files" || m.name == "folder"
+            panel.canCreateDirectories = m.name == "folder"
             panel.allowsMultipleSelection = m.name == "files"
+            if m.name == "app" { panel.allowedContentTypes = [.applicationBundle] }
+            if let prompt = m.prompt { panel.prompt = prompt }
+            if let message = m.detail { panel.message = message }
+            if let start = m.text, FileManager.default.fileExists(atPath: start) { panel.directoryURL = URL(fileURLWithPath: start) }
+            let front = NSWorkspace.shared.frontmostApplication
             picker = panel
             host?.setHold(true)
-            if let window = host?.activePanelWindow { panel.level = NSWindow.Level(rawValue: window.level.rawValue + 1) }
+            if let window = host?.activePanelWindow, let screen = host?.activeHostScreen {
+                panel.level = NSWindow.Level(rawValue: window.level.rawValue + 1)
+                panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - panel.frame.width / 2, y: screen.visibleFrame.midY - panel.frame.height / 2))
+            }
             NSApp.activate(ignoringOtherApps: true)
             panel.begin { [weak self] response in
                 let chosen = response == .OK ? panel.urls.map(\.path) : []
                 self?.picker = nil
-                self?.host?.releaseHold(for: 3)
+                self?.host?.releaseHold(for: 4)
+                if let front, front != .current {
+                    if #available(macOS 14, *) { NSApp.yieldActivation(to: front) }
+                    front.activate(options: [])
+                }
                 answer { $0.files = chosen }
             }
         default: answer { _ in }

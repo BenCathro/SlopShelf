@@ -231,38 +231,39 @@ public final class AppCleanseTool: ShelfTool {
     private var isEnabledState = false
     private var isVisibleState = false
 
+    public static let toolManifest = ShelfToolManifest(
+        id: "appcleanse",
+        name: "Deletr",
+        tagline: "Deep-uninstall apps, hidden helpers, plists & admin daemons",
+        details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and permanently delete root-protected items (clearly labelled first) with one Touch ID / Admin prompt.",
+        symbol: "sparkles.rectangle.stack.fill",
+        category: .utilities,
+        accent: .orange,
+        preferredSize: .standard,
+        inPicker: true,
+        defaultEnabled: false,
+        defaultPinned: true
+    )
+
     public init() {
-        super.init(manifest: ShelfToolManifest(
-            id: "appcleanse",
-            name: "Deletr",
-            tagline: "Deep-uninstall apps, hidden helpers, plists & admin daemons",
-            details: "Drag any .app icon into the notch to scan 30+ user & system Library locations (including vendor subfolders, CrashReporter, Containers, LaunchAgents/Daemons & caches), flag possibly related older versions, move user files safely to the Bin with 1-click Recover, and permanently delete root-protected items (clearly labelled first) with one Touch ID / Admin prompt.",
-            symbol: "sparkles.rectangle.stack.fill",
-            category: .utilities,
-            accent: .orange,
-            preferredSize: .standard,
-            inPicker: true,
-            defaultEnabled: false,
-            defaultPinned: true
-        ))
+        super.init(manifest: Self.toolManifest)
     }
 
-    public override var permissionRequirements: [ShelfPermissionRequirement] {
-        [
-            ShelfPermissionRequirement(
-                kind: .fullDiskAccess,
-                reason: "Scans protected Library folders for hidden leftovers and checks/recovers Recently Deleted items in your Bin.",
-                withoutPermission: "Still scans and removes app bundles, standard Library data, caches, and preferences, but skips TCC-protected folders and cannot check or restore items in the Bin.",
-                optional: true
-            ),
-            ShelfPermissionRequirement(
-                kind: .appManagement,
-                reason: "Allows removing and restoring .app bundles inside /Applications without macOS blocking the operation.",
-                withoutPermission: "Still finds and cleans an app's Library data, caches, and preferences, but you'll need to drag the .app out of /Applications manually.",
-                optional: false
-            )
-        ]
-    }
+    public override var permissionRequirements: [ShelfPermissionRequirement] { Self.permissions }
+    public static let permissions: [ShelfPermissionRequirement] = [
+        ShelfPermissionRequirement(
+            kind: .fullDiskAccess,
+            reason: "Scans protected Library folders for hidden leftovers and checks/recovers Recently Deleted items in your Bin.",
+            withoutPermission: "Still scans and removes app bundles, standard Library data, caches, and preferences, but skips TCC-protected folders and cannot check or restore items in the Bin.",
+            optional: true
+        ),
+        ShelfPermissionRequirement(
+            kind: .appManagement,
+            reason: "Allows removing and restoring .app bundles inside /Applications without macOS blocking the operation.",
+            withoutPermission: "Still finds and cleans an app's Library data, caches, and preferences, but you'll need to drag the .app out of /Applications manually.",
+            optional: false
+        )
+    ]
 
     public override func makeIconView(size: CGFloat) -> AnyView {
         AnyView(DeletrIconView(size: size))
@@ -342,7 +343,8 @@ public final class AppCleanseTool: ShelfTool {
         if badge == .failed || badge == .done { badge = nil }
     }
 
-    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
+    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch { Self.match(input) }
+    public static func match(_ input: ShelfInput) -> ShelfInputMatch {
         if case .files(let urls) = input,
            urls.count == 1,
            urls[0].pathExtension.lowercased() == "app" {

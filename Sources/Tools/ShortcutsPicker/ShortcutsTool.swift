@@ -178,20 +178,22 @@ public final class ShortcutsPickerTool: ShelfTool {
     private var currentRunID: UUID?
     private var lastLoadedAt = Date.distantPast
 
+    public static let toolManifest = ShelfToolManifest(
+        id: "shortcuts",
+        name: "Shortcuttr",
+        tagline: "Search, pin, and run Apple Shortcuts with file or text input",
+        details: "Search and filter Apple Shortcuts by folder, pin favorites to the top and menu bar, drop files or text directly as shortcut input, copy text outputs, cancel hung runs, or launch interactive shortcuts in the Shortcuts app.",
+        symbol: "square.stack.3d.up.fill",
+        category: .automation,
+        accent: .indigo,
+        preferredSize: .standard,
+        inPicker: true,
+        defaultEnabled: false,
+        defaultPinned: true
+    )
+
     public init() {
-        super.init(manifest: ShelfToolManifest(
-            id: "shortcuts",
-            name: "Shortcuttr",
-            tagline: "Search, pin, and run Apple Shortcuts with file or text input",
-            details: "Search and filter Apple Shortcuts by folder, pin favorites to the top and menu bar, drop files or text directly as shortcut input, copy text outputs, cancel hung runs, or launch interactive shortcuts in the Shortcuts app.",
-            symbol: "square.stack.3d.up.fill",
-            category: .automation,
-            accent: .indigo,
-            preferredSize: .standard,
-            inPicker: true,
-            defaultEnabled: false,
-            defaultPinned: true
-        ))
+        super.init(manifest: Self.toolManifest)
     }
 
     public override func makeView() -> AnyView {
@@ -256,7 +258,8 @@ public final class ShortcutsPickerTool: ShelfTool {
         }
     }
 
-    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch {
+    public override func canHandle(_ input: ShelfInput) -> ShelfInputMatch { Self.match(input) }
+    public static func match(_ input: ShelfInput) -> ShelfInputMatch {
         switch input {
         case .files(let urls) where !urls.isEmpty:
             return .fallback(label: "Pass \(urls.count) file(s) to a Shortcut")
