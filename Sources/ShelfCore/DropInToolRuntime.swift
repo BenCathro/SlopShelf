@@ -325,27 +325,47 @@ public final class DropInToolManager: ObservableObject {
     /// Takes a tool off the shelf. One you made is only switched off, because Sloppr is where it lives and is deleted.
     /// One from the Slop Store is uninstalled, since it can be installed again.
     public func remove(_ tool: ShelfTool, from model: ShelfModel) {
-        if tool.manifest.isDropIn && !tool.staysInSloppr { confirmUninstall(tool) }
-        else { model.setEnabled(tool.id, enabled: false) }
+        let name = tool.manifest.name, listed = remoteCatalogIDs.contains(tool.id)
+        if let draft = DropInTool.draftID(fromDevToolID: tool.id) {
+            let host = tool.host
+            host?.setDraftTestingInShelf(draftID: draft, enabled: false)
+            model.removedNotice = RemovedNotice(toolID: tool.id, message: "Closed “\(name)”. The draft is still in Sloppr, under In progress.") {
+                host?.setDraftTestingInShelf(draftID: draft, enabled: true)
+            }
+        } else if tool.manifest.isDropIn && !tool.staysInSloppr {
+            guard confirmUninstall(tool) else { return }
+            let back = listed ? "To get it back, install it again from the Slop Store tab." : "To get it back, move its folder from the Bin to your Tools folder."
+            model.removedNotice = RemovedNotice(toolID: tool.id, message: "Uninstalled “\(name)”. Its files are in the Bin. \(back)", undo: nil)
+        } else {
+            model.setEnabled(tool.id, enabled: false)
+            let place = !tool.manifest.isDropIn ? "Find it in the Slop Store tab."
+                : "Find it in the \(listed ? "Slop Store" : "DIY Slop") tab, or change or delete it in Sloppr."
+            model.removedNotice = RemovedNotice(toolID: tool.id, message: "Removed “\(name)” from your shelf. \(place)") { [weak model] in
+                model?.setEnabled(tool.id, enabled: true)
+            }
+        }
     }
 
     /// Asks first, then moves the tool's folder to the Bin.
-    public func confirmUninstall(_ tool: ShelfTool?) {
-        guard let tool, tool.installedFolder != nil, let host = tool.host else { return }
+    @discardableResult
+    public func confirmUninstall(_ tool: ShelfTool?) -> Bool {
+        guard let tool, tool.installedFolder != nil, let host = tool.host else { return false }
         let running = tool.hasActiveWork ? " It's still running, so it will be stopped first." : ""
         guard host.confirmModalKeepingShelfOpen(
             title: "Remove “\(tool.manifest.name)”?",
             message: "Its folder will move to the Bin, so you can still get it back.\(running)",
             confirmTitle: "Move to Bin",
             cancelTitle: "Keep"
-        ) else { return }
+        ) else { return false }
         do {
             try uninstall(tool)
+            return true
         } catch {
             host.alertModalKeepingShelfOpen(
                 title: "Couldn't remove “\(tool.manifest.name)”",
                 message: "Nothing was deleted. \(error.localizedDescription)"
             )
+            return false
         }
     }
 

@@ -803,6 +803,26 @@ private struct DevToolStatusBarView: View {
 /// Each tool's dot directly observes `tool.badge` so background tools light up in real time
 /// (red = failed, blue = running, green = done/ready, accent = live media).
 /// A gold ring means an update is waiting; it stays visible around any badge colour.
+/// Where a tool went when it left the shelf. Goes when the screen it's on does.
+private struct RemovedNoticeBanner: View {
+    @ObservedObject var model: ShelfModel
+    var body: some View {
+        Group {
+            if let notice = model.removedNotice {
+                ShelfBanner(notice.message, onDismiss: { model.removedNotice = nil }, trailing: {
+                    if let undo = notice.undo {
+                        ShelfCapsuleButton("Undo") {
+                            model.removedNotice = nil
+                            undo()
+                        }
+                    }
+                }, footer: { EmptyView() })
+            }
+        }
+        .onDisappear { model.removedNotice = nil }
+    }
+}
+
 /// Where your tools end and Sloppr begins. Grey, because it belongs to neither.
 private struct WorkshopDivider: View {
     let height: CGFloat
@@ -818,6 +838,8 @@ private struct ToolNotificationDot: View {
     }
 
     private var dotColor: Color {
+        // White is always the tool you're using, and grey is every other. Colour only ever means news from another tool.
+        if isSelected { return .white.opacity(0.95) }
         switch tool.badge {
         case .recording: return Color(red: 1, green: 0.27, blue: 0.23)
         case .failed: return .red
@@ -825,10 +847,8 @@ private struct ToolNotificationDot: View {
         case .done, .ready: return .green
         case .live: return tool.manifest.accent.color
         case nil:
-            // White, or a white glow, always means the tool you're using. The rest are faded, whatever their colour.
-            if isSelected { return tool.isInWorkshop ? ShelfTheme.slopprDevColor : Color.white.opacity(0.95) }
-            if hasUpdate { return ShelfTheme.updateGold.opacity(0.45) }
-            return tool.isInWorkshop ? ShelfTheme.slopprDevColor.opacity(0.50) : Color.white.opacity(0.30)
+            // An update can wait, so it's quieter than the rest
+            return hasUpdate ? ShelfTheme.updateGold.opacity(0.6) : .white.opacity(0.30)
         }
     }
 
@@ -846,21 +866,16 @@ private struct ToolNotificationDot: View {
             if isDev {
                 Circle()
                     .stroke(
-                        isSelected ? Color.white.opacity(0.9) : ShelfTheme.slopprDevColor.opacity(0.45),
+                        Color.white.opacity(isSelected ? 0.9 : 0.35),
                         style: StrokeStyle(lineWidth: 1, dash: [2, 1.5])
                     )
                     .frame(width: 10, height: 10)
-            } else if hasUpdate {
-                Circle()
-                    .stroke(ShelfTheme.updateGold.opacity(isSelected ? 0.85 : 0.35), lineWidth: 1)
-                    .frame(width: 11, height: 11)
             }
             // Sloppr is the teardrop from its logo: neither one of your tools nor a draft
             (tool.isWorkshop ? AnyShape(SlopprTeardropShape()) : AnyShape(Circle()))
                 .fill(dotColor)
                 .frame(width: size + (tool.isWorkshop ? 4 : 0), height: size + (tool.isWorkshop ? 4 : 0))
-                .shadow(color: hasNotification ? dotColor.opacity(0.75) : .clear, radius: 3)
-                .shadow(color: tool.isInWorkshop && isSelected ? .white.opacity(0.9) : .clear, radius: 2.5)
+                .shadow(color: hasNotification && !isSelected ? dotColor.opacity(0.75) : .clear, radius: 3)
         }
         .animation(.easeInOut(duration: 0.2), value: tool.badge)
         .animation(.easeInOut(duration: 0.2), value: isSelected)
@@ -1063,6 +1078,8 @@ public struct ToolLibraryView: View {
                 .buttonStyle(.plain)
                 .help("Open drop-in Tools folder")
             }
+
+            RemovedNoticeBanner(model: model)
 
             switch tab {
             case .shelf: shelfSlopList
@@ -1455,9 +1472,7 @@ public struct ToolLibraryView: View {
                                 onOpenToolSettings(tool.id)
                             }
                             ShelfRemoveButton(tooltip: "Close, but keep the draft in Sloppr") {
-                                if let draftID {
-                                    tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
-                                }
+                                dropInManager.remove(tool, from: model)
                             }
                         }
                         .padding(.horizontal, 10)
@@ -1596,6 +1611,8 @@ public struct ShelfSettingsView: View {
         let activeTool = model.activeTool.flatMap { model.isEnabled($0.id) ? $0 : nil } ?? pinned.first
 
         return VStack(alignment: .leading, spacing: 10) {
+            RemovedNoticeBanner(model: model)
+
             // 1. Swipeable Active Tool-Specific Settings Section (with matching Shelf tool dots above)
             if let tool = activeTool {
                 VStack(spacing: 6) {
@@ -1667,11 +1684,7 @@ public struct ShelfSettingsView: View {
                                 : "Remove \"\(tool.manifest.name)\" from My Shelf"
                             ShelfSettingsRow(removeLabel) {
                                 ShelfRemoveButton(tooltip: removeLabel) {
-                                    if tool.manifest.isDevelopment, let draftID = DropInTool.draftID(fromDevToolID: tool.id) {
-                                        tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
-                                    } else {
-                                        dropInManager.remove(tool, from: model)
-                                    }
+                                    dropInManager.remove(tool, from: model)
                                 }
                             }
                         }

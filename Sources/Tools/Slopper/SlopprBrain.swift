@@ -27,6 +27,12 @@ public final class SlopprBrain: SlopTool {
         /// Shown as a tool of its own beside Sloppr, with its own bar of buttons.
         var isDraft: Bool { isNew && older != true }
     }
+    /// A tool or draft deleted here. It can be restored for as long as it's in the Bin.
+    struct Deleted: Codable, Equatable {
+        enum Place: String, Codable { case bin, emptied, restored }
+        var key = UUID(), name: String, symbol: String, date = Date()
+        var from: String, bin: String, isDraft: Bool, place = Place.bin
+    }
     private struct Mine { let id: String, name: String, symbol: String, tagline: String }
 
     @Saved("idea") private var idea = ""
@@ -37,6 +43,11 @@ public final class SlopprBrain: SlopTool {
     /// Tools being changed, and which saved copy each can go back to.
     @Saved("changes") private var changes: [String: String] = [:]
     @Saved("agent") private var agentID: String? = ShelfStore(toolID: "slopper").string("selectedDesktopApp")
+    /// Newest first.
+    @Saved("deleted") private var deleted: [Deleted] = []
+    @Live private var showsLog = false
+    /// macOS wouldn't let us look in the Bin or take something out of it.
+    @Live private var binBlocked = false
     @Live private var agents: [DetectedDesktopAgent] = []
     @Live private var projects: [Project] = []
     @Live private var mine: [Mine] = []
@@ -107,6 +118,119 @@ public final class SlopprBrain: SlopTool {
                     }
                 }.compact()
             }
+        }
+        deletedTools
+    }
+
+    // MARK: Deleted tools
+
+    private static let logDate: DateFormatter = {
+        let f = DateFormatter()
+        (f.dateStyle, f.timeStyle, f.doesRelativeDateFormatting) = (.medium, .short, true)
+        return f
+    }()
+
+    @UIBuilder private var deletedTools: [UI] {
+        let inBin = deleted.filter { $0.place == .bin }
+        if !inBin.isEmpty {
+            heading("Recently deleted")
+            if binBlocked {
+                Permission(ShelfPermissionKind.fullDiskAccess.rawValue, why: "Sloppr needs Full Disk Access to take tools back out of your Bin. You can also drag them out yourself.",
+                           optional: true, tone: .info, retry: "Check Bin", onRetry: { self.refresh() }, onDismiss: { self.binBlocked = false })
+            }
+            if inBin.count > 3 { ScrollList(height: 150) { ForEach(inBin, key: \.key.uuidString) { self.inBinRow($0) } } }
+            else { ForEach(inBin, key: \.key.uuidString) { self.inBinRow($0) } }
+        }
+        if !deleted.isEmpty {
+            Row(spacing: 6) {
+                Row(spacing: 6) {
+                    Symbol("list.bullet.rectangle").size(11).tint(.grey)
+                    Text("Deletion Log").size(11.5).bold()
+                    Text("(\(deleted.count))").style(.caption).size(10.5)
+                    Symbol(showsLog ? "chevron.down" : "chevron.right").size(9.5).tint(.grey)
+                }.onTap { self.showsLog.toggle() }.help(showsLog ? "Hide the deletion log" : "Show every tool deleted here, and when").key("log title")
+                Spacer()
+                if showsLog {
+                    Button("Clear") { self.deleted.removeAll { $0.place != .bin } }.plain().size(10.5)
+                        .disabled(inBin.count == deleted.count).help("Clear everything that's no longer in the Bin")
+                }
+            }.key("log")
+            if showsLog {
+                if deleted.count > 4 { ScrollList(height: 165) { ForEach(deleted, key: \.key.uuidString) { self.logRow($0) } } }
+                else { ForEach(deleted, key: { "log-\($0.key)" }) { self.logRow($0) } }
+            }
+        }
+    }
+    private func inBinRow(_ d: Deleted) -> UI {
+        Card {
+            Row {
+                Symbol(d.symbol).size(13).tint(.grey).width(20)
+                Text(d.name).bold().lines(1)
+                Spacer()
+                Button("Restore", symbol: "arrow.uturn.backward") { self.restore(d) }.disabled(working).help("Take \(d.name) back out of the Bin")
+            }
+        }.compact()
+    }
+    private func logRow(_ d: Deleted) -> UI {
+        Card {
+            Row {
+                Column(spacing: 1.5, align: .leading) {
+                    Text(d.name).size(11.5).bold().lines(1)
+                    Text("\(d.isDraft ? "Draft discarded" : "Deleted") \(Self.logDate.string(from: d.date))").style(.caption).size(10).lines(1)
+                }
+                Spacer()
+                switch d.place {
+                case .bin: Tag("In Bin").tint(.orange)
+                case .emptied: Tag("Emptied").tint(.grey)
+                case .restored: Tag("Restored").tint(.green)
+                }
+            }
+        }.compact()
+    }
+
+    private func delete(folder: URL, name: String, symbol: String, isDraft: Bool) throws {
+        let place = try bin(folder)
+        deleted.insert(Deleted(name: name, symbol: symbol, from: folder.path, bin: place.path, isDraft: isDraft), at: 0)
+        deleted = Array(deleted.prefix(100))
+        saveNow()
+    }
+    private enum Found { case yes, no, blocked }
+    private func look(_ path: String) -> Found {
+        var info = stat()
+        if lstat(path, &info) == 0 { return .yes }
+        return errno == ENOENT || errno == ENOTDIR ? .no : .blocked
+    }
+    /// The Bin can be emptied, or something put back from it, without Sloppr knowing.
+    private func checkBin() {
+        binBlocked = false
+        for i in deleted.indices where deleted[i].place == .bin {
+            switch look(deleted[i].bin) {
+            case .yes: break
+            case .blocked: binBlocked = true
+            case .no: deleted[i].place = look(deleted[i].from) == .yes ? .restored : .emptied
+            }
+        }
+    }
+    private func restore(_ d: Deleted) {
+        note = ""
+        guard !working, let i = deleted.firstIndex(where: { $0.key == d.key }) else { return }
+        attempt {
+            let from = URL(fileURLWithPath: d.from)
+            guard look(d.from) == .no else { throw ShelfError("There's already a tool in “\(d.name)”'s old place, so it was left in the Bin.") }
+            do {
+                try FileManager.default.createDirectory(at: from.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: URL(fileURLWithPath: d.bin), to: from)
+            } catch {
+                refresh()
+                if deleted[i].place == .emptied { throw ShelfError("“\(d.name)” is no longer in the Bin.") }
+                binBlocked = [NSFileReadNoPermissionError, NSFileWriteNoPermissionError].contains((error as NSError).code)
+                throw binBlocked ? ShelfError("macOS wouldn't let Sloppr take “\(d.name)” out of the Bin.") : error
+            }
+            deleted[i].place = .restored
+            saveNow()
+            refresh()
+            note = "Restored “\(d.name)”. It's back under \(d.isDraft ? "In progress" : "Your tools")."
+            toolsChanged(open: nil)
         }
     }
 
@@ -203,6 +327,7 @@ public final class SlopprBrain: SlopTool {
     private func refresh() {
         agents = SlopperEngine.detectDesktopAgents()
         offShelf = ShelfModel.savedDisabledToolIDs
+        checkBin()
         let installed = manifests(in: toolsRoot)
         mine = installed.map { Mine(id: $0.key, name: $0.value.name, symbol: $0.value.symbol, tagline: $0.value.tagline) }.sorted { $0.name < $1.name }
         // A web draft may not have a tool.json yet
@@ -394,7 +519,7 @@ public final class SlopprBrain: SlopTool {
             }
             working = false
             finish(p) {
-                let kept = try SlopperEngine.publishDraft(draft, replacingExisting: replace, moveToBin: { try self.bin($0) })
+                let kept = try SlopperEngine.publishDraft(draft, replacingExisting: replace, moveToBin: { _ = try self.bin($0) })
                 self.forgetTesting(p)
                 return kept.id
             }
@@ -410,13 +535,14 @@ public final class SlopprBrain: SlopTool {
         working = true
         Task {
             let sure = await confirm(p.isNew ? "Discard “\(p.name)”?" : "Undo the changes to “\(p.name)”?",
-                                     p.isNew ? "Its folder goes to the Bin." : "It goes back to how it was before. The changed version goes to the Bin.",
+                                     p.isNew ? "You can restore it from Sloppr until you empty the Bin." : "It goes back to how it was before. The changed version goes to the Bin.",
                                      button: p.isNew ? "Discard" : "Undo Changes")
             working = false
             guard sure else { return }
             finish(p) {
                 if p.isNew {
-                    try self.bin(self.folder(of: p))
+                    let folder = self.folder(of: p)
+                    try self.delete(folder: folder, name: p.name, symbol: DropInToolFiles.manifest(in: folder)?.symbol ?? "hammer.fill", isDraft: true)
                     try? FileManager.default.removeItem(at: BrainTool.permissionFile(for: self.dataRoot.appendingPathComponent("draft-\(p.id)")))
                 } else { try self.goBack(p) }
                 if p.isNew, p.older == true { self.forgetTesting(p) }
@@ -429,12 +555,12 @@ public final class SlopprBrain: SlopTool {
         guard !working else { return }
         working = true
         Task {
-            let sure = await confirm("Delete “\(tool.name)”?", "This deletes the tool itself, not just its place on your shelf. If it's running, it stops. Its folder goes to the Bin, so you can still get it back.", button: "Move to Bin")
+            let sure = await confirm("Delete “\(tool.name)”?", "This deletes the tool itself, not just its place on your shelf. If it's running, it stops. You can restore it from Sloppr until you empty the Bin.", button: "Move to Bin")
             working = false
             guard sure else { return }
             attempt {
                 guard let folder = DropInToolFiles.installedFolder(id: tool.id) else { throw ShelfError("Sloppr couldn't find that tool.") }
-                try bin(folder)
+                try delete(folder: folder, name: tool.name, symbol: tool.symbol, isDraft: false)
                 refresh()
                 toolsChanged(open: nil)
             }
@@ -497,13 +623,16 @@ public final class SlopprBrain: SlopTool {
         changes[p.id] = nil
     }
 
-    private func bin(_ folder: URL) throws {
+    @discardableResult
+    private func bin(_ folder: URL) throws -> URL {
         #if DEBUG
         if let stand = ProcessInfo.processInfo.environment["SLOPSHELF_TEST_BIN"] {
-            return try FileManager.default.moveItem(at: folder, to: URL(fileURLWithPath: stand).appendingPathComponent("\(UUID().uuidString)-\(folder.lastPathComponent)"))
+            let place = URL(fileURLWithPath: stand).appendingPathComponent("\(UUID().uuidString)-\(folder.lastPathComponent)")
+            try FileManager.default.moveItem(at: folder, to: place)
+            return place
         }
         #endif
-        try DropInToolFiles.moveToBin(folder)
+        return try DropInToolFiles.binned(folder)
     }
 
     private func attempt(_ work: () throws -> Void) {

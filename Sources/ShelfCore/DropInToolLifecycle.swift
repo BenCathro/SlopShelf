@@ -271,8 +271,13 @@ public enum DropInToolFiles {
         return FileManager.default.fileExists(atPath: direct.path) ? direct : nil
     }
 
-    public static func moveToBin(_ url: URL) throws {
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    public static func moveToBin(_ url: URL) throws { _ = try binned(url) }
+    /// Moves it to the Bin and returns where it ended up, which may have a different name.
+    public static func binned(_ url: URL) throws -> URL {
+        var place: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &place)
+        guard let place else { throw ShelfError("macOS moved it to the Bin but didn't say where.") }
+        return place as URL
     }
 
     /// Installs `source` as tool `id`. A build already there is saved as a rollback snapshot, then its whole folder goes to the Bin.

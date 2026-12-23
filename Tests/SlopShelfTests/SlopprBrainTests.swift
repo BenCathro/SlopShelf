@@ -206,6 +206,27 @@ final class SlopprBrainTests: BrainTestCase {
         XCTAssertEqual(names(bin).count, 1)
         try await until("stopped", seconds: 5) { kill(pid, 0) != 0 }
         XCTAssertEqual(manager.installed.map(\.id), [tray])
+
+        // Back as it was, while it's still in the Bin
+        try await until("offered") { button(tool, "Restore") != nil }
+        try press(tool, "Restore")
+        try await until("restored") { names(installed).count == 2 && button(tool, "Delete mugs") != nil && button(tool, "Restore") == nil }
+        XCTAssertEqual(names(bin), [])
+        XCTAssertEqual(manager.installed.map(\.id), [mugs, tray])
+        XCTAssertTrue(shows(tool, "Restored “mugs”"))
+
+        // Emptying the Bin leaves only the log, which survives a restart
+        try press(tool, "Delete tray")
+        try await until("in the Bin") { names(bin).count == 1 && button(tool, "Restore") != nil }
+        try FileManager.default.removeItem(at: bin.appendingPathComponent(names(bin)[0]))
+        try press(tool, "Restore")
+        try await until("told it's gone") { shows(tool, "no longer in the Bin") && button(tool, "Restore") == nil }
+        try await crash(tool)
+        try await until("log") { shows(tool, "(2)") }
+        tool.event(try XCTUnwrap(find(tool) { $0.help == "Show every tool deleted here, and when" }).id, "tap")
+        try await until("log open") { shows(tool, "Emptied") && shows(tool, "Restored") && button(tool, "Clear") != nil }
+        try press(tool, "Clear")
+        try await until("cleared") { !shows(tool, "Deletion Log") }
     }
 
     func testCrashAndFreezeKeepTheDraftAndThePreview() async throws {
@@ -236,6 +257,9 @@ final class SlopprBrainTests: BrainTestCase {
         try ask(tool, "discard")
         try await until("discarded") { names(bin).count == 1 && shelf.opened.last == tool.id }
         XCTAssertTrue(names(drafts).isEmpty)
+        try await until("offered") { button(tool, "Restore") != nil }
+        try press(tool, "Restore")
+        try await until("draft back") { names(drafts) == [folder.lastPathComponent] && button(tool, "Open") != nil }
         try await until("stuck one gone", seconds: 5) { kill(stuck, 0) != 0 }
     }
 
@@ -393,6 +417,13 @@ final class SlopprBrainTests: BrainTestCase {
         try await until("kept") { !names(installed).isEmpty && shelf.opened.last == names(installed).first }
         try await until("listed") { button(tool, "Change") != nil }
         try await snapshot(tool, "\(path)/sloppr-tools.png")
+        try press(tool, try XCTUnwrap(find(tool) { $0.symbol == "trash" }?.text))
+        try await until("in the Bin") { button(tool, "Restore") != nil }
+        tool.event(try XCTUnwrap(find(tool) { $0.help == "Show every tool deleted here, and when" }).id, "tap")
+        try await until("log open") { shows(tool, "In Bin") }
+        try await snapshot(tool, "\(path)/sloppr-deleted.png")
+        try press(tool, "Restore")
+        try await until("back") { button(tool, "Change") != nil }
         tool.request(try XCTUnwrap(shelf.opened.last))
         try await until("change") { find(tool) { $0.detail == "What should change?" } != nil }
         try await snapshot(tool, "\(path)/sloppr-change.png")

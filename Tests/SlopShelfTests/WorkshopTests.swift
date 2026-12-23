@@ -71,9 +71,25 @@ final class WorkshopTests: XCTestCase {
         XCTAssertTrue(ShelfModel.savedDisabledToolIDs.contains("mine"), "Sloppr can tell")
         XCTAssertTrue(m.allTools.contains { $0 === mine })
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(m.removedNotice?.message.contains("DIY Slop tab, or change or delete it in Sloppr") == true)
+        m.removedNotice?.undo?()
+        XCTAssertTrue(m.isEnabled("mine"))
+        XCTAssertNil(m.removedNotice)
         DropInToolManager().remove(store, from: m)
+        XCTAssertNil(m.removedNotice, "Said no, so it's still there")
         XCTAssertEqual(host.asked, 1, "One from the Slop Store is still uninstalled, after asking")
         XCTAssertTrue(m.isEnabled("store"))
+        let builtIn = tool("builtin", "Built", "star"), draft = tool("dev.idea", "Idea", "star", draft: true)
+        m.setTools([builtIn, draft], host: host)
+        m.setEnabled("builtin", enabled: true)
+        DropInToolManager().remove(builtIn, from: m)
+        XCTAssertTrue(m.removedNotice?.message.contains("Slop Store tab") == true)
+        host.testing = ["idea"]
+        DropInToolManager().remove(draft, from: m)
+        XCTAssertEqual(host.testing, [])
+        XCTAssertTrue(m.removedNotice?.message.contains("In progress") == true)
+        m.removedNotice?.undo?()
+        XCTAssertEqual(host.testing, ["idea"])
     }
 
     /// Set BRAIN_SNAPSHOTS to a folder to save pictures of the top of the shelf.
@@ -97,6 +113,7 @@ final class WorkshopTests: XCTestCase {
             m.selectTool(id: selected)
             m.toolPickerOpen = open
             m.activeSystemPane = name == "library" ? .library : nil
+            if name == "library" { DropInToolManager().remove(try XCTUnwrap(m.allTools.first { $0.id == "mini" }), from: m) }
             let state = PanelState(hasNotch: false, notchSize: .zero)
             state.isOpen = true; state.expanded = true; state.showContent = true; state.bodyHeight = name == "library" ? 560 : 150
             let view = NSHostingView(rootView: ShelfShellView(model: m, state: state, controller: nil, dropInManager: DropInToolManager(), updater: AppUpdater(), onToggleLogin: {}, onShowLog: {}, onOpenToolsFolder: {})

@@ -95,6 +95,8 @@ public final class ShelfModel: ObservableObject {
     }
 
     @Published public private(set) var disabledToolIDs: Set<String>
+    /// Says where a tool went when it leaves the shelf, until it's dismissed, undone or the screen changes.
+    @Published public var removedNotice: RemovedNotice?
     private static let disabledKey = "shelf.disabledTools"
     /// For Sloppr, which runs outside the shelf but shares its settings.
     public static var savedDisabledToolIDs: Set<String> { Set(UserDefaults.standard.stringArray(forKey: disabledKey) ?? []) }
@@ -226,6 +228,7 @@ public final class ShelfModel: ObservableObject {
 
     public func setEnabled(_ id: String, enabled: Bool) {
         if enabled {
+            if removedNotice?.toolID == id { removedNotice = nil }
             disabledToolIDs.remove(id)
             if !pinnedToolIDs.contains(id) {
                 pinnedToolIDs.append(id)
@@ -407,4 +410,11 @@ public final class ShelfModel: ObservableObject {
         guard let routed = bestTool(for: input), routed.match >= .preferred(label: "") else { return nil }
         return routed.tool
     }
+}
+
+/// A tool has left the shelf: where to find it, and how to put it straight back.
+public struct RemovedNotice {
+    public let toolID: String
+    public let message: String
+    public let undo: (() -> Void)?
 }
