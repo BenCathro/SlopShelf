@@ -3,10 +3,10 @@
 > Volatile work queue kept separate from `AGENTS.md` so the static KV-cache prefix stays warm across sessions.
 > Keep this file under ~50 lines (rolling last 5 completed items).
 
-- **Baseline:** `main` (`v1.3.5`)
+- **Baseline:** `main` (`v1.3.6` + bug-hunt fixes)
 
 ## Needs Review / Sign-Off
-- [ ] **Bug-hunt fixes** (`feature/bug-hunt-fixes`): 13 fixes for lost tools and drafts, stranded processes, web bridge access, updater rollback, Playr and display switching.
+- [ ] **Bug-hunt fixes** (merged, not released): still try by hand Playr Albums/Playlists with real music, Sloppr Cancel, Remove, and two displays.
 
 ## In Progress
 - *(none)*
@@ -16,8 +16,8 @@
 - [ ] Build **VidSend** native tool (planned next in `README.md`).
 
 ## Recently Done (Rolling — keep last 5)
+- [x] **Update notices & links:** One gold update notice and dot for Slop Shelf and every tool, update buttons only in Settings, release page links, and a link to each sent GitHub issue.
 - [x] **v1.3.5:** Releases signed with a private "Slop Shelf" certificate; no email address or home folder path in downloads.
 - [x] **v1.3.4 Deletr shared folders:** Stopped listing unrelated apps' files from shared folders like SentryCrash; main Select All ticks only the app's own files.
 - [x] **v1.3.4 Deletr safe delete:** Failed Bin moves never become permanent deletes; permanent items labelled before the click; cancelling the admin prompt is explained properly for delete and restore.
 - [x] **v1.3.3:** Upgraded Deletr deep scanner for launcher/wrapper apps, companion utilities & uninstallers, sole-vendor leftovers, large-bundle sizing, and keeping island open during scans.
-- [x] **v1.3.2:** Live Bin auto-refresh and collapsible Deletion Log for Deletr; Drop-in Tool Bridge v2 with recording badge & Sloppr testing checklist.

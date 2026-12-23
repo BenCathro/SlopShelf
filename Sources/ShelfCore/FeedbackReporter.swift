@@ -19,6 +19,13 @@ public enum FeedbackCategory: String, CaseIterable, Identifiable, Sendable {
 public struct FeedbackSubmissionResult: Sendable {
     public let openedInBrowser: Bool
     public let issueURL: URL?
+
+    /// Link to the issue just created, e.g. "View issue #12". Nil when the browser already opened it.
+    public var issueLink: ShelfLink? {
+        guard !openedInBrowser, let issueURL else { return nil }
+        let number = Int(issueURL.lastPathComponent).map { " #\($0)" } ?? ""
+        return ShelfLink("View issue\(number) on GitHub", url: issueURL)
+    }
 }
 
 /// Builds sanitized diagnostic reports and sends them straight to GitHub Issues

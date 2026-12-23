@@ -6,6 +6,8 @@ public struct AppReleaseInfo: Equatable, Sendable {
     public let notes: String
     public let zipURL: URL
     public let htmlURL: URL
+
+    public var pageLink: ShelfLink? { ShelfLink("View \(version) release page", url: htmlURL) }
 }
 
 /// Self-updater backed by GitHub Releases.
@@ -30,13 +32,6 @@ public final class AppUpdater: ObservableObject {
     public func clearStatus() {
         statusText = ""
         statusKind = .info
-    }
-
-    public func dismissAvailableUpdate() {
-        availableUpdate = nil
-        if statusKind == .info && !updating {
-            clearStatus()
-        }
     }
 
     public func checkForUpdates(silent: Bool = false) async {

@@ -296,6 +296,12 @@ public struct ShelfShellView: View {
                     if showTopStrip {
                         topToolStrip
                     }
+                    if model.activeSystemPane == nil {
+                        UpdateNoticeStrip(tool: model.activeTool.flatMap { model.isEnabled($0.id) ? $0 : nil }, updater: updater) { toolID in
+                            if let toolID { controller?.openToolSettings(id: toolID) }
+                            else { controller?.toggleSystemPane(.settings) }
+                        }
+                    }
                     currentBodyView
                         .id(model.currentContentID)
                 }
@@ -349,6 +355,7 @@ public struct ShelfShellView: View {
                     name: "Settings",
                     active: model.activeSystemPane == .settings || model.activeSystemPane == .feedback
                 ) { controller?.toggleSystemPane(.settings) }
+                .overlay(alignment: .topTrailing) { AppUpdateDot(updater: updater) }
             }
             .frame(maxWidth: earWidth, alignment: .trailing)
         }
@@ -532,7 +539,9 @@ public struct ShelfShellView: View {
 
     private func toolStripTooltip(for tool: ShelfTool) -> String {
         let base = tool.manifest.isDevelopment ? "\(tool.manifest.name) (In Development)" : tool.manifest.name
-        guard let badge = tool.badge else { return base }
+        guard let badge = tool.badge else {
+            return tool.availableUpdate == nil ? base : "\(base) — Update available"
+        }
         switch badge {
         case .recording(let text): return "\(base) — \(text)"
         case .progress(.some(let f)): return "\(base) — \(Int(min(max(f, 0), 1) * 100))%"
@@ -790,6 +799,7 @@ private struct DevToolStatusBarView: View {
 
 /// Each tool's dot directly observes `tool.badge` so background tools light up in real time
 /// (red = failed, blue = running, green = done/ready, accent = live media).
+/// A gold ring means an update is waiting; it stays visible around any badge colour.
 private struct ToolNotificationDot: View {
     @ObservedObject var tool: ShelfTool
     let isSelected: Bool
@@ -806,6 +816,7 @@ private struct ToolNotificationDot: View {
         case .done, .ready: return .green
         case .live: return tool.manifest.accent.color
         case nil:
+            if hasUpdate { return ShelfTheme.updateGold }
             if isDev {
                 return ShelfTheme.slopprDevColor.opacity(isSelected ? 1.0 : 0.88)
             }
@@ -815,6 +826,10 @@ private struct ToolNotificationDot: View {
 
     private var hasNotification: Bool {
         tool.badge != nil
+    }
+
+    private var hasUpdate: Bool {
+        tool.availableUpdate != nil
     }
 
     var body: some View {
@@ -827,6 +842,10 @@ private struct ToolNotificationDot: View {
                         style: StrokeStyle(lineWidth: 1, dash: [2, 1.5])
                     )
                     .frame(width: 10, height: 10)
+            } else if hasUpdate {
+                Circle()
+                    .stroke(ShelfTheme.updateGold.opacity(0.85), lineWidth: 1)
+                    .frame(width: 11, height: 11)
             }
             Circle()
                 .fill(dotColor)
@@ -835,6 +854,71 @@ private struct ToolNotificationDot: View {
         }
         .animation(.easeInOut(duration: 0.2), value: tool.badge)
         .animation(.easeInOut(duration: 0.2), value: isSelected)
+    }
+}
+
+// MARK: - Update Notices ---------------------------------------------------------
+
+/// One line under the dots: the active tool's update, and Slop Shelf's own. Takes no space when there are none.
+private struct UpdateNoticeStrip: View {
+    let tool: ShelfTool?
+    @ObservedObject var updater: AppUpdater
+    /// Passes the tool's id, or nil for Slop Shelf itself.
+    let onOpen: (String?) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let tool { ToolUpdateNotice(tool: tool) { onOpen(tool.id) } }
+            if updater.availableUpdate != nil {
+                ShelfUpdateNotice(ShelfConfig.appName) { onOpen(nil) }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
+    }
+}
+
+private struct ToolUpdateNotice: View {
+    @ObservedObject var tool: ShelfTool
+    let action: () -> Void
+
+    var body: some View {
+        if tool.availableUpdate != nil {
+            ShelfUpdateNotice(tool.manifest.name, action: action)
+        }
+    }
+}
+
+private struct ToolUpdateSettingsRow: View {
+    @ObservedObject var tool: ShelfTool
+
+    var body: some View {
+        if let update = tool.availableUpdate {
+            ShelfUpdateRow(
+                detail: tool.updateStatus.isEmpty ? update.detail : tool.updateStatus,
+                failed: tool.updateFailed,
+                busy: tool.installingUpdate,
+                links: update.links
+            ) {
+                Task { await tool.installUpdate() }
+            }
+        }
+    }
+}
+
+/// Gold dot on the Settings gear while a Slop Shelf update is waiting.
+private struct AppUpdateDot: View {
+    @ObservedObject var updater: AppUpdater
+
+    var body: some View {
+        if updater.availableUpdate != nil {
+            Circle()
+                .fill(ShelfTheme.updateGold)
+                .frame(width: 6, height: 6)
+                .offset(x: -3, y: 3)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Slop Shelf update available")
+        }
     }
 }
 
@@ -1566,6 +1650,8 @@ public struct ShelfSettingsView: View {
                             }
                             .zIndex(50)
 
+                            ToolUpdateSettingsRow(tool: tool)
+
                             if let customSettings = tool.makeSettingsView() {
                                 customSettings
                             }
@@ -1616,16 +1702,17 @@ public struct ShelfSettingsView: View {
                 }
 
                 if let rel = updater.availableUpdate {
-                    ShelfBanner(
-                        "Slop Shelf \(rel.version) available",
-                        style: .info,
-                        symbol: "arrow.down.circle.fill",
-                        dismissLabel: "Dismiss update notice",
-                        onDismiss: updater.updating ? nil : { updater.dismissAvailableUpdate() }
+                    let installFailed = updater.statusKind == .error
+                    ShelfUpdateRow(
+                        detail: updater.updating || installFailed
+                            ? updater.statusText
+                            : "\(ShelfConfig.appVersion) → \(rel.version)",
+                        failed: installFailed,
+                        busy: updater.updating,
+                        links: [rel.pageLink].compactMap { $0 },
+                        actionTitle: "Update & Relaunch"
                     ) {
-                        ShelfCapsuleButton(updater.updating ? "Updating…" : "Update & Relaunch", tint: .blue) {
-                            Task { await updater.installAvailableUpdate() }
-                        }
+                        Task { await updater.installAvailableUpdate() }
                     }
                 }
 
@@ -1657,12 +1744,12 @@ public struct ShelfSettingsView: View {
 
                 ShelfPermissionsSettingsSection(tools: model.enabledTools, uiState: permissionsUI)
 
-                if !updater.statusText.isEmpty && (updater.availableUpdate == nil || updater.updating || updater.statusKind != .info) {
+                if !updater.statusText.isEmpty && updater.availableUpdate == nil {
                     ShelfBanner(
                         updater.statusText,
                         style: updaterBannerStyle(updater.statusKind),
                         dismissLabel: "Dismiss status",
-                        onDismiss: updater.updating ? nil : { updater.clearStatus() }
+                        onDismiss: { updater.clearStatus() }
                     )
                 }
 
@@ -1753,6 +1840,7 @@ public struct ShelfFeedbackView: View {
     @State private var includeDiagnostics = true
     @State private var sending = false
     @State private var statusMessage = ""
+    @State private var issueLink: ShelfLink?
     @State private var errorMessage = ""
 
     public var body: some View {
@@ -1836,7 +1924,9 @@ public struct ShelfFeedbackView: View {
                     statusMessage,
                     style: .success,
                     dismissLabel: "Dismiss notice",
-                    onDismiss: { statusMessage = "" }
+                    onDismiss: { statusMessage = "" },
+                    trailing: { EmptyView() },
+                    footer: { ShelfLinkRow([issueLink].compactMap { $0 }) }
                 )
             }
             if !errorMessage.isEmpty {
@@ -1846,7 +1936,7 @@ public struct ShelfFeedbackView: View {
             HStack {
                 Text(ShelfConfig.feedbackEndpoint == nil
                      ? "Opens a pre-filled GitHub Issue with diagnostics."
-                     : "Sends straight to GitHub Issues — no login needed.")
+                     : "Posts publicly on GitHub — no login needed.")
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
                 Spacer()
@@ -1874,6 +1964,7 @@ public struct ShelfFeedbackView: View {
         sending = true
         errorMessage = ""
         statusMessage = ""
+        issueLink = nil
         let enabled = model.enabledTools.map(\.manifest.name)
         Task {
             defer { sending = false }
@@ -1889,6 +1980,7 @@ public struct ShelfFeedbackView: View {
                 statusMessage = res.openedInBrowser
                     ? "Opened pre-filled issue on GitHub!"
                     : "Sent! Created GitHub issue."
+                issueLink = res.issueLink
                 title = ""
                 details = ""
                 model.feedbackToolID = nil

@@ -243,7 +243,6 @@ struct VidRippaView: View {
     var onRetry: (DownloadJob) -> Void
     var onDismiss: (DownloadJob) -> Void
     var onShowFile: (URL) -> Void
-    var onUpdate: () -> Void
     var onReportError: (String) -> Void
 
     var body: some View {
@@ -275,18 +274,6 @@ struct VidRippaView: View {
                         onDismiss: { onDismiss(job) },
                         onShowFile: onShowFile
                     )
-                }
-            }
-
-            if !m.updateNote.isEmpty {
-                ShelfBanner(
-                    m.updateNote,
-                    style: .info,
-                    symbol: "arrow.triangle.2.circlepath",
-                    dismissLabel: "Dismiss update notice",
-                    onDismiss: { m.updateNote = "" }
-                ) {
-                    ShelfCapsuleButton("Update", tint: .blue, action: onUpdate)
                 }
             }
         }
@@ -599,10 +586,10 @@ struct VidRippaSettingsSection: View {
                 )
                 .help("Choose download folder")
             }
-            ShelfSettingsRow("Check for Updates") {
+            ShelfSettingsRow("Check for Updates", detail: model.updateCheck) {
                 ShelfSymbolButton(
                     symbol: "arrow.triangle.2.circlepath",
-                    tooltip: "Check for yt-dlp & ffmpeg updates",
+                    tooltip: "Check for yt-dlp, deno & ffmpeg updates",
                     action: onCheckTools
                 )
             }
