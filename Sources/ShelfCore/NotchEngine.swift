@@ -218,6 +218,8 @@ public final class NotchPanel: NSPanel {
     public let state: PanelState
     public let hostScreen: NSScreen
     public var lastKey = Date.distantPast
+    /// Bumped when this panel opens or closes. Kept per panel so opening one display never cancels another's close.
+    var closeGeneration = 0
     public var onEscape: () -> Void = {}
 
     public init(screen: NSScreen) {
@@ -603,7 +605,10 @@ public final class NotchController: NSObject {
     @objc public func rebuild() {
         closeNow()
         hideNudges()
-        panels.forEach { $0.orderOut(nil) }
+        panels.forEach {
+            $0.closeGeneration += 1
+            $0.orderOut(nil)
+        }
 
         let all = NSScreen.screens
         let notched = all.filter { $0.safeAreaInsets.top > 0 }
@@ -909,6 +914,7 @@ public final class NotchController: NSObject {
         if let other = openPanel, other !== p { closeNow() }
 
         closingGeneration += 1
+        p.closeGeneration += 1
         fitGeneration += 1
         hoverTimer?.invalidate()
         hoverTimer = nil
@@ -1205,7 +1211,8 @@ public final class NotchController: NSObject {
         guard let p = openPanel else { return }
         stopWatching()
         closingGeneration += 1
-        let gen = closingGeneration
+        p.closeGeneration += 1
+        let gen = p.closeGeneration
         p.makeFirstResponder(nil)
         p.state.isOpen = false
         let collapseToPill = p.state.prepareCloseTransition(
@@ -1218,7 +1225,7 @@ public final class NotchController: NSObject {
             p.state.expanded = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + ShelfMetrics.openAnim * 1.15) { [weak self, weak p] in
-            guard let self, let p, self.closingGeneration == gen else { return }
+            guard let self, let p, p.closeGeneration == gen else { return }
             self.finishClose(p)
         }
     }
@@ -1227,6 +1234,7 @@ public final class NotchController: NSObject {
         guard let p = openPanel else { return }
         stopWatching()
         closingGeneration += 1
+        p.closeGeneration += 1
         p.state.isOpen = false
         p.state.expanded = false
         finishClose(p)
@@ -1257,7 +1265,7 @@ public final class NotchController: NSObject {
         p.state.showContent = false
         p.state.clearTransitionState()
         placeClosed(p)
-        suppressHoverUntilExit = isMouseOverTrigger(p)
+        if openPanel == nil { suppressHoverUntilExit = isMouseOverTrigger(p) }
         if p.isKeyWindow { p.orderOut(nil) }
         p.orderFrontRegardless()
     }

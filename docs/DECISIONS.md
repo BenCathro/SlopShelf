@@ -32,6 +32,14 @@
   - *Why:* SDK folders such as `~/Library/Caches/SentryCrash` hold one subfolder per unrelated app. A folder counts as shared if it is in `sharedSDKFolders` or also holds data for an installed app from another maker.
   - **[Rejected] Treating any folder containing the target app's data as its vendor's folder:** Offered TeamViewer and Raycast data when removing The Unarchiver.
 
+## Data Safety (Tools & Drafts)
+
+- **[In-Test] Tool and draft folders are only removed or replaced through `DropInToolFiles`, and always go to the Bin:**
+  - *Why:* Remove, Publish, Restore and Sloppr's Cancel could each destroy a user's own work in one click. Removing asks first; replacing also saves a snapshot; a failed Bin move leaves the folder in place.
+  - Tool IDs are checked before they become folder names, because a blank ID resolved to the whole `Tools` folder.
+- **[In-Test] The updater's swap script only moves apps and rolls back on failure:**
+  - **[Rejected] Deleting the old app before moving the new one in:** A failed move left no app at all. Leftovers are cleared at the next launch.
+
 ## Signing & Releases
 
 - **[Shipped] Sign with one pinned, self-signed "Slop Shelf" certificate:**
@@ -41,6 +49,15 @@
   - **[Rejected] Ad-hoc signing for releases:** Its identity changes with every build, so permissions reset on each update.
 
 ## Tooling & Drop-In Architecture
+
+- **[In-Test] A busy drop-in tool is never replaced or reloaded:**
+  - *Why:* Refreshing used to swap in a new `DropInTool` (stranding the running process) or reload the page (killing it). Changes now load about 2 seconds after its work ends, and pages reload only when the tool's own files changed.
+- **[In-Test] Only the tool's own `file://` page gets `window.slopShelf`:**
+  - *Why:* The bridge runs helpers and reads the clipboard. Web links open in the browser; frames may load websites but get no bridge.
+- **[In-Test] Dialogs raised by a tool page use `confirmModalKeepingShelfOpen`:**
+  - *Why:* Closing the shelf destroys the page that is waiting for the answer.
+- **[In-Test] Playr browses sections in a second, short-lived web view:**
+  - *Why:* Loading Playlists or Albums in the player's own page stopped the music.
 
 - **[Shipped] Island-only `460pt` UI for drop-in tools (`kind: "web"` + `window.slopShelf` bridge v2 + native `tool.json` settings):**
   - **[Rejected] Letting drop-in tools spawn standalone desktop `.app` windows or committing compiled binaries:** Breaks shelf ergonomics and blows past Slop Store size limits (`500 KB/file`, `1.5 MB` total). Compile Swift CLI helpers lazily into `~/Library/Caches/SlopShelf/<tool-id>/`.

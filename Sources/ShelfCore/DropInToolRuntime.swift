@@ -152,73 +152,75 @@ public final class DropInToolManager: ObservableObject {
 
     /// Loads all valid drop-in tools currently installed in `~/Library/Application Support/SlopShelf/Tools/`.
     /// Any tool whose `id` is in `storeIDs` graduates out of `My Slop` (`isPersonal = false`) while remaining in Slop Store / Your Slop Shelf.
-    public func loadInstalledTools(storeIDs: Set<String> = []) -> [DropInTool] {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: ShelfPaths.dropInTools,
+    /// Reuses matching `existingTools` so a refresh never loses track of work a tool is running.
+    public func loadInstalledTools(
+        storeIDs: Set<String> = [],
+        existingTools: [ShelfTool] = [],
+        root: URL? = nil
+    ) -> [DropInTool] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root ?? ShelfPaths.dropInTools,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        var loaded: [DropInTool] = []
-        let decoder = JSONDecoder()
-        for dir in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            let manifestURL = dir.appendingPathComponent("tool.json")
-            guard let data = try? Data(contentsOf: manifestURL),
-                  let manifest = try? decoder.decode(DropInManifest.self, from: data) else {
-                continue
+        let existing = existingTools.compactMap { $0 as? DropInTool }.filter { !$0.isDevelopment }
+        return entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).compactMap { dir in
+            reconcile(folder: dir, existing: existing) { manifest in
+                DropInTool(definition: manifest, folderURL: dir, graduatedToStore: storeIDs.contains(manifest.id))
             }
-            let graduatedToStore = storeIDs.contains(manifest.id)
-            loaded.append(DropInTool(definition: manifest, folderURL: dir, graduatedToStore: graduatedToStore))
         }
-        return loaded
     }
 
     /// Loads usable Sloppr drafts currently toggled ON for "Test in shelf".
-    /// Reuses existing `DropInTool` instances whose manifest hasn't changed (triggering live WebView hot-reload) to avoid UI flicker.
+    /// Reuses existing `DropInTool` instances, hot-reloading the web page only when the draft's own files changed.
     public func loadDevDraftTools(
         testingDraftIDs: [String],
         existingTools: [ShelfTool] = [],
         draftsRoot: URL? = nil
     ) -> [DropInTool] {
-        let fm = FileManager.default
         let root = draftsRoot ?? ShelfPaths.draftTools
-        let decoder = JSONDecoder()
-        let existingDevByID: [String: DropInTool] = Dictionary(
-            uniqueKeysWithValues: existingTools
-                .compactMap { $0 as? DropInTool }
-                .filter(\.isDevelopment)
-                .map { ($0.id, $0) }
-        )
-
-        var loaded: [DropInTool] = []
-        for draftID in testingDraftIDs {
+        let existing = existingTools.compactMap { $0 as? DropInTool }.filter(\.isDevelopment)
+        return testingDraftIDs.compactMap { draftID in
             let dir = root.appendingPathComponent(draftID, isDirectory: true)
-            let manifestURL = dir.appendingPathComponent("tool.json")
-            guard let data = try? Data(contentsOf: manifestURL),
-                  let manifest = try? decoder.decode(DropInManifest.self, from: data) else {
-                continue
-            }
-            let entryURL = dir.appendingPathComponent(manifest.entrypoint)
-            guard fm.fileExists(atPath: entryURL.path) else { continue }
-
-            let runtimeID = DropInTool.devToolID(forDraftID: draftID)
-            if let existing = existingDevByID[runtimeID],
-               existing.definition == manifest,
-               existing.folderURL.standardizedFileURL == dir.standardizedFileURL {
-                existing.reloadWebView()
-                loaded.append(existing)
-            } else {
-                loaded.append(DropInTool(
+            return reconcile(folder: dir, existing: existing) { manifest in
+                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(manifest.entrypoint).path) else { return nil }
+                return DropInTool(
                     definition: manifest,
                     folderURL: dir,
                     graduatedToStore: false,
                     isDevelopment: true,
                     draftID: draftID
-                ))
+                )
             }
         }
-        return loaded
+    }
+
+    /// Picks the tool to show for `folder`: the existing one while it is busy or still matches, otherwise a new one.
+    private func reconcile(
+        folder: URL,
+        existing: [DropInTool],
+        make: (DropInManifest) -> DropInTool?
+    ) -> DropInTool? {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+        let current = existing.first { $0.folderURL.standardizedFileURL.path == folder.standardizedFileURL.path }
+        let fingerprint = DropInToolFiles.fingerprint(of: folder)
+
+        if let current, current.isBusy {
+            // Swapping or reloading now would strand or kill its work, so catch up once it finishes.
+            current.reloadPending = true
+            return current
+        }
+        guard let manifest = DropInToolFiles.manifest(in: folder), let fresh = make(manifest) else { return nil }
+        if let current, current.definition == manifest, current.graduatedToStore == fresh.graduatedToStore {
+            if current.loadedFingerprint != fingerprint {
+                current.loadedFingerprint = fingerprint
+                if manifest.kind == "web" { current.reloadWebView() }
+            }
+            return current
+        }
+        fresh.loadedFingerprint = fingerprint
+        return fresh
     }
 
     public var remoteCatalogIDs: Set<String> {
@@ -283,10 +285,10 @@ public final class DropInToolManager: ObservableObject {
         // Validate manifest before installing
         let data = try Data(contentsOf: toolRoot.appendingPathComponent("tool.json"))
         let manifest = try JSONDecoder().decode(DropInManifest.self, from: data)
-
-        try fm.createDirectory(at: ShelfPaths.dropInTools, withIntermediateDirectories: true)
-        let dst = ShelfPaths.dropInTools.appendingPathComponent(manifest.id, isDirectory: true)
-        try DependencyManager.replaceAtomically(destination: dst, with: toolRoot)
+        guard manifest.id == entry.id else {
+            throw ShelfError("\(entry.name) wasn't installed because its ID doesn't match its Slop Store listing.")
+        }
+        try DropInToolFiles.install(id: manifest.id, from: toolRoot)
         var cached = Set(UserDefaults.standard.stringArray(forKey: Self.cachedStoreIDsKey) ?? [])
         cached.insert(manifest.id)
         cached.insert(entry.id)
@@ -295,10 +297,32 @@ public final class DropInToolManager: ObservableObject {
         onToolsChanged()
     }
 
-    public func uninstall(id: String) {
-        let dir = ShelfPaths.dropInTools.appendingPathComponent(id, isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        shelfLog("Uninstalled drop-in tool '\(id)'", category: "DropIn")
+    /// Asks first, then moves the tool's folder to the Bin.
+    public func confirmUninstall(_ tool: ShelfTool?) {
+        guard let tool = tool as? DropInTool, !tool.isDevelopment, let host = tool.host else { return }
+        let running = tool.hasActiveWork ? " It's still running, so it will be stopped first." : ""
+        guard host.confirmModalKeepingShelfOpen(
+            title: "Remove “\(tool.manifest.name)”?",
+            message: "Its folder will move to the Bin, so you can still get it back.\(running)",
+            confirmTitle: "Move to Bin",
+            cancelTitle: "Keep"
+        ) else { return }
+        do {
+            try uninstall(tool)
+        } catch {
+            host.alertModalKeepingShelfOpen(
+                title: "Couldn't remove “\(tool.manifest.name)”",
+                message: "Nothing was deleted. \(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// Stops the tool and moves its folder to the Bin. If that fails, the folder stays where it is.
+    public func uninstall(_ tool: DropInTool, moveToBin: (URL) throws -> Void = DropInToolFiles.moveToBin) throws {
+        guard !tool.isDevelopment else { return }
+        tool.cancelAllWork()
+        try moveToBin(tool.folderURL)
+        shelfLog("Moved drop-in tool '\(tool.id)' to the Bin", category: "DropIn")
         onToolsChanged()
     }
 }
@@ -307,7 +331,7 @@ public final class DropInToolManager: ObservableObject {
 
 @MainActor
 public final class DropInTool: ShelfTool {
-    public static let devIDPrefix = "dev."
+    public nonisolated static let devIDPrefix = "dev."
 
     public static func devToolID(forDraftID draftID: String) -> String {
         "\(devIDPrefix)\(draftID)"
@@ -344,7 +368,14 @@ public final class DropInTool: ShelfTool {
     @Published public var reloadToken = UUID()
 
     private var runTask: Task<Void, Never>?
+    /// Identifies the current script run, so a cancelled run that finishes late can't overwrite the next one's state.
+    private var currentRunID: UUID?
     private var activeWebTasks: [String: Task<Void, Never>] = [:]
+    /// State of the tool's files when they were last loaded, and whether newer ones are waiting for work to finish.
+    var loadedFingerprint: Int?
+    var reloadPending = false
+    /// True while replacing or reloading this tool would interrupt something.
+    var isBusy: Bool { hasActiveWork || (webKeepsOpen && webScriptDispatcher != nil) }
     private weak var folderPicker: NSOpenPanel?
     fileprivate var webScriptDispatcher: ((String) -> Void)?
 
@@ -487,11 +518,19 @@ public final class DropInTool: ShelfTool {
             },
             onRestoreSnapshot: { [weak self] snap in
                 guard let self else { return }
+                let running = self.hasActiveWork ? " It's still running, so it will be stopped first." : ""
+                guard self.host?.confirmModalKeepingShelfOpen(
+                    title: "Restore previous build?",
+                    message: "Replace “\(self.manifest.name)” with the build from \(snap.displayDate) (v\(snap.version))? Your current build is saved first, so you can switch back.\(running)",
+                    confirmTitle: "Restore Build",
+                    cancelTitle: "Cancel"
+                ) == true else { return }
+                self.cancelAllWork()
                 do {
                     try DropInToolHistory.restore(snapshot: snap, to: self.folderURL)
                     self.host?.reloadDropInTools()
                 } catch {
-                    self.host?.alertModal(title: "Couldn't restore build", message: error.localizedDescription)
+                    self.host?.alertModalKeepingShelfOpen(title: "Couldn't restore build", message: error.localizedDescription)
                 }
             },
             onReportIssue: { [weak self] in
@@ -519,17 +558,35 @@ public final class DropInTool: ShelfTool {
 
     public override func closed() {
         dispatchWebEvent(name: "slopshelf:lifecycle", payload: ["event": "closed"])
+        reloadWhenIdle()
+    }
+
+    /// Picks up file changes that arrived mid-run. The delay lets a page react to its helper finishing (e.g. start a follow-up step).
+    private func reloadWhenIdle() {
+        guard reloadPending else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, self.reloadPending, !self.isBusy else { return }
+            self.reloadPending = false
+            self.host?.reloadDropInTools()
+        }
     }
 
     public override func cancelAllWork() {
         runTask?.cancel()
         runTask = nil
-        running = false
+        currentRunID = nil
+        if running {
+            running = false
+            progress = nil
+            statusText = "Cancelled"
+        }
         cancelAllWebProcesses()
         webKeepsOpen = false
         badge = nil
         menuBarTitle = nil
         host?.updateMenuBarSummary()
+        reloadWhenIdle()
     }
 
     private func cancelAllWebProcesses() {
@@ -611,6 +668,17 @@ public final class DropInTool: ShelfTool {
         default:
             throw ShelfError("Script '\(trimmed)' is not executable (run chmod +x or use .py / .sh / .zsh).")
         }
+    }
+
+    /// Only a page loaded from the tool's own folder may use `window.slopShelf`.
+    nonisolated static func acceptsBridgeMessage(isMainFrame: Bool, scheme: String) -> Bool {
+        isMainFrame && scheme.lowercased() == "file"
+    }
+
+    nonisolated static func isToolPage(_ url: URL, in folder: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        return url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root + "/")
     }
 
     public func currentInputPayload() -> [String: Any] {
@@ -891,6 +959,7 @@ public final class DropInTool: ShelfTool {
             }
         case "setKeepsOpen":
             webKeepsOpen = (dict["value"] as? Bool) ?? false
+            if !webKeepsOpen { reloadWhenIdle() }
         case "hold":
             if (dict["value"] as? Bool) == true {
                 host?.setHold(true)
@@ -967,12 +1036,13 @@ public final class DropInTool: ShelfTool {
             let message = (dict["message"] as? String) ?? ""
             let confirmTitle = (dict["confirmTitle"] as? String) ?? "OK"
             let cancelTitle = (dict["cancelTitle"] as? String) ?? "Cancel"
-            let confirmed = host?.confirmModal(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle) ?? false
+            // Closing the shelf would destroy the page that is waiting for this answer.
+            let confirmed = host?.confirmModalKeepingShelfOpen(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle) ?? false
             resolveWebRequest(reqId: reqId, ok: true, payload: confirmed)
         case "alert":
             let title = (dict["title"] as? String) ?? manifest.name
             let message = (dict["message"] as? String) ?? ""
-            host?.alertModal(title: title, message: message)
+            host?.alertModalKeepingShelfOpen(title: title, message: message)
         case "setHeight":
             if let h = dict["value"] as? Double {
                 webHeight = Self.clampedWebHeight(CGFloat(h))
@@ -1053,8 +1123,13 @@ public final class DropInTool: ShelfTool {
             let env = toolEnvironment(extra: extraEnv)
             let workingDir = folderURL
             let category = "Tool:\(id)"
-            Task { [weak self] in
+            let taskID = UUID().uuidString
+            activeWebTasks[taskID] = Task { [weak self] in
                 guard let self else { return }
+                defer {
+                    self.activeWebTasks.removeValue(forKey: taskID)
+                    self.reloadWhenIdle()
+                }
                 let errBox = ThreadSafeLineBuffer()
                 do {
                     let stdout = try await ProcessRunner.run(
@@ -1098,6 +1173,7 @@ public final class DropInTool: ShelfTool {
 
             let task = Task { [weak self] in
                 guard let self else { return }
+                defer { self.reloadWhenIdle() }
                 do {
                     _ = try await ProcessRunner.run(
                         resolved.executable,
@@ -1172,6 +1248,8 @@ public final class DropInTool: ShelfTool {
         badge = .progress(nil)
 
         let env = toolEnvironment()
+        let runID = UUID()
+        currentRunID = runID
 
         let exe: URL
         var args: [String] = []
@@ -1185,6 +1263,7 @@ public final class DropInTool: ShelfTool {
 
         runTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.reloadWhenIdle() }
             var outputLines: [String] = []
             do {
                 _ = try await ProcessRunner.run(
@@ -1195,6 +1274,7 @@ public final class DropInTool: ShelfTool {
                     logCategory: "Tool:\(id)",
                     onLine: { line in
                         Task { @MainActor in
+                            guard self.currentRunID == runID else { return }
                             if line.hasPrefix("SLOP_PROGRESS ") {
                                 let rest = line.dropFirst("SLOP_PROGRESS ".count)
                                 let parts = rest.split(separator: " ", maxSplits: 1)
@@ -1213,16 +1293,16 @@ public final class DropInTool: ShelfTool {
                         }
                     }
                 )
+                guard self.currentRunID == runID else { return }
                 self.running = false
                 self.progress = 1
                 self.statusText = "Done"
                 self.badge = self.host?.isToolVisible(self.id) == true ? nil : .done
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .done, message: "\(self.manifest.name) finished")
             } catch is CancellationError {
-                self.running = false
-                self.statusText = "Cancelled"
-                self.badge = nil
+                // cancelAllWork() has already updated the state.
             } catch {
+                guard self.currentRunID == runID else { return }
                 self.running = false
                 self.errorText = error.localizedDescription
                 self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
@@ -1708,6 +1788,7 @@ private struct DropInWebToolView: NSViewRepresentable {
 
             const pending = new Map();
             let seq = 1;
+            const pageId = Math.random().toString(36).slice(2);
             window.__slopResolve = function(reqId, ok, payload) {
                 const entry = pending.get(reqId);
                 if (!entry) return;
@@ -1719,7 +1800,7 @@ private struct DropInWebToolView: NSViewRepresentable {
                 try { window.webkit.messageHandlers.slopShelf.postMessage(payload); } catch (_) {}
             };
             const request = (action, params) => new Promise((resolve, reject) => {
-                const reqId = 'r' + (seq++);
+                const reqId = pageId + '-' + (seq++);
                 pending.set(reqId, { resolve, reject });
                 post(Object.assign({ action, reqId }, params || {}));
             });
@@ -1827,6 +1908,23 @@ private struct DropInWebToolView: NSViewRepresentable {
             self.tool = tool
         }
 
+        /// The bridge can run helpers and read the clipboard, so the tool's page can't be replaced by a website.
+        /// Links open in the browser; embedded frames may still load websites, but never get the bridge.
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = action.request.url else { return decisionHandler(.cancel) }
+            if let target = action.targetFrame, !target.isMainFrame { return decisionHandler(.allow) }
+            if let folder = tool?.folderURL, DropInTool.isToolPage(url, in: folder) { return decisionHandler(.allow) }
+            decisionHandler(.cancel)
+            if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+               ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             Task { @MainActor [weak self] in
                 guard let tool = self?.tool else { return }
@@ -1836,7 +1934,10 @@ private struct DropInWebToolView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let dict = message.body as? [String: Any] else { return }
+            guard DropInTool.acceptsBridgeMessage(
+                isMainFrame: message.frameInfo.isMainFrame,
+                scheme: message.frameInfo.securityOrigin.protocol
+            ), let dict = message.body as? [String: Any] else { return }
             Task { @MainActor [weak self] in
                 self?.tool?.handleWebMessage(dict)
             }

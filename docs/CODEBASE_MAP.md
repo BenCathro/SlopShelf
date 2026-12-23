@@ -17,7 +17,7 @@
 | `ProcessRunner.swift` | ~295 | `ProcessRegistry` (`actor` tracking active child PIDs & temp dirs), `ProcessRunner` (cancellable process execution), `LoginShellEnvironment` |
 | `DependencyManager.swift` | ~210 | `DependencySpec`, `DependencyManager` (atomic on-demand CLI binary downloads + version checks) |
 | `DropInToolRuntime.swift` | ~1,850 | **Large file — use outline/symbol lookup.** `DropInManifest`, `DropInField`, `DropInPermission`, `RemoteToolCatalog`, `RemoteToolEntry`, `DropInToolManager`, `DropInTool` (WebView JS bridge v2 `window.slopShelf`, script execution, settings/env injection, path-traversal guard) |
-| `DropInToolLifecycle.swift` | ~670 | `DropInToolCreatorRegistry`, `DropInDevShelfRegistry`, `DropInDevTestChecklistRegistry`, `DropInToolHistory` (snapshots/restore), `DropInToolStoreService` (preflight secret scan & submission), `ShelfDirectoryWatcher` (live hot-reload) |
+| `DropInToolLifecycle.swift` | ~670 | `DropInToolCreatorRegistry`, `DropInDevShelfRegistry`, `DropInDevTestChecklistRegistry`, `DropInToolFiles` (tool ID checks, safe install/replace, Bin moves, change fingerprint), `DropInToolHistory` (snapshots/restore), `DropInToolStoreService` (preflight secret scan & submission), `ShelfDirectoryWatcher` (live hot-reload) |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
 | `ShelfLogger.swift` | ~85 | `ShelfLogger` (rotating file logger + home-directory redaction) |
@@ -66,13 +66,14 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 
 ## 5. Fast Test Filters (`Tests/SlopShelfTests/SlopShelfTests.swift`)
 
-All unit tests currently live inside `final class SlopShelfTests` (~1,975 lines). Run a single subsystem fast with `swift test --filter <pattern>`:
+All unit tests currently live in one file, inside `SlopShelfTests` and `ShelfSafetyTests`. Run a single subsystem fast with `swift test --filter <pattern>`:
 
 | Subsystem | Filter Pattern (`swift test --filter ...`) | What It Covers |
 |---|---|---|
 | Core / Utils | `VersionComparison` · `LogRedaction` · `SmartInputRouting` · `AppUpdater` | Version semver, log redaction, tool routing priorities, update dismissal |
 | Notch / Pill / Badges | `NonNotchFloatingPill` · `Badge` · `AgentInspection` | Non-notch alignment & morphing, badge auto-switch/clear, ephemeral Peekaboo inspection |
 | Permissions | `Permissions` | Centralized permission states, guidance, declarations |
+| Data safety, reloads, bridge access, updater swap | `ShelfSafetyTests` | Bin/snapshot on remove, publish & restore; running tools survive refreshes; bridge limited to the tool page; Cancel then Run; update rollback; display switching |
 | Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |

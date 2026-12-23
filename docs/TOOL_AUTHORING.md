@@ -103,6 +103,7 @@ my-quick-tool/
 WebView tools automatically receive Slop Shelf's dark/glass CSS variables (`--shelf-bg`, `--shelf-card`, `--shelf-surface`, `--shelf-surface-hover`, `--shelf-border`, `--shelf-accent`, `--shelf-blue`, `--shelf-green`, `--shelf-orange`, `--shelf-red`, `--shelf-text`, `--shelf-muted`, `--shelf-radius`, `--shelf-radius-card`) and the `window.slopShelf` JS bridge:
 - **Settings:** `settings`, `getSettings()`, `setSetting(id, value)`, and `slopshelf:settings` event.
 - **Local Headless Scripts:** `run(script, args?, env?)`, `spawn(script, args?, env?)`, `kill(runId)`, and `slopshelf:proc` event (strictly scoped to the tool folder and cleanly terminated on Cancel/Quit).
+- **Page & reload rules:** `window.slopShelf` only works on pages in the tool's own folder, never in embedded frames, and web links open in the browser. File changes reload the page once nothing is running.
 - **Island Chrome & macOS Integration:** `setBadge(badge)`, `notify(message, badge?)`, `setKeepsOpen(bool)`, `setHeight(px)`, `revealInFinder(path)`, `pickFolder(opts?)`, `getInput()`, `clearInput()`, `slopshelf:input` event, `copy(text)`, and `openURL(url)`.
 
 ### `tool.json` Schema (Simple One-Shot Script Tool)

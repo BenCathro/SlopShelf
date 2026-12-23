@@ -512,7 +512,10 @@ public enum SlopperEngine {
         var slug = makeSlug(from: roughIdea)
         var folder = ShelfPaths.draftTools.appendingPathComponent(slug, isDirectory: true)
         var counter = 2
-        while fm.fileExists(atPath: folder.path) {
+        // Also skip IDs that installed tools use, so publishing this draft doesn't replace one.
+        while fm.fileExists(atPath: folder.path)
+            || (try? DropInToolFiles.validateToolID(slug)) == nil
+            || DropInToolFiles.installedFolder(id: slug) != nil {
             slug = "\(makeSlug(from: roughIdea))-\(counter)"
             folder = ShelfPaths.draftTools.appendingPathComponent(slug, isDirectory: true)
             counter += 1
@@ -571,10 +574,10 @@ public enum SlopperEngine {
         }()
 
         if isStoreTool {
-            let fm = FileManager.default
+            try DropInToolFiles.validateToolID(toolID)
             let draftFolder = ShelfPaths.draftTools.appendingPathComponent(toolID, isDirectory: true)
-            if fm.fileExists(atPath: draftFolder.path) {
-                try fm.removeItem(at: draftFolder)
+            if FileManager.default.fileExists(atPath: draftFolder.path) {
+                try DropInToolFiles.moveToBin(draftFolder)
             }
             try DropInToolHistory.copyToolContents(from: sourceFolder, to: draftFolder)
 
@@ -702,11 +705,30 @@ public enum SlopperEngine {
         )
     }
 
+    /// The installed tool that publishing `draft` would replace, unless the draft is an update to that same tool.
+    public static func toolReplaced(byPublishing draft: SlopDraftItem, toolsRoot: URL = ShelfPaths.dropInTools) -> DropInManifest? {
+        guard let manifest = draft.manifest,
+              !(draft.isStoreUpdate && draft.id == manifest.id),
+              let folder = DropInToolFiles.installedFolder(id: manifest.id, root: toolsRoot) else { return nil }
+        return DropInToolFiles.manifest(in: folder) ?? manifest
+    }
+
     /// Publishes a finished draft from `Drafts/<slug>/` into `Tools/<manifest.id>/` and records creator ownership.
+    /// Refuses to replace a different tool with the same ID unless `replacingExisting` is set. The old build and the draft go to the Bin.
     @MainActor
-    public static func publishDraft(_ draft: SlopDraftItem) throws -> DropInManifest {
+    public static func publishDraft(
+        _ draft: SlopDraftItem,
+        replacingExisting: Bool = false,
+        toolsRoot: URL = ShelfPaths.dropInTools,
+        historyRoot: URL? = nil,
+        moveToBin: (URL) throws -> Void = DropInToolFiles.moveToBin
+    ) throws -> DropInManifest {
         guard let manifest = draft.manifest, draft.hasValidEntrypoint else {
             throw ShelfError("This draft needs a valid tool.json and entrypoint before publishing.")
+        }
+        try DropInToolFiles.validateToolID(manifest.id)
+        if !replacingExisting, let existing = toolReplaced(byPublishing: draft, toolsRoot: toolsRoot) {
+            throw ShelfError("“\(existing.name)” already uses the ID “\(manifest.id)”. Change \"id\" in this draft's tool.json, or replace that tool.")
         }
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("slopshelf-pub-\(UUID().uuidString)", isDirectory: true)
@@ -717,9 +739,12 @@ public enum SlopperEngine {
             skipping: [".DS_Store", ".git", "__pycache__", "node_modules", "build-status.json"]
         )
 
-        let dst = ShelfPaths.dropInTools.appendingPathComponent(manifest.id, isDirectory: true)
-        try DependencyManager.replaceAtomically(destination: dst, with: staging)
-        try? fm.removeItem(at: draft.folderURL)
+        try DropInToolFiles.install(id: manifest.id, from: staging, root: toolsRoot, historyRoot: historyRoot, moveToBin: moveToBin)
+        do {
+            try moveToBin(draft.folderURL)
+        } catch {
+            shelfLog("Published '\(manifest.id)' but couldn't move its draft to the Bin: \(error.localizedDescription)", category: "Sloppr")
+        }
         DropInToolCreatorRegistry.recordAuthored(manifest.id)
         shelfLog("Published draft '\(draft.id)' to My Slop as '\(manifest.id)'", category: "Sloppr")
         return manifest
@@ -1066,9 +1091,10 @@ public enum SlopperEngine {
           - `await window.slopShelf.getSettings()` — fetches latest persisted settings
           - `await window.slopShelf.setSetting(id, value)` — persists a setting (works for both declared `"settings"` and extra tool state like selected mic/preset!) and syncs the Settings page live
           - `window.addEventListener('slopshelf:settings', (e) => { /* e.detail is updated settings map */ })`
+        - **One local page:** the bridge only works on pages inside your tool folder, never in embedded frames, and web links open in the browser.
         - **Running Local Headless Scripts & Native Helpers (stays strictly inside your tool folder):**
           - `const res = await window.slopShelf.run('helper.py', ['--list-mics'], { EXTRA_VAR: '1' })` → `{ ok, code, stdout, stderr, error? }`
-          - `const { runId } = await window.slopShelf.spawn('recorder.sh', ['--start'])` — long-running helper tracked by Slop Shelf (automatically terminated cleanly on Cancel, Quit, or Hot-reload!)
+          - `const { runId } = await window.slopShelf.spawn('recorder.sh', ['--start'])` — long-running helper tracked by Slop Shelf (automatically terminated cleanly on Cancel or Quit; file changes made while it runs load once it finishes)
           - `window.slopShelf.kill(runId)` — cleanly terminates a spawned helper (`SIGTERM` → `SIGKILL`)
           - `window.addEventListener('slopshelf:proc', (e) => { /* { runId, event: 'stdout'|'stderr'|'exit', line?, code?, cancelled?, error? } */ })`
           - Every script run/spawned automatically receives `SLOP_TOOL_DIR`, `SLOP_TOOL_ID`, `SLOP_SETTINGS_JSON`, `SLOP_SETTING_<UPPER_ID>`, and `SLOP_INPUT_JSON`.

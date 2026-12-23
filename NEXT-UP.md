@@ -6,7 +6,7 @@
 - **Baseline:** `main` (`v1.3.5`)
 
 ## Needs Review / Sign-Off
-- *(none)*
+- [ ] **Bug-hunt fixes** (`feature/bug-hunt-fixes`): 13 fixes for lost tools and drafts, stranded processes, web bridge access, updater rollback, Playr and display switching.
 
 ## In Progress
 - *(none)*

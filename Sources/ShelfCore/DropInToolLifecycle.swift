@@ -226,6 +226,121 @@ public enum DropInDevTestChecklistRegistry {
     }
 }
 
+// MARK: - Safe File Handling for Tool Folders ------------------------------------
+
+/// The only place that replaces or removes tool and draft folders. Nothing here deletes a user's work outright:
+/// whatever is replaced or removed goes to the Bin.
+public enum DropInToolFiles {
+    /// IDs of the built-in tools, which drop-in tools can't reuse.
+    private static let builtInIDs: Set<String> = ["vidrippa", "dropzone", "appcleanse", "slopper", "shortcuts", "ytmusic"]
+    /// Files that don't affect how a tool runs, so changing them never needs a reload.
+    private static let ignoredForReload: Set<String> = [
+        ".DS_Store", ".git", "__pycache__", "node_modules", "build-status.json", "SLOP_BRIEF.md"
+    ]
+
+    /// Tool IDs become folder names, so a blank ID or one containing `/` could otherwise point at the whole Tools folder or outside it.
+    @discardableResult
+    public static func validateToolID(_ id: String) throws -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        guard !id.isEmpty, id.count <= 100, !id.hasPrefix("."),
+              id == id.trimmingCharacters(in: .whitespacesAndNewlines),
+              id.rangeOfCharacter(from: forbidden) == nil else {
+            throw ShelfError("This tool's ID (“\(id)”) isn't valid. Use a short name such as “my-tool” for \"id\" in tool.json.")
+        }
+        guard !builtInIDs.contains(id.lowercased()), !id.hasPrefix(DropInTool.devIDPrefix) else {
+            throw ShelfError("The ID “\(id)” is reserved by Slop Shelf. Choose a different \"id\" in tool.json.")
+        }
+        return id
+    }
+
+    public static func manifest(in folder: URL) -> DropInManifest? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("tool.json")) else { return nil }
+        return try? JSONDecoder().decode(DropInManifest.self, from: data)
+    }
+
+    /// Finds the folder a tool with this ID already occupies, even if the folder has a different name.
+    public static func installedFolder(id: String, root: URL = ShelfPaths.dropInTools) -> URL? {
+        guard (try? validateToolID(id)) != nil else { return nil }
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        if let match = entries.first(where: { manifest(in: $0)?.id == id }) { return match }
+        let direct = root.appendingPathComponent(id, isDirectory: true)
+        return FileManager.default.fileExists(atPath: direct.path) ? direct : nil
+    }
+
+    public static func moveToBin(_ url: URL) throws {
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    }
+
+    /// Installs `source` as tool `id`. A build already there is saved as a rollback snapshot, then its whole folder goes to the Bin.
+    public static func install(
+        id: String,
+        from source: URL,
+        root: URL = ShelfPaths.dropInTools,
+        historyRoot: URL? = nil,
+        moveToBin: (URL) throws -> Void = DropInToolFiles.moveToBin
+    ) throws {
+        try validateToolID(id)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        guard let destination = installedFolder(id: id, root: root) else {
+            try fm.moveItem(at: source, to: root.appendingPathComponent(id, isDirectory: true))
+            return
+        }
+
+        let previousID = manifest(in: destination)?.id ?? id
+        try DropInToolHistory.snapshot(
+            toolID: previousID,
+            sourceFolder: destination,
+            label: "Before it was replaced",
+            baseRoot: historyRoot
+        )
+        // Hidden, so a half-finished swap is never loaded as a second copy of the tool.
+        let backupName = ".replaced-\(UUID().uuidString)"
+        _ = try fm.replaceItemAt(
+            destination,
+            withItemAt: source,
+            backupItemName: backupName,
+            options: [.withoutDeletingBackupItem]
+        )
+        let backup = destination.deletingLastPathComponent().appendingPathComponent(backupName, isDirectory: true)
+        guard fm.fileExists(atPath: backup.path) else { return }
+
+        // Give it a readable name in the Bin.
+        let holder = fm.temporaryDirectory.appendingPathComponent("slopshelf-replaced-\(UUID().uuidString)", isDirectory: true)
+        let named = holder.appendingPathComponent("\(destination.lastPathComponent) (previous build)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: holder, withIntermediateDirectories: true)
+            try fm.moveItem(at: backup, to: named)
+            try moveToBin(named)
+            try? fm.removeItem(at: holder)
+        } catch {
+            if fm.fileExists(atPath: named.path) { try? fm.moveItem(at: named, to: backup) }
+            shelfLog("Kept the previous build of '\(id)' at \(backup.path): \(error.localizedDescription)", category: "DropIn")
+        }
+    }
+
+    /// Changes whenever a file that affects the running tool is added, removed or edited.
+    public static func fingerprint(of folder: URL) -> Int {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys)) else { return 0 }
+        var entries: [String] = []
+        for case let url as URL in walker {
+            if ignoredForReload.contains(url.lastPathComponent) {
+                walker.skipDescendants()
+                continue
+            }
+            guard let values = try? url.resourceValues(forKeys: keys), values.isDirectory != true else { continue }
+            let modified = values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+            entries.append("\(url.path)|\(values.fileSize ?? 0)|\(modified)")
+        }
+        return entries.sorted().hashValue
+    }
+}
+
 // MARK: - Automatic Pre-Edit Rollback Snapshots ----------------------------------
 
 public struct ToolSnapshot: Identifiable, Equatable, Sendable {
@@ -271,6 +386,7 @@ public enum DropInToolHistory {
         baseRoot: URL? = nil
     ) throws -> ToolSnapshot {
         let fm = FileManager.default
+        try DropInToolFiles.validateToolID(toolID)
         let histRoot = historyDirectory(for: toolID, baseRoot: baseRoot)
         try fm.createDirectory(at: histRoot, withIntermediateDirectories: true)
 
@@ -318,13 +434,28 @@ public enum DropInToolHistory {
         return snaps.sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// Atomically restores a previous snapshot into `destination`.
+    /// Atomically restores a previous snapshot into `destination`, saving the current build as a new snapshot first
+    /// and keeping the folder's `.git` history and `node_modules`, which snapshots leave out.
     public static func restore(snapshot: ToolSnapshot, to destination: URL) throws {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("slopshelf-restore-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
         try copyToolContents(from: snapshot.folderURL, to: staging)
         try? fm.removeItem(at: staging.appendingPathComponent(".slop-snapshot.json"))
+        if fm.fileExists(atPath: destination.path) {
+            for name in [".git", "node_modules"] {
+                let kept = destination.appendingPathComponent(name)
+                guard fm.fileExists(atPath: kept.path) else { continue }
+                try fm.copyItem(at: kept, to: staging.appendingPathComponent(name))
+            }
+            // Staged first, because saving this may prune the snapshot being restored.
+            try Self.snapshot(
+                toolID: snapshot.toolID,
+                sourceFolder: destination,
+                label: "Before restore",
+                baseRoot: snapshot.folderURL.deletingLastPathComponent().deletingLastPathComponent()
+            )
+        }
         try DependencyManager.replaceAtomically(destination: destination, with: staging)
         shelfLog("Restored snapshot '\(snapshot.id)' for tool '\(snapshot.toolID)'", category: "History")
     }

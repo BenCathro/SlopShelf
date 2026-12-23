@@ -1,3 +1,5 @@
+import SwiftUI
+import WebKit
 import XCTest
 @testable import AppCleanseTool
 @testable import DropZoneTool
@@ -1314,7 +1316,12 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertTrue(devTool.manifest.isDevelopment)
         let initialToken = devTool.reloadToken
 
-        // Second load with unchanged tool.json reuses instance and bumps reloadToken for live WebView hot-reload
+        // Reloading with nothing changed must leave the running page alone
+        _ = manager.loadDevDraftTools(testingDraftIDs: ["quick-timer"], existingTools: [devTool], draftsRoot: draftsRoot)
+        XCTAssertEqual(devTool.reloadToken, initialToken)
+
+        // An edited page reuses the instance and bumps reloadToken for live WebView hot-reload
+        try "<html>v2 edited</html>".write(to: usableDir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
         let secondLoad = manager.loadDevDraftTools(
             testingDraftIDs: ["quick-timer"],
             existingTools: [devTool],
@@ -1971,5 +1978,375 @@ private final class DummyHost: ShelfHostContext {
     func reloadDropInTools() {}
     func updateMenuBarSummary() {}
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { false }
+    func alertModal(title: String, message: String) {}
+}
+
+// MARK: - Data Safety, Reload & Bridge Regressions
+
+@MainActor
+final class ShelfSafetyTests: XCTestCase {
+    private let fm = FileManager.default
+    private var root: URL!
+    private var tools: URL { root.appendingPathComponent("Tools", isDirectory: true) }
+    private var drafts: URL { root.appendingPathComponent("Drafts", isDirectory: true) }
+    private var history: URL { root.appendingPathComponent("History", isDirectory: true) }
+    private var bin: URL { root.appendingPathComponent("Bin", isDirectory: true) }
+
+    override func setUp() async throws {
+        root = fm.temporaryDirectory.appendingPathComponent("slop-safety-\(UUID().uuidString)", isDirectory: true)
+        for dir in [tools, drafts, history, bin] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    override func tearDown() async throws {
+        try? fm.removeItem(at: root)
+    }
+
+    /// Stands in for the real Bin.
+    private func moveToFakeBin(_ url: URL) throws {
+        try fm.moveItem(at: url, to: bin.appendingPathComponent(url.lastPathComponent))
+    }
+
+    @discardableResult
+    private func makeTool(_ id: String, folder: String? = nil, in parent: URL? = nil, page: String = "<p>hi</p>", kind: String = "web", entry: String = "index.html") throws -> URL {
+        let dir = (parent ?? tools).appendingPathComponent(folder ?? id, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try #"{"id":"\#(id)","name":"T","version":"1.0.0","tagline":"t","symbol":"star","kind":"\#(kind)","entrypoint":"\#(entry)"}"#
+            .write(to: dir.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        try write(page, to: dir.appendingPathComponent(entry))
+        return dir
+    }
+
+    private func write(_ text: String, to url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+
+    /// A tool ID no earlier run has saved settings under; whatever this run saves is removed afterwards.
+    private func uniqueID(_ name: String) -> String {
+        let id = "\(name)-\(UUID().uuidString.lowercased())"
+        addTeardownBlock {
+            let defaults = UserDefaults.standard
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("tool.\(id).") {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        return id
+    }
+
+    private func read(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+
+    private func waitUntil(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        return condition()
+    }
+
+    private func isAlive(_ pidFile: URL) -> Bool {
+        guard let pid = read(pidFile).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { return false }
+        return kill(pid, 0) == 0
+    }
+
+    // MARK: Losing work
+
+    func testUninstallAsksThenMovesTheRealFolderToTheBin() throws {
+        // The folder's name differs from the tool's ID, as when someone renames it.
+        let dir = try makeTool("mine", folder: "renamed-folder")
+        let manager = DropInToolManager()
+        let tool = try XCTUnwrap(manager.loadInstalledTools(root: tools).first)
+        let host = FakeHost()
+        tool.host = host
+
+        host.confirmAnswer = false
+        manager.confirmUninstall(tool)
+        XCTAssertEqual(host.confirmations, 1)
+        XCTAssertTrue(fm.fileExists(atPath: dir.path))
+
+        XCTAssertThrowsError(try manager.uninstall(tool, moveToBin: { _ in throw ShelfError("no Bin") }))
+        XCTAssertTrue(fm.fileExists(atPath: dir.path), "A failed Bin move must never fall back to deleting")
+
+        try manager.uninstall(tool, moveToBin: moveToFakeBin)
+        XCTAssertFalse(fm.fileExists(atPath: dir.path))
+        XCTAssertEqual(read(bin.appendingPathComponent("renamed-folder/index.html")), "<p>hi</p>")
+    }
+
+    func testPublishingNeverSilentlyReplacesAnotherTool() throws {
+        let existing = try makeTool("timer", page: "original")
+        try write("notes", to: existing.appendingPathComponent("mine.txt"))
+        let draft = try XCTUnwrap(SlopperEngine.loadDraft(at: makeTool("timer", folder: "new-idea", in: drafts, page: "new")))
+
+        XCTAssertNotNil(SlopperEngine.toolReplaced(byPublishing: draft, toolsRoot: tools))
+        XCTAssertThrowsError(try SlopperEngine.publishDraft(draft, toolsRoot: tools, historyRoot: history, moveToBin: moveToFakeBin))
+        XCTAssertEqual(read(existing.appendingPathComponent("index.html")), "original")
+        XCTAssertTrue(fm.fileExists(atPath: draft.folderURL.path))
+
+        _ = try SlopperEngine.publishDraft(draft, replacingExisting: true, toolsRoot: tools, historyRoot: history, moveToBin: moveToFakeBin)
+        DropInToolCreatorRegistry.removeAuthored("timer")
+        XCTAssertEqual(read(existing.appendingPathComponent("index.html")), "new")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: tools.path), ["timer"])
+        XCTAssertEqual(read(bin.appendingPathComponent("timer (previous build)/mine.txt")), "notes")
+        XCTAssertTrue(fm.fileExists(atPath: bin.appendingPathComponent("new-idea").path))
+        let snapshot = try XCTUnwrap(DropInToolHistory.listSnapshots(toolID: "timer", baseRoot: history).first)
+        XCTAssertEqual(read(snapshot.folderURL.appendingPathComponent("mine.txt")), "notes")
+    }
+
+    func testUnsafeToolIDsAreRejected() throws {
+        for id in ["", " ", ".", "..", "../x", "a/b", "/tmp", ".hidden", "a\nb", "vidrippa", "dev.x"] {
+            XCTAssertThrowsError(try DropInToolFiles.validateToolID(id), "'\(id)' must be rejected")
+        }
+        for id in ["screen-recorder", "My Tool", "a.b_c"] {
+            XCTAssertNoThrow(try DropInToolFiles.validateToolID(id))
+        }
+
+        let keep = try makeTool("keep")
+        let blank = try XCTUnwrap(SlopperEngine.loadDraft(at: makeTool("", folder: "blank", in: drafts)))
+        XCTAssertThrowsError(try SlopperEngine.publishDraft(blank, replacingExisting: true, toolsRoot: tools, historyRoot: history, moveToBin: moveToFakeBin))
+        XCTAssertTrue(fm.fileExists(atPath: keep.path))
+    }
+
+    func testRestoreSavesTheCurrentBuildAndKeepsGitHistory() throws {
+        let dir = try makeTool("snap", page: "v1")
+        let first = try DropInToolHistory.snapshot(toolID: "snap", sourceFolder: dir, baseRoot: history)
+        // Fill the history so that saving the current build prunes the very snapshot being restored.
+        for n in 2...5 {
+            Thread.sleep(forTimeInterval: 0.003)
+            try write("v\(n)", to: dir.appendingPathComponent("index.html"))
+            try DropInToolHistory.snapshot(toolID: "snap", sourceFolder: dir, baseRoot: history)
+        }
+        try write("latest", to: dir.appendingPathComponent("index.html"))
+        try fm.createDirectory(at: dir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try write("ref", to: dir.appendingPathComponent(".git/HEAD"))
+
+        try DropInToolHistory.restore(snapshot: first, to: dir)
+        XCTAssertEqual(read(dir.appendingPathComponent("index.html")), "v1")
+        XCTAssertEqual(read(dir.appendingPathComponent(".git/HEAD")), "ref")
+
+        let saved = try XCTUnwrap(DropInToolHistory.listSnapshots(toolID: "snap", baseRoot: history).first)
+        XCTAssertEqual(saved.label, "Before restore")
+        try DropInToolHistory.restore(snapshot: saved, to: dir)
+        XCTAssertEqual(read(dir.appendingPathComponent("index.html")), "latest")
+    }
+
+    // MARK: Running work
+
+    func testRefreshKeepsTrackOfRunningToolAndRemovalStopsIt() async throws {
+        let pid = root.appendingPathComponent("pid")
+        let dir = try makeTool("runner", page: "#!/bin/sh\necho $$ > '\(pid.path)'\nexec sleep 30\n", kind: "script", entry: "run.sh")
+        let manager = DropInToolManager()
+        let model = ShelfModel()
+        let host = FakeHost()
+        let tool = try XCTUnwrap(manager.loadInstalledTools(root: tools).first)
+        model.setTools([tool], host: host)
+        tool.executeScript()
+        let started = await waitUntil { self.isAlive(pid) }
+        XCTAssertTrue(started)
+
+        // Even a half-saved tool.json must not drop a running tool.
+        try write("{", to: dir.appendingPathComponent("tool.json"))
+        let refreshed = manager.loadInstalledTools(existingTools: model.allTools, root: tools)
+        XCTAssertTrue(refreshed.first === tool)
+        model.setTools(refreshed, host: host)
+        XCTAssertTrue(tool.hasActiveWork)
+        XCTAssertTrue(isAlive(pid))
+
+        model.setTools([], host: host)
+        let stopped = await waitUntil { !self.isAlive(pid) }
+        XCTAssertTrue(stopped, "Removing a tool must stop its process")
+    }
+
+    func testChangesDuringARunLoadOnceItFinishes() async throws {
+        let dir = try makeTool("late", page: "#!/bin/sh\nsleep 0.4\n", kind: "script", entry: "run.sh")
+        let manager = DropInToolManager()
+        let tool = try XCTUnwrap(manager.loadInstalledTools(root: tools).first)
+        let host = FakeHost()
+        tool.host = host
+        tool.executeScript()
+        try write("#!/bin/sh\necho new\n", to: dir.appendingPathComponent("run.sh"))
+        XCTAssertTrue(manager.loadInstalledTools(existingTools: [tool], root: tools).first === tool)
+        XCTAssertEqual(host.reloads, 0)
+        let reloaded = await waitUntil(8) { host.reloads == 1 }
+        XCTAssertTrue(reloaded)
+        XCTAssertFalse(tool.hasActiveWork)
+    }
+
+    func testCancelledRunCannotResetTheNextRun() async throws {
+        try makeTool("again", page: "#!/bin/sh\nexec sleep 30\n", kind: "script", entry: "run.sh")
+        let tool = try XCTUnwrap(DropInToolManager().loadInstalledTools(root: tools).first)
+        tool.executeScript()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        tool.cancelAllWork()
+        XCTAssertEqual(tool.statusText, "Cancelled")
+        tool.executeScript()
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertTrue(tool.running)
+        XCTAssertEqual(tool.statusText, "Running…")
+        tool.cancelAllWork()
+    }
+
+    // MARK: Web bridge
+
+    /// Shows a web tool in an offscreen window, as the shelf would.
+    private func show(_ tool: DropInTool) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 460, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: tool.makeView())
+        window.orderFrontRegardless()
+        return window
+    }
+
+    func testBridgeWorksForTheToolPageOnly() async throws {
+        let outside = root.appendingPathComponent("outside.html")
+        try write("<script>try { webkit.messageHandlers.slopShelf.postMessage({action:'setMenuBarTitle', value:'outside'}) } catch (e) {}</script>", to: outside)
+        try makeTool(uniqueID("bridge"), page: """
+        <iframe srcdoc="<script>webkit.messageHandlers.slopShelf.postMessage({action:'setMenuBarTitle', value:'frame'})</script>"></iframe>
+        <script>
+        slopShelf.confirm({ title: 'ok?' }).then((yes) => {
+            slopShelf.setSetting('answer', yes);
+            setTimeout(() => { location.href = '\(outside.absoluteString)'; }, 300);
+            setTimeout(() => { slopShelf.setSetting('stillHere', 'yes'); }, 900);
+        });
+        </script>
+        """)
+        let tool = try XCTUnwrap(DropInToolManager().loadInstalledTools(root: tools).first)
+        let host = FakeHost()
+        host.confirmAnswer = true
+        tool.host = host
+        let window = show(tool)
+        defer { window.orderOut(nil) }
+
+        let finished = await waitUntil(10) { tool.settingValues["stillHere"] == "yes" }
+        XCTAssertTrue(finished, "The page must survive an attempt to navigate it elsewhere")
+        XCTAssertEqual(tool.settingValues["answer"], "true")
+        XCTAssertEqual(host.confirmations, 1)
+        XCTAssertNil(tool.menuBarTitle, "Frames and other pages must not reach the bridge")
+    }
+
+    func testBridgeOriginAndFolderChecks() {
+        XCTAssertTrue(DropInTool.acceptsBridgeMessage(isMainFrame: true, scheme: "file"))
+        XCTAssertFalse(DropInTool.acceptsBridgeMessage(isMainFrame: false, scheme: "file"))
+        XCTAssertFalse(DropInTool.acceptsBridgeMessage(isMainFrame: true, scheme: "https"))
+        let folder = tools.appendingPathComponent("a")
+        XCTAssertTrue(DropInTool.isToolPage(folder.appendingPathComponent("pages/two.html"), in: folder))
+        XCTAssertFalse(DropInTool.isToolPage(tools.appendingPathComponent("ab/index.html"), in: folder))
+        XCTAssertFalse(DropInTool.isToolPage(folder.appendingPathComponent("../b/index.html"), in: folder))
+        XCTAssertFalse(DropInTool.isToolPage(URL(string: "https://example.com")!, in: folder))
+    }
+
+    func testRunHelperIsTrackedAndCancellable() async throws {
+        let pid = root.appendingPathComponent("pid")
+        let dir = try makeTool(uniqueID("helper"), page: "<script>slopShelf.run('go.sh').catch(() => slopShelf.setSetting('cancelled', 'yes'))</script>")
+        try write("#!/bin/sh\necho $$ > '\(pid.path)'\nexec sleep 30\n", to: dir.appendingPathComponent("go.sh"))
+        let tool = try XCTUnwrap(DropInToolManager().loadInstalledTools(root: tools).first)
+        let window = show(tool)
+        defer { window.orderOut(nil) }
+
+        let started = await waitUntil(10) { self.isAlive(pid) }
+        XCTAssertTrue(started)
+        XCTAssertTrue(tool.hasActiveWork)
+        tool.cancelAllWork()
+        XCTAssertFalse(tool.hasActiveWork)
+        let stopped = await waitUntil { !self.isAlive(pid) && tool.settingValues["cancelled"] == "yes" }
+        XCTAssertTrue(stopped)
+    }
+
+    // MARK: Updater, Playr & displays
+
+    func testUpdateSwapKeepsTheOldAppWhenItFails() async throws {
+        func swap(newAppExists: Bool, readOnly: Bool) async throws -> (app: String?, hidden: [String]) {
+            let base = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let apps = base.appendingPathComponent("Apps", isDirectory: true)
+            let unpack = base.appendingPathComponent("unpack", isDirectory: true)
+            let app = apps.appendingPathComponent("My App.app", isDirectory: true)
+            let new = unpack.appendingPathComponent("New.app", isDirectory: true)
+            for dir in [app, unpack] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            try write("old", to: app.appendingPathComponent("v"))
+            if newAppExists {
+                try fm.createDirectory(at: new, withIntermediateDirectories: true)
+                try write("new", to: new.appendingPathComponent("v"))
+            }
+            let script = base.appendingPathComponent("swap.sh")
+            try write(AppUpdater.relaunchScript, to: script)
+            if readOnly { try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: apps.path) }
+            defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: apps.path) }
+            _ = try? await ProcessRunner.run(
+                URL(fileURLWithPath: "/bin/sh"),
+                [script.path, app.path, new.path, unpack.path, "99999999", "/usr/bin/true"]
+            )
+            return (read(app.appendingPathComponent("v")), try fm.contentsOfDirectory(atPath: apps.path))
+        }
+        let success = try await swap(newAppExists: true, readOnly: false)
+        XCTAssertEqual(success.app, "new")
+        XCTAssertEqual(success.hidden, ["My App.app"])
+        let failed = try await swap(newAppExists: false, readOnly: false)
+        XCTAssertEqual(failed.app, "old")
+        XCTAssertEqual(failed.hidden, ["My App.app"])
+        let blocked = try await swap(newAppExists: true, readOnly: true)
+        XCTAssertEqual(blocked.app, "old")
+    }
+
+    func testPlayrSignOutOnlyMatchesYouTubeAndGoogle() {
+        for name in ["youtube.com", "music.youtube.com", "google.com", "accounts.google.co.uk", "ytimg.com"] {
+            XCTAssertTrue(YTMusicWebEngine.isYouTubeOrGoogleData(name), name)
+        }
+        for name in ["", "localhost", "Local documents on your computer", "example.com", "notyoutube.com", "googleish.com"] {
+            XCTAssertFalse(YTMusicWebEngine.isYouTubeOrGoogleData(name), name)
+        }
+    }
+
+    func testOpeningAnotherDisplayStillFinishesTheFirstClose() async throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let controller = NotchController(
+            model: ShelfModel(),
+            panelContent: { _, _, _ in AnyView(EmptyView()) },
+            nudgeContent: { _, _, _, _, _, _, _ in AnyView(EmptyView()) }
+        )
+        let first = NotchPanel(screen: screen), second = NotchPanel(screen: screen)
+        defer { [first, second].forEach { $0.orderOut(nil) } }
+        controller.open(on: first, byHand: false, notify: false)
+        controller.close()
+        controller.open(on: second, byHand: false, notify: false)
+        XCTAssertTrue(first.state.showContent)
+        let closed = await waitUntil(2) { !first.state.showContent }
+        XCTAssertTrue(closed)
+        XCTAssertTrue(second.state.showContent)
+
+        // Reopening the same panel mid-close must still cancel its own clean-up.
+        controller.close()
+        controller.open(on: second, byHand: false, notify: false)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertTrue(second.state.showContent)
+        controller.closeNow()
+    }
+}
+
+@MainActor
+private final class FakeHost: ShelfHostContext {
+    var confirmAnswer = false
+    var confirmations = 0
+    var reloads = 0
+    var isShelfOpen: Bool { false }
+    var activePanelWindow: NSWindow? { nil }
+    var activeHostScreen: NSScreen? { nil }
+    var soundEnabled: Bool { false }
+    func setHold(_ held: Bool) {}
+    func releaseHold(for seconds: Double) {}
+    func closeShelfNow() {}
+    func openTool(id: String, byHand: Bool) {}
+    func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {}
+    func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?) {}
+    func reloadDropInTools() { reloads += 1 }
+    func updateMenuBarSummary() {}
+    func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool {
+        XCTFail("This would close the shelf")
+        return false
+    }
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool {
+        confirmations += 1
+        return confirmAnswer
+    }
     func alertModal(title: String, message: String) {}
 }

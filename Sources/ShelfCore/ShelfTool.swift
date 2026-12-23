@@ -236,10 +236,17 @@ public protocol ShelfHostContext: AnyObject {
     func updateMenuBarSummary()
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
     func alertModal(title: String, message: String)
+    /// As `confirmModal` / `alertModal`, but the shelf stays open behind the dialog, so its content isn't destroyed.
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool
+    func alertModalKeepingShelfOpen(title: String, message: String)
 }
 
 public extension ShelfHostContext {
     func isToolVisible(_ id: String) -> Bool { false }
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool {
+        confirmModal(title: title, message: message, confirmTitle: confirmTitle, cancelTitle: cancelTitle)
+    }
+    func alertModalKeepingShelfOpen(title: String, message: String) { alertModal(title: title, message: message) }
     var catalogSummaries: [ShelfToolSummary] { [] }
     var storeToolIDs: Set<String> { [] }
     func openToolSettings(id: String) { openTool(id: id, byHand: true) }

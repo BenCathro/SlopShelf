@@ -720,7 +720,7 @@ struct SlopperView: View {
                     ShelfCapsuleButton("Cancel", symbol: "trash", tint: .red) {
                         onCancelHandoff(session)
                     }
-                    .help("Cancel this build, delete the draft folder, and remove the Slop In Progress card")
+                    .help("Stop this build and choose whether to keep the draft or move it to the Bin")
                     Spacer(minLength: 4)
                 }
 

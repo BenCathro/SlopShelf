@@ -174,6 +174,8 @@ public final class ShortcutsPickerTool: ShelfTool {
 
     private var refreshTask: Task<Void, Never>?
     private var runTask: Task<Void, Never>?
+    /// Identifies the current run, so a cancelled one that finishes late can't reset the next.
+    private var currentRunID: UUID?
     private var lastLoadedAt = Date.distantPast
 
     public init() {
@@ -231,6 +233,7 @@ public final class ShortcutsPickerTool: ShelfTool {
     public override func cancelAllWork() {
         runTask?.cancel()
         runTask = nil
+        currentRunID = nil
         model.runningName = nil
         badge = nil
         menuBarTitle = nil
@@ -349,6 +352,8 @@ public final class ShortcutsPickerTool: ShelfTool {
 
     private func runShortcut(name: String) {
         runTask?.cancel()
+        let runID = UUID()
+        currentRunID = runID
         model.runningName = name
         model.lastRanName = name
         model.lastError = ""
@@ -371,10 +376,9 @@ public final class ShortcutsPickerTool: ShelfTool {
                 self.menuBarTitle = nil
                 self.host?.notifyClosedShelf(toolID: self.id, badge: .done, message: "Ran \(name)")
             } catch is CancellationError {
-                self.model.runningName = nil
-                self.badge = nil
-                self.menuBarTitle = nil
+                // Either cancelAllWork() has reset the state, or a newer run now owns it.
             } catch {
+                guard self.currentRunID == runID else { return }
                 self.model.runningName = nil
                 self.model.lastError = "“\(name)” failed: \(error.localizedDescription)"
                 self.badge = self.host?.isToolVisible(self.id) == true ? nil : .failed
