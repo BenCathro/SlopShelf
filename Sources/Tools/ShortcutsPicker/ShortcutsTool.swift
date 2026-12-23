@@ -311,11 +311,14 @@ public final class ShortcutsPickerTool: ShelfTool {
         runShortcut(name: name)
     }
 
+    private static let listError = "Couldn't list shortcuts"
+
     func refreshList(force: Bool) {
         if !force && model.loadingList { return }
         refreshTask?.cancel()
         model.loadingList = true
-        model.lastError = ""
+        // Opening the tool refreshes too, which mustn't take away news of a shortcut that failed
+        if force || model.lastError.hasPrefix(Self.listError) { model.lastError = "" }
 
         refreshTask = Task { [weak self] in
             guard let self else { return }
@@ -336,7 +339,7 @@ public final class ShortcutsPickerTool: ShelfTool {
             } catch is CancellationError {
                 return
             } catch {
-                self.model.lastError = "Couldn't list shortcuts: \(error.localizedDescription)"
+                self.model.lastError = "\(Self.listError): \(error.localizedDescription)"
             }
         }
     }

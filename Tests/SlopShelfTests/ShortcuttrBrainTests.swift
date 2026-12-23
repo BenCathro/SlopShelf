@@ -104,6 +104,8 @@ final class ShortcuttrBrainTests: BrainTestCase {
         try await until("running") { helperRunning(marker) }
         try await crash(tool)
         try await until("helper stopped", seconds: 3) { !helperRunning(marker) }
+        // Opening it refreshes the list, which mustn't take the message away
+        try await Task.sleep(nanoseconds: 700_000_000)
         XCTAssertTrue(shows(tool, "“Slow One” was stopped before it finished."))
         XCTAssertEqual(names(tool).count, 24)
         XCTAssertFalse(tool.hasActiveWork)
