@@ -114,6 +114,8 @@ public final class SlopperModel: ObservableObject {
 public final class SlopperTool: ShelfTool {
     public let model = SlopperModel()
     private var runTask: Task<Void, Never>?
+    /// Identifies the current CLI run, so a cancelled one that finishes late can't reset the next.
+    private var currentRunID: UUID?
     private var draftsWatcher: ShelfDirectoryWatcher?
     private var toolsWatcher: ShelfDirectoryWatcher?
     private var issuesTask: Task<Void, Never>?
@@ -250,6 +252,7 @@ public final class SlopperTool: ShelfTool {
     public override func cancelAllWork() {
         runTask?.cancel()
         runTask = nil
+        currentRunID = nil
         model.isGenerating = false
         model.liveLogLine = ""
         badge = nil
@@ -499,21 +502,42 @@ public final class SlopperTool: ShelfTool {
     private func cancelHandoff(_ session: HandoffSession) {
         switch session.kind {
         case .newDraft, .updateStore:
-            let draftID = session.folderURL.lastPathComponent
-            let wasTesting = DropInDevShelfRegistry.isTesting(draftID)
-            DropInDevShelfRegistry.setTesting(draftID, enabled: false)
-            DropInDevTestChecklistRegistry.clear(draftID: draftID)
-            try? FileManager.default.removeItem(at: session.folderURL)
-            if model.fixingDraft?.id == draftID {
-                model.fixingDraft = nil
-                model.fixProblemText = ""
+            let discard = host?.confirmModalKeepingShelfOpen(
+                title: "Discard “\(session.title)”?",
+                message: "This moves the draft, including anything your agent has built so far, to the Bin. Choose Keep Draft to close this and carry on later.",
+                confirmTitle: "Discard Draft",
+                cancelTitle: "Keep Draft"
+            ) ?? false
+            if discard {
+                guard binDraft(id: session.folderURL.lastPathComponent, folder: session.folderURL) else { return }
             }
             model.activeHandoff = nil
-            if wasTesting { host?.reloadDropInTools() }
-            refreshDraftsAndShipped()
         case .editPersonal:
             model.activeHandoff = nil
         }
+    }
+
+    /// Moves a draft to the Bin and forgets its testing state. On failure the draft is left alone and an error is shown.
+    @discardableResult
+    private func binDraft(id draftID: String, folder: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: folder.path) {
+            do {
+                try DropInToolFiles.moveToBin(folder)
+            } catch {
+                model.errorText = "Couldn't move the draft to the Bin, so it was kept: \(error.localizedDescription)"
+                return false
+            }
+        }
+        let wasTesting = DropInDevShelfRegistry.isTesting(draftID)
+        DropInDevShelfRegistry.setTesting(draftID, enabled: false)
+        DropInDevTestChecklistRegistry.clear(draftID: draftID)
+        if model.fixingDraft?.id == draftID {
+            model.fixingDraft = nil
+            model.fixProblemText = ""
+        }
+        if wasTesting { host?.reloadDropInTools() }
+        refreshDraftsAndShipped()
+        return true
     }
 
     private func reopenHandoff(for draft: SlopDraftItem) {
@@ -624,8 +648,18 @@ public final class SlopperTool: ShelfTool {
 
     private func publishDraft(_ draft: SlopDraftItem) {
         model.errorText = ""
+        let replaced = SlopperEngine.toolReplaced(byPublishing: draft)
+        if let replaced {
+            let confirmed = host?.confirmModalKeepingShelfOpen(
+                title: "Replace “\(replaced.name)”?",
+                message: "“\(replaced.name)” is already on your shelf and has the same ID (“\(replaced.id)”) as this draft. Its current build will be saved as a snapshot and moved to the Bin. To keep both, change \"id\" in the draft's tool.json.",
+                confirmTitle: "Replace",
+                cancelTitle: "Cancel"
+            ) ?? false
+            guard confirmed else { return }
+        }
         do {
-            let manifest = try SlopperEngine.publishDraft(draft)
+            let manifest = try SlopperEngine.publishDraft(draft, replacingExisting: replaced != nil)
             DropInDevShelfRegistry.setTesting(draft.id, enabled: false)
             DropInDevTestChecklistRegistry.clear(draftID: draft.id)
             if model.fixingDraft?.id == draft.id {
@@ -643,22 +677,12 @@ public final class SlopperTool: ShelfTool {
     private func discardDraft(_ draft: SlopDraftItem) {
         let confirmed = host?.confirmModal(
             title: "Discard “\(draft.displayName)”?",
-            message: "This permanently removes the staging draft folder from Drafts/.",
+            message: "This moves the draft folder to the Bin.",
             confirmTitle: "Discard Draft",
             cancelTitle: "Keep"
         ) ?? true
         guard confirmed else { return }
-
-        let wasTesting = DropInDevShelfRegistry.isTesting(draft.id)
-        DropInDevShelfRegistry.setTesting(draft.id, enabled: false)
-        DropInDevTestChecklistRegistry.clear(draftID: draft.id)
-        try? FileManager.default.removeItem(at: draft.folderURL)
-        if model.fixingDraft?.id == draft.id {
-            model.fixingDraft = nil
-            model.fixProblemText = ""
-        }
-        if wasTesting { host?.reloadDropInTools() }
-        refreshDraftsAndShipped()
+        binDraft(id: draft.id, folder: draft.folderURL)
     }
 
     // MARK: Edit / Bug-Fix & Rollback Snapshots
@@ -668,13 +692,21 @@ public final class SlopperTool: ShelfTool {
             model.errorText = "No desktop agent app detected. Install Antigravity, Claude Desktop, Cursor, or Codex."
             return
         }
-        let sourceFolder = ShelfPaths.dropInTools.appendingPathComponent(toolID, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: sourceFolder.path) else {
+        guard let sourceFolder = DropInToolFiles.installedFolder(id: toolID) else {
             model.errorText = "Couldn't locate installed folder for '\(toolID)'."
             return
         }
 
         let isStoreTool = (host?.storeToolIDs ?? []).contains(toolID)
+        if isStoreTool, existingDraftFolderIDs().contains(toolID) {
+            let startOver = host?.confirmModalKeepingShelfOpen(
+                title: "Start this update again?",
+                message: "You already have a draft update for this tool. Starting again moves that draft to the Bin.",
+                confirmTitle: "Start Again",
+                cancelTitle: "Keep Draft"
+            ) ?? false
+            guard startOver else { return }
+        }
         model.errorText = ""
         model.statusBanner = ""
 
@@ -719,13 +751,16 @@ public final class SlopperTool: ShelfTool {
     private func restoreSnapshot(toolID: String, snapshot: ToolSnapshot) {
         let confirmed = host?.confirmModal(
             title: "Restore previous build?",
-            message: "Replace “\(toolID)” with the snapshot from \(snapshot.displayDate) (v\(snapshot.version))?",
+            message: "Replace “\(toolID)” with the snapshot from \(snapshot.displayDate) (v\(snapshot.version))? Your current build is saved first, so you can switch back.",
             confirmTitle: "Restore Build",
             cancelTitle: "Cancel"
         ) ?? true
         guard confirmed else { return }
 
-        let dst = ShelfPaths.dropInTools.appendingPathComponent(toolID, isDirectory: true)
+        guard let dst = DropInToolFiles.installedFolder(id: toolID) else {
+            model.errorText = "Couldn't locate installed folder for '\(toolID)'."
+            return
+        }
         do {
             try DropInToolHistory.restore(snapshot: snapshot, to: dst)
             host?.reloadDropInTools()
@@ -793,16 +828,7 @@ public final class SlopperTool: ShelfTool {
                     closesIssue: target.closesIssue
                 )
                 if let draftID = target.draftIDToClean {
-                    let wasTesting = DropInDevShelfRegistry.isTesting(draftID)
-                    DropInDevShelfRegistry.setTesting(draftID, enabled: false)
-                    DropInDevTestChecklistRegistry.clear(draftID: draftID)
-                    try? FileManager.default.removeItem(at: ShelfPaths.draftTools.appendingPathComponent(draftID))
-                    if self.model.fixingDraft?.id == draftID {
-                        self.model.fixingDraft = nil
-                        self.model.fixProblemText = ""
-                    }
-                    if wasTesting { self.host?.reloadDropInTools() }
-                    self.refreshDraftsAndShipped()
+                    self.binDraft(id: draftID, folder: ShelfPaths.draftTools.appendingPathComponent(draftID))
                 }
                 self.model.submittingTarget = nil
                 let prLabel = res.prNumber.map { "PR #\($0)" } ?? "Pull Request"
@@ -829,6 +855,8 @@ public final class SlopperTool: ShelfTool {
         model.liveLogLine = "Starting \(agent.kind.displayName)…"
         badge = .progress(nil)
 
+        let runID = UUID()
+        currentRunID = runID
         let existingIDs = Set(existingDropInToolIDs())
         let priorContext = model.messages.dropLast().suffix(4)
             .map { "\($0.role == .user ? "User" : "Assistant"): \($0.text)" }
@@ -848,6 +876,7 @@ public final class SlopperTool: ShelfTool {
                         let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
                         Task { @MainActor in
+                            guard self?.currentRunID == runID else { return }
                             self?.model.liveLogLine = String(clean.prefix(90))
                         }
                     }
@@ -881,10 +910,9 @@ public final class SlopperTool: ShelfTool {
                     message: newName.map { "Built tool: \($0)" } ?? "Sloppr finished building"
                 )
             } catch is CancellationError {
-                self.model.isGenerating = false
-                self.model.liveLogLine = ""
-                self.badge = nil
+                // cancelAllWork() has already reset the state.
             } catch {
+                guard self.currentRunID == runID else { return }
                 self.model.isGenerating = false
                 self.model.liveLogLine = ""
                 self.model.errorText = "\(agent.kind.displayName) failed: \(error.localizedDescription)"

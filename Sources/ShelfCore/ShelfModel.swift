@@ -118,6 +118,11 @@ public final class ShelfModel: ObservableObject {
 
     /// Replaces the active tool roster (built-in native tools + installed drop-in tools) and wires automatic badge observers.
     public func setTools(_ tools: [ShelfTool], host: ShelfHostContext) {
+        // Stop anything a departing tool is still running; once it leaves the roster nothing else can.
+        for old in allTools where !tools.contains(where: { $0 === old }) {
+            old.cancelAllWork()
+            old.didDisable()
+        }
         allTools = tools
         for t in tools { t.host = host }
 
@@ -180,7 +185,7 @@ public final class ShelfModel: ObservableObject {
     public var pinnedEnabledTools: [ShelfTool] {
         let regularEnabled = enabledTools.filter { !$0.manifest.isDevelopment }
         let devEnabled = enabledTools.filter { $0.manifest.isDevelopment }
-        let regularByID = Dictionary(uniqueKeysWithValues: regularEnabled.map { ($0.id, $0) })
+        let regularByID = Dictionary(regularEnabled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let orderedRegular = pinnedToolIDs.compactMap { regularByID[$0] }
         let baseRegular = orderedRegular.isEmpty ? regularEnabled : orderedRegular
         return baseRegular + devEnabled

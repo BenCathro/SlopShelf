@@ -3,10 +3,11 @@
 > Volatile work queue kept separate from `AGENTS.md` so the static KV-cache prefix stays warm across sessions.
 > Keep this file under ~50 lines (rolling last 5 completed items).
 
-- **Baseline:** `main` (`v1.3.5`)
+- **Baseline:** `main` (`v1.3.6` + bug-hunt fixes)
 
 ## Needs Review / Sign-Off
-- [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): try `./scripts/trial.sh` (Timr, mini Droppr, new Sloppr, Playr). Merge the bug-hunt fixes first; their `confirmUninstall` only accepts `DropInTool`, so extend it to `BrainTool` or Remove will do nothing for Swift tools. Then move VidRippr, Shortcuttr, Droppr and Deletr one at a time.
+- [ ] **Bug-hunt fixes** (merged, not released): still try by hand Playr Albums/Playlists with real music, Sloppr Cancel, Remove, and two displays.
+- [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): try `./scripts/trial.sh` (Timr, mini Droppr, new Sloppr, Playr). Then move VidRippr, Shortcuttr, Droppr and Deletr one at a time.
 
 ## In Progress
 - *(none)*

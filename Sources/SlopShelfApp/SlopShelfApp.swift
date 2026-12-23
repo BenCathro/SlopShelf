@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             }
             // The test build must never offer to replace itself with a normal release
             guard !ShelfConfig.isTrial else { return }
+            AppUpdater.cleanUpLeftovers()
             await updater.checkForUpdates(silent: true)
             await dropInManager.refreshCatalog()
             dropInManager.markUpdates(in: model.allTools)
@@ -164,7 +165,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     private func reloadTools() {
-        let dropIns = dropInManager.loadInstalledTools(storeIDs: dropInManager.remoteCatalogIDs)
+        let dropIns = dropInManager.loadInstalledTools(
+            storeIDs: dropInManager.remoteCatalogIDs,
+            existingTools: model.allTools
+        )
         let devDrafts = dropInManager.loadDevDraftTools(
             testingDraftIDs: DropInDevShelfRegistry.testingDraftIDs,
             existingTools: model.allTools
@@ -355,6 +359,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         a.messageText = title
         a.informativeText = message
         a.runModal()
+    }
+
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool {
+        runAlertOverShelf(title: title, message: message, buttons: [confirmTitle, cancelTitle]) == .alertFirstButtonReturn
+    }
+
+    func alertModalKeepingShelfOpen(title: String, message: String) {
+        _ = runAlertOverShelf(title: title, message: message, buttons: [])
+    }
+
+    private func runAlertOverShelf(title: String, message: String, buttons: [String]) -> NSApplication.ModalResponse {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = message
+        buttons.forEach { a.addButton(withTitle: $0) }
+        if let panel = notch?.openPanel {
+            a.window.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+        }
+        let wasHeld = notch?.hold ?? false
+        let response = a.runModal()
+        // Give the pointer time to travel back before the shelf auto-closes.
+        if notch?.openPanel != nil {
+            notch.releaseHold(for: 1.5)
+            notch.hold = wasHeld
+        }
+        return response
     }
 
     // MARK: - Menu Bar Dropdown (rebuilt lazily only when opened!)

@@ -2,6 +2,7 @@ import ShelfCore
 import SlopWire
 import SwiftUI
 import XCTest
+import YTMusicTool
 @testable import ShelfBrains
 @testable import SlopperTool
 
@@ -260,6 +261,16 @@ final class BrainToolTests: XCTestCase {
         try await Task.sleep(nanoseconds: 600_000_000)
         let after = await helpers()
         XCTAssertFalse(after)
+    }
+
+    func testRemovingASwiftToolMovesItsFolder() throws {
+        let folder = data.appendingPathComponent("mine")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tool = BrainTool(manifest: ShelfToolManifest(id: "mine", name: "Mine", tagline: "", symbol: "star", isDropIn: true), source: .folder(folder), dataFolder: data)
+        var moved: [URL] = []
+        try DropInToolManager().uninstall(tool) { moved.append($0) }
+        XCTAssertEqual(moved, [folder])
+        XCTAssertNil(YTMusicTool().installedFolder, "Built-in tools have no folder to remove")
     }
 
     func testOddOrBuiltInIDsAreNotLoaded() throws {

@@ -165,7 +165,7 @@ public final class SlopprHandoverTool: ShelfTool {
         attempt {
             if !projects.contains(where: { $0.id == toolID && !$0.isNew }) {
                 let folder = toolsRoot.appendingPathComponent(toolID)
-                guard manifest(in: folder) != nil else { throw ShelfError("Sloppr can only change Swift tools.") }
+                guard (try? DropInToolFiles.validateToolID(toolID)) != nil, manifest(in: folder) != nil else { throw ShelfError("Sloppr can only change Swift tools.") }
                 changes[toolID] = try DropInToolHistory.snapshot(toolID: toolID, sourceFolder: folder).id
                 try writeBrief(folder: folder, idea: nil, isNew: false)
                 refresh()
@@ -237,7 +237,7 @@ public final class SlopprHandoverTool: ShelfTool {
 
     func discard() {
         guard let p = current else { return }
-        let sure = host?.confirmModal(
+        let sure = host?.confirmModalKeepingShelfOpen(
             title: p.isNew ? "Discard “\(p.name)”?" : "Undo the changes to “\(p.name)”?",
             message: p.isNew ? "Its folder goes to the Bin." : "It goes back to how it was before. The changed version goes to the Bin.",
             confirmTitle: p.isNew ? "Discard" : "Undo Changes", cancelTitle: "Cancel"

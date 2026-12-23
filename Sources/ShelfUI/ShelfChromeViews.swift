@@ -1278,7 +1278,7 @@ public struct ToolLibraryView: View {
                                     Group {
                                         if installed {
                                             ShelfRemoveButton(tooltip: "Remove Tool", width: storeActionWidth) {
-                                                dropInManager.uninstall(id: entry.id)
+                                                dropInManager.confirmUninstall(model.allTools.first { $0.id == entry.id })
                                             }
                                         } else {
                                             Color.clear.frame(width: storeActionWidth, height: 1)
@@ -1358,7 +1358,7 @@ public struct ToolLibraryView: View {
                         }
                         ShelfRemoveButton(tooltip: "Remove Tool") {
                             if tool.manifest.isDropIn {
-                                dropInManager.uninstall(id: tool.id)
+                                dropInManager.confirmUninstall(tool)
                             } else {
                                 model.setEnabled(tool.id, enabled: false)
                             }
@@ -1386,7 +1386,7 @@ public struct ToolLibraryView: View {
                         Button("Move Down") { model.moveEnabledTool(id: tool.id, by: 1) }
                         Divider()
                         Button("Remove", role: .destructive) {
-                            if tool.manifest.isDropIn { dropInManager.uninstall(id: tool.id) }
+                            if tool.manifest.isDropIn { dropInManager.confirmUninstall(tool) }
                             else { model.setEnabled(tool.id, enabled: false) }
                         }
                     }
@@ -1525,7 +1525,7 @@ public struct ToolLibraryView: View {
                             onOpenToolSettings(tool.id)
                         }
                         ShelfRemoveButton(tooltip: "Remove Tool") {
-                            dropInManager.uninstall(id: tool.id)
+                            dropInManager.confirmUninstall(tool)
                         }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
@@ -1664,7 +1664,7 @@ public struct ShelfSettingsView: View {
                                     if tool.manifest.isDevelopment, let draftID = DropInTool.draftID(fromDevToolID: tool.id) {
                                         tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
                                     } else if tool.manifest.isDropIn {
-                                        dropInManager.uninstall(id: tool.id)
+                                        dropInManager.confirmUninstall(tool)
                                     } else {
                                         model.setEnabled(tool.id, enabled: false)
                                     }

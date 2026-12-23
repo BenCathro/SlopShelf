@@ -87,6 +87,37 @@ public final class AppUpdater: ObservableObject {
         }
     }
 
+    private nonisolated static let unpackPrefix = "slopshelf-update-"
+
+    /// Waits for the app (pid `$4`) to quit, swaps in the new version and reopens with `$5`.
+    /// It only ever moves things: the old app stays until the new one is in place, and is put back if that fails.
+    /// `$1` installed app, `$2` new app, `$3` unpack folder (cleared at the next launch by `cleanUpLeftovers`).
+    nonisolated static let relaunchScript = """
+    #!/bin/sh
+    while kill -0 "$4" 2>/dev/null; do sleep 0.1; done
+    old="$(dirname "$1")/.$(basename "$1").previous"
+    [ -e "$old" ] && mv "$old" "$3/older.app"
+    if mv "$1" "$old"; then
+      if mv "$2" "$1"; then
+        mv "$old" "$3/previous.app"
+      else
+        [ -e "$1" ] && mv "$1" "$3/incomplete.app"
+        mv "$old" "$1"
+      fi
+    fi
+    "$5" "$1"
+    rm -f "$0"
+    """
+
+    /// Clears unpacked updates left by earlier installs.
+    public nonisolated static func cleanUpLeftovers(in folder: URL = FileManager.default.temporaryDirectory) {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.lastPathComponent.hasPrefix(unpackPrefix) {
+            try? fm.removeItem(at: item)
+        }
+    }
+
     public func installAvailableUpdate() async {
         guard let release = availableUpdate, !updating else { return }
         guard Bundle.main.bundleURL.pathExtension == "app" else {
@@ -98,6 +129,9 @@ public final class AppUpdater: ObservableObject {
         statusKind = .info
         statusText = "Downloading Slop Shelf \(release.version)…"
 
+        let fm = FileManager.default
+        var leftovers: [URL] = []
+        defer { leftovers.forEach { try? fm.removeItem(at: $0) } }
         do {
             let zipFile = try await DependencyManager.download(release.zipURL.absoluteString, label: "Slop Shelf") { [weak self] _, got, total in
                 Task { @MainActor in
@@ -107,16 +141,15 @@ public final class AppUpdater: ObservableObject {
                     }
                 }
             }
-            let fm = FileManager.default
-            let extractDir = fm.temporaryDirectory.appendingPathComponent("slopshelf-update-\(UUID().uuidString)", isDirectory: true)
+            leftovers.append(zipFile)
+            let extractDir = fm.temporaryDirectory.appendingPathComponent("\(Self.unpackPrefix)\(UUID().uuidString)", isDirectory: true)
+            leftovers.append(extractDir)
             try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
             statusText = "Unpacking update…"
             try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", zipFile.path, extractDir.path], logCategory: "Updater")
-            try? fm.removeItem(at: zipFile)
 
             let contents = try fm.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)
             guard let newApp = contents.first(where: { $0.pathExtension == "app" }) else {
-                try? fm.removeItem(at: extractDir)
                 throw ShelfError("Update archive didn't contain an .app bundle.")
             }
 
@@ -124,23 +157,24 @@ public final class AppUpdater: ObservableObject {
             let pid = ProcessInfo.processInfo.processIdentifier
 
             // Hand off swap + relaunch to a tiny detached shell script so the current process can exit cleanly first.
-            let script = """
-            #!/bin/sh
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done
-            rm -rf "$1" && mv "$2" "$1" && open "$1"
-            rm -rf "$3" "$0"
-            """
             let scriptURL = fm.temporaryDirectory.appendingPathComponent("slopshelf-relaunch-\(UUID().uuidString).sh")
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            leftovers.append(scriptURL)
+            try Self.relaunchScript.write(to: scriptURL, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-            helper.arguments = [scriptURL.path, targetApp.path, newApp.path, extractDir.path]
+            helper.arguments = [scriptURL.path, targetApp.path, newApp.path, extractDir.path, "\(pid)", "/usr/bin/open"]
             try helper.run()
 
             statusText = "Restarting…"
             NSApp.terminate(nil)
+
+            // Only reached if the user chose to keep running, so call off the swap.
+            helper.terminate()
+            updating = false
+            statusKind = .warning
+            statusText = "Update not installed because Slop Shelf is still busy. Try again when it has finished."
         } catch {
             updating = false
             statusKind = .error

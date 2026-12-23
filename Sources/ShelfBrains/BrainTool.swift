@@ -127,6 +127,10 @@ public final class BrainTool: ShelfTool {
         if let id = item.representedObject as? String { event(id, "tap") }
     }
     public override func cancelAllWork() { stop() }
+    public override var installedFolder: URL? {
+        if case .folder(let url) = source, manifest.isDropIn { return url }
+        return nil
+    }
     public override func makeView() -> AnyView { AnyView(BrainToolView(tool: self)) }
     public override func makeSettingsView() -> AnyView? { settings.map { AnyView(BrainNodeView(node: $0, tool: self)) } }
 
@@ -462,7 +466,7 @@ public final class BrainTool: ShelfTool {
         }
         switch m.name {
         case "confirm":
-            let yes = host?.confirmModal(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
+            let yes = host?.confirmModalKeepingShelfOpen(title: m.text ?? "", message: m.detail ?? "", confirmTitle: m.files?.first ?? "OK", cancelTitle: "Cancel") ?? false
             answer { $0.on = yes }
         case "files", "folder":
             guard picker == nil else { answer { _ in }; return }

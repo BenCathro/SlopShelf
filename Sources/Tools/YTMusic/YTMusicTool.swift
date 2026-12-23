@@ -116,7 +116,9 @@ public final class YTMusicTool: ShelfTool {
             onSelectSection: { [weak self] sec in self?.selectSection(sec) },
             onPlayItem: { [weak self] item in self?.playShelfItem(item) },
             onRefresh: { [weak self] in
-                Task { await self?.refreshAll() }
+                guard let self else { return }
+                self.selectSection(self.model.selectedSection)
+                Task { await self.engine.pollTrackState() }
             }
         ))
     }
@@ -128,7 +130,9 @@ public final class YTMusicTool: ShelfTool {
             },
             onOpenPopout: { [weak self] in self?.openPopout() },
             onReload: { [weak self] in
-                self?.selectSection(self?.model.selectedSection ?? .home)
+                guard let self else { return }
+                self.startEngineIfNeeded()
+                self.engine.reload(section: self.model.selectedSection)
             }
         ))
     }
@@ -137,6 +141,7 @@ public final class YTMusicTool: ShelfTool {
         await engine.clearCookiesAndReset()
         model.track = YTMusicTrack()
         model.shelfItems = []
+        model.selectedSection = .home
         model.isSignedIn = false
         badge = nil
     }
