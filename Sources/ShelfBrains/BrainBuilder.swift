@@ -64,8 +64,8 @@ public enum BrainBuilder {
         } catch {
             throw ShelfError(errors.summary(folder: folder) ?? error.localizedDescription)
         }
-        try? fm.removeItem(at: output)
-        try fm.moveItem(at: temporary, to: output)
+        // One step, so another copy building the same tool never finds it missing
+        guard rename(temporary.path, output.path) == 0 else { throw ShelfError("Couldn't save the finished tool: \(String(cString: strerror(errno)))") }
         // Keep the last few builds, so undoing an edit is instant
         let old = ((try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
             .filter { $0.lastPathComponent.hasPrefix("brain-") }
