@@ -622,11 +622,14 @@ private struct BrainTextBox: View {
     let tool: BrainTool
     @State private var text = ""
     @State private var echo = EchoFilter<String>()
+    @State private var cursorMoves = 0
 
     var body: some View {
         HStack(spacing: 6) {
             if let s = node.symbol { Image(systemName: s).font(.system(size: 11.5, weight: .medium)).foregroundColor(.secondary) }
-            field
+            Group { if let places = node.clock { clock(places) } else { field } }
+                .onAppear { text = node.text ?? "" }
+                .onChange(of: node.text) { if let v = echo.incoming($0 ?? "") { text = v } }
             if node.symbol != nil, !text.isEmpty {
                 Button { change("") } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11.5)).foregroundColor(.secondary) }
                     .buttonStyle(.plain).help("Clear").accessibilityLabel("Clear")
@@ -654,8 +657,12 @@ private struct BrainTextBox: View {
             .multilineTextAlignment(node.align == "centre" ? .center : .leading)
             .accessibilityLabel(node.detail ?? "")
             .onSubmit { tool.event(node.id, "submit") }
-            .onAppear { text = node.text ?? "" }
-            .onChange(of: node.text) { if let v = echo.incoming($0 ?? "") { text = v } }
+    }
+
+    private func clock(_ places: Int) -> some View {
+        ShelfClockField(node.help ?? "Time", digits: Binding(get: { text }, set: change), places: places, blank: node.detail ?? "",
+                        cursorMoves: cursorMoves, onNext: { tool.moveCursor(after: node.id) })
+            .onReceive(tool.cursorMoves) { if $0 == node.id { cursorMoves += 1 } }
     }
 }
 

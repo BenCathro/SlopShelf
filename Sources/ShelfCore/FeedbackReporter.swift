@@ -56,7 +56,7 @@ public enum FeedbackReporter {
         enabledTools: [String]
     ) -> String {
         var parts: [String] = []
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = ShelfLogger.redactForSharing(message).trimmingCharacters(in: .whitespacesAndNewlines)
         parts.append(trimmed.isEmpty ? "_Describe what happened or what you'd like to see:_" : trimmed)
 
         if includeDiagnostics {

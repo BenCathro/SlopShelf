@@ -79,8 +79,8 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(VidRippaFormat.parseTime("1m32s"), 92)
         XCTAssertEqual(VidRippaFormat.parseTime("92"), 92)
         XCTAssertNil(VidRippaFormat.parseTime("not-a-time"))
-        XCTAssertEqual(VidRippaFormat.startTimeFromURL("https://youtu.be/abc123?t=92"), "1:32")
-        XCTAssertEqual(VidRippaFormat.startTimeFromURL("https://www.youtube.com/watch?v=abc123&t=1m05s"), "1:05")
+        XCTAssertEqual(VidRippaFormat.startTimeFromURL("https://youtu.be/abc123?t=92"), 92)
+        XCTAssertEqual(VidRippaFormat.startTimeFromURL("https://www.youtube.com/watch?v=abc123&t=1m05s"), 65)
     }
 
     func testSafeNameSanitizesColonsAndInvalidChars() {
@@ -124,11 +124,17 @@ final class SlopShelfTests: XCTestCase {
         XCTAssertEqual(ytmRoute?.tool.manifest.name, "Playr (YT)")
         XCTAssertEqual(ytmRoute?.match, .exact(label: "Play in Playr (YT)"))
 
-        // Generic video URL → VidRippa (.fallback)
-        let vimeoURL = URL(string: "https://vimeo.com/123456")!
-        let vimeoRoute = model.bestTool(for: .webURL(vimeoURL))
+        // Another known video site → VidRippa (.exact)
+        let vimeoRoute = model.bestTool(for: .webURL(URL(string: "https://vimeo.com/123456")!))
         XCTAssertEqual(vimeoRoute?.tool.id, "vidrippa")
-        XCTAssertEqual(vimeoRoute?.match, .fallback(label: "Drop video link for VidRippr"))
+        XCTAssertEqual(vimeoRoute?.match, .exact(label: "Drop Vimeo link for VidRippr"))
+
+        // Any other link, or a post that may be only text → VidRippa (.fallback)
+        for link in ["https://example.com/clip", "https://x.com/someone/status/123"] {
+            let route = model.bestTool(for: .webURL(URL(string: link)!))
+            XCTAssertEqual(route?.tool.id, "vidrippa")
+            XCTAssertEqual(route?.match, .fallback(label: "Drop video link for VidRippr"))
+        }
 
         // Dropped file → Drop Zone (.preferred beats Shortcuts' .fallback!)
         let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("test.mov")
@@ -1613,6 +1619,19 @@ final class SlopShelfTests: XCTestCase {
         tool.badge = .failed
         tool.opened(byHand: true)
         XCTAssertNil(tool.badge)
+    }
+
+    @MainActor
+    /// A tool in its own program sends each badge once, so the notch must not lag one behind.
+    func testNotchFollowsTheLatestBadge() async throws {
+        let model = ShelfModel(), tool = SlopperTool(), host = DummyHost()
+        model.setTools([tool], host: host)
+        model.setEnabled(tool.id, enabled: true)
+        for badge: ShelfBadge? in [.progress(0.5), .done, nil] {
+            tool.badge = badge
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(model.activeBadge, badge)
+        }
     }
 
     @MainActor

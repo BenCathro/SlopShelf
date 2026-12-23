@@ -25,6 +25,40 @@
   - **[Rejected] Following parents, process groups or a marker in the environment:** parents change on a crash, `Process` gives every child its own group, and macOS hides the environment of its own programs such as `/usr/bin/shortcuts`.
   - If the shelf is force-stopped, the brain does the sweep itself, even when frozen.
 
+- **[Shipped] How VidRippr picks the best version and when it re-encodes** (agreed 14–15 December 2026 in the original Youtube Downloader project):
+  - *Best version, in this order:* resolution, frame rate, HDR over SDR, then bitrate × codec efficiency (H.264 1, H.265 and VP9 1.5, AV1 2), with 1.25× for files that need no re-encode.
+  - *Why:* AV1 used to beat VP9 whatever its bitrate, so a 3.1 Mb/s file won over an 18.7 Mb/s one. The efficiency figures are rules of thumb.
+  - *Avoid re-encoding wherever possible:* H.264 and H.265 are only repackaged. VP9 and AV1 are kept for Resolve if this Mac decodes them in hardware, and converted for Final Cut Pro and Premiere Pro.
+  - *Conversions:* one pass to 10-bit H.265 at a set quality, keeping HDR. 10-bit adds no colour detail, but scored higher than 8-bit at the same size.
+  - *Sound:* AAC first, as it can be copied untouched.
+- **[In-Test] ProRes and DNxHD always win and are saved exactly as they arrive:**
+  - They beat even higher resolutions, and the file isn't repackaged or tagged. The only exception is a site that serves picture and sound separately, which have to be joined (nothing is re-encoded).
+- **[Shipped] The same order copes with sites that leave details out:**
+  - A version with no codec listed still counts, so a higher resolution isn't missed. One with no resolution either can't be compared.
+  - A missing frame rate is unknown, not 0. If only some of the largest versions list one, `ffprobe` reads the rest first.
+  - A missing bitrate is worked out from file size and length. A dead heat goes to the version yt-dlp lists last, which is its best.
+- **[Shipped] VidRippr's stream choice works for any site, not only YouTube:**
+  - Combined streams and separate video and sound are scored the same way, leaving the sound out of the bitrate. Sound without a codec name is used only when no named sound exists.
+  - *Why:* YouTube lists both kinds and ranks its normal sound lower, so treating them alike picked the wrong one.
+  - If nothing listed has sound but a stream might, yt-dlp chooses, so a video is never silently saved without its sound. Videos the site marks as silent say so.
+  - Copied Instagram, TikTok, Facebook, Vimeo and Dailymotion video links bring VidRippr forward. X, Reddit and Instagram `/p/` posts are often not videos, so those only fill in when VidRippr is opened.
+  - When a site lists no frame rate, `ffprobe` reads it from the start of the chosen video once the details are showing. TikTok refused this, so it still shows "—".
+  - YouTube is looked up and downloaded over IPv4 only. *Why:* on 23 December 2026 it refused every IPv6 download (403) and allowed the same ones over IPv4, with the same yt-dlp and either deno version. yt-dlp's maintainers suggest the same.
+  - ffmpeg fetches "Only part of the video" itself, so for YouTube it goes through `IPv4Relay`, a small proxy inside VidRippr that connects over IPv4 only. It runs for that download, on this Mac only, and only passes traffic to `*.googlevideo.com`.
+    - **[Rejected] ffmpeg's `-local_addr 0.0.0.0`:** it isn't passed on to the chunks of streamed (m3u8) versions, which are often the best 4K. ffmpeg does pass on `-http_proxy`.
+    - **[Rejected] Fetching the chunks ourselves for ffmpeg to cut:** it works, but VidRippr would have to match up the sound itself.
+  - ffmpeg starts a cut at the picture's last keyframe but the sound exactly on time, which left up to a few seconds of silence. VidRippr now fetches the sound again from where the picture starts. It measured 23 ms out, under a frame.
+  - Times are typed like setting a microwave: the colon is already there and digits fill from the right, so `0`, `1`, `0`, `5` is `01:05`. The cursor then moves from From to To (`ShelfClockField`). Videos of an hour or more get `00:00:00`, and the times are read back in words. *Why:* "1" used to mean one second. Separate minutes and seconds boxes were too slow, and a typed full stop was replaced before release. Only digits go in, and times past the end of the video, over 59 seconds or in the wrong order are refused. If a site does not list the length, ffprobe measures it.
+  - Copying the same link again offers it again. *Why:* skipping the last link downloaded looked like the clipboard had stopped working.
+  - A finished download moves to **Past Downloads** once the shelf closes after showing it. The last ten are remembered between launches, and removing one never touches the file.
+  - Logging in is not supported yet. yt-dlp's lookup can then contain login cookies, and `DownloadRecords` and `info.json` write that lookup to disk, so remove them first.
+
+- **[Shipped] Problem reports hide internet addresses:**
+  - *Why:* ffmpeg logs YouTube's download links, which contain the user's own address, and reports go to public GitHub issues. `ShelfLogger.redactForSharing` covers the message and the attached log. The log on this Mac is unchanged.
+
+- **[Shipped] The shelf reads a tool's badge on the next turn of the main queue:**
+  - *Why:* `$badge` fires just before the value changes, so the notch showed the previous badge. Tools in their own program send each badge once, so a finished download's bar never cleared. The menu bar title had the same fault.
+
 - **[Shipped] Asking for Screen Recording opens only its System Settings panel:**
   - *Why:* The macOS pop-up can't grant it, only offer to open the same panel, so users got both. `verify.sh` fails if the call that shows it returns.
   - That call also added Slop Shelf to the panel's list, so the guidance now says to use **+** if it isn't there.

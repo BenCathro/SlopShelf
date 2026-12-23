@@ -114,6 +114,16 @@ class BrainTestCase: XCTestCase {
         return ok == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : -1
     }
 
+    /// The tool's screen in a window of its own, for typing into.
+    final func showWindow(_ tool: ShelfTool) async throws -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 700), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: tool.makeView())
+        try await Task.sleep(nanoseconds: 400_000_000)
+        return window
+    }
+    final func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields) }
     final func snapshot(_ tool: ShelfTool, _ file: String) async throws {
         _ = NSApplication.shared
         let view = NSHostingView(rootView: tool.makeView().background(Color.black).environment(\.colorScheme, .dark))

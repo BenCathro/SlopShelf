@@ -42,7 +42,7 @@ public extension ToolBrain {
         tool.didEnable()
     }
     func opened() { host.opened(self) }
-    func closed() { host.visible = false; tool.hidden(); tool.closed() }
+    func closed() { host.closed(self) }
     func badgeClicked() { _ = tool.badgeClicked() }
     func checkForUpdate() { Task { await tool.checkForUpdate() } }
     func installUpdate() { Task { await tool.installUpdate() } }
@@ -112,6 +112,12 @@ public final class BrainHost: ShelfHostContext {
     public func opened(_ brain: any ToolBrain) {
         visible = true
         brain.tool.opened(byHand: true)
+    }
+
+    public func closed(_ brain: any ToolBrain) {
+        visible = false
+        brain.tool.hidden()
+        brain.tool.closed()
     }
 
     // MARK: ShelfHostContext

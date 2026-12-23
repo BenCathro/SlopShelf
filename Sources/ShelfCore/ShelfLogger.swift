@@ -57,7 +57,7 @@ public final class ShelfLogger: @unchecked Sendable {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
             var tail = lines.suffix(maxLines).joined(separator: "\n")
             if redacted {
-                tail = Self.redact(tail)
+                tail = Self.redactForSharing(tail)
             }
             return tail
         }
@@ -71,6 +71,17 @@ public final class ShelfLogger: @unchecked Sendable {
             out = out.replacingOccurrences(of: "/Users/\(user)", with: "~")
         }
         return out
+    }
+
+    /// For anything that leaves this Mac: also hides internet addresses, which video sites put inside their download links.
+    public static func redactForSharing(_ text: String) -> String {
+        let hidden = "<address hidden>"
+        return [
+            ("(?i)(googlevideo\\.com)/[^\\s'\"]+", "$1/…"),
+            ("(?i)([/?&;]ip(?:=|/|%3D))[^/&\\s'\"]+", "$1\(hidden)"),
+            ("(?<![\\d.])(?!127\\.)(?:\\d{1,3}\\.){3}\\d{1,3}(?![\\d.])", hidden),
+            ("(?i)(?<![\\w:])(?:[0-9a-f]{1,4}:){2,7}(?::[0-9a-f]{1,4}){1,5}(?![\\w:])|(?<![\\w:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![\\w:])", hidden),
+        ].reduce(redact(text)) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }
     }
 
     private func rotateIfNeeded() {

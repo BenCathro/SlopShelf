@@ -43,6 +43,7 @@
 
 | File | Approx. Size | Key Types & Responsibilities |
 |---|---:|---|
+| `ShelfClockField.swift` | ~140 | `ShelfClockField` (time box that fills from the right), `ClockEntry` |
 | `ShelfTheme.swift` | ~730 | `ShelfTheme`, `.shelfGlass(...)`, `ShelfSwitchStyle`, `ShelfPressStyle`, `ShelfRoundButton`, `ShelfCapsuleLabel`, `ShelfCapsuleButton`, `ShelfSymbolButton`, `ShelfRemoveButton`, `ShelfMaturityBadge`, `ShelfDevBadge`, `ShelfMySlopBadge`, `ShelfSettingsRow`, `ShelfCapsuleMenu`, `ShelfBanner`, `ShelfErrorBanner`, `ShelfLinkRow` (banner links), `ShelfUpdateNotice`, `ShelfUpdateRow` (shared update message + Settings row), `ShelfBadgeView`, `ShelfTabProgressBar` |
 | `ShelfChromeViews.swift` | ~1,900 | **Large file — use outline/symbol lookup.** `ShelfShellView` (header tabs, swipe navigation, active tool/pane switching), `ShelfNudgeView` (closed-shelf notification pill), `ToolLibraryView` (`+` Slop Store & Your Slop Shelf manager), `ShelfSettingsView`, `ShelfFeedbackView` |
 | `ShelfPermissionViews.swift` | ~1,090 | **Large file — use outline/symbol lookup.** `ShelfPermissionsUIState`, `ShelfPermissionSymbolButton`, `ShelfPermissionsSettingsSection`, `ShelfPermissionCallout` |
@@ -56,7 +57,7 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 
 | UI Name / Folder | Files & Key Symbols |
 |---|---|
-| **VidRippr** (`Sources/Tools/VidRippa/`) | `VidRippaTool.swift` (~885: `DownloadJob`, `VidRippaModel`, `VidRippaTool`) · `VidRippaEngine.swift` (~815: `VidRippaDependencies`, `HardwareDecoders`, `VideoEditor`, `VidRippaFormat`, `EncodeQueue`, `VidRippaPipeline`) · `VidRippaView.swift` (~640: `VidRippaView`, `QualityMenuController`, `VidRippaSettingsSection`, `SetupProgressView`) |
+| **VidRippr** (`Sources/Tools/VidRippa/`) | `VidRippaTool.swift` (~885: `DownloadJob`, `VidRippaModel`, `VidRippaTool`) · `VidRippaEngine.swift` (~815: `VidRippaDependencies`, `HardwareDecoders`, `VideoEditor`, `VidRippaFormat`, `EncodeQueue`, `VidRippaPipeline`) · `VideoSite.swift` (recognised sites' links and names) · `IPv4Relay.swift` (keeps ffmpeg on IPv4 for part of a YouTube video) · `ClipTime.swift` (From and To boxes, `ClipChoice`) · `PastDownloads.swift` · `VidRippaView.swift` (~640: `VidRippaView`, `QualityMenuController`, `VidRippaSettingsSection`, `SetupProgressView`) |
 | **Droppr** (`Sources/Tools/DropZone/`) | `DropZoneTool.swift` (~270: `StagedFile`, `DropZoneModel`, `DropZoneTool`) · `DropZoneView.swift` (~405: `DropZoneView`, `DropZoneSettingsSection`, AppKit multi-file drag-out & QuickLook) |
 | **Deletr** (`Sources/Tools/AppCleanse/`) | `AppCleanseEngine.swift` (~2,439 **large file**: `AppArtifact`, `AppScanResult`, `RecentlyDeletedApp`, `DeletionLogEntry`, `AppCleanseTrashStore`, `AppCleanseHistoryStore`, `AppCleanseEngine`) · `AppCleanseProcesses.swift` (~75: `AppProcess`, `AppProcessFinder` — finds/stops background programs) · `AppCleanseLeftovers.swift` (~155: startup files by what they launch, Terminal shortcuts, hidden home folders + content warnings) · `AppCleanseTool.swift` (~641: `TrashChangeMonitor`, `AppCleanseModel`, `AppCleanseTool`) · `AppCleanseView.swift` (~650: `AppCleanseView`) |
 | **Sloppr** (`Sources/Tools/Slopper/`) | `SlopperEngine.swift` (~1,165, **large file**: `DesktopAgentKind`, `CodingAgentKind`, `SlopDraftItem`, `ShippedSlopItem`, `HandoffSession`, `MacHardwareProfile`, `SlopperEngine`) · `SlopperTool.swift` (~915, **large file**: `SlopperModel`, `SlopperTool`) · `SlopperView.swift` (~1,215, **large file**: `SlopperView`, `SlopperSettingsView`) |
@@ -94,7 +95,8 @@ Most unit tests live in one file, inside `SlopShelfTests` and `ShelfSafetyTests`
 | Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
 | Droppr brain | `DropprBrainTests` | Real brain, own settings. `BrainTestCase` is the shared base |
 | Shortcuttr brain | `ShortcuttrBrainTests` | Uses a stand-in for `/usr/bin/shortcuts` (`SLOPSHELF_SHORTCUTS_CLI`, debug builds only) |
-| VidRippr brain | `VidRipprBrainTests` | Stand-in download tools. `VIDRIPPR_BIN=<folder>` also downloads a local clip with the real ones |
+| VidRippr brain | `VidRipprBrainTests` | Stand-in download tools. `VIDRIPPR_BIN=<folder>` also downloads a local clip with the real ones; adding `VIDRIPPR_LINKS="<link> <link>"` saves real videos |
+| VidRippr sites | `VidRipprSitesTests` | Stream choice, silent videos, frame rates, links, posts with several videos and login messages, using stream lists from real posts. Also the IPv4 relay; `VIDRIPPR_BIN=<folder> VIDRIPPR_PART=<YouTube link>` saves a real part |
 | Deletr brain | `DeletrBrainTests` | Throwaway home folder and app, with a folder in place of the Bin and a script in place of the admin prompt (`SLOPSHELF_TEST_BIN`, `SLOPSHELF_TEST_ADMIN`, debug builds only) |
 | Brains | `BrainTool` | Crash, freeze, sleep, live reload, speed; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | Simpler Sloppr | `SlopprBrain` | Handover, preview, keep, change, undo, crash, freeze, Quit, setup guides |

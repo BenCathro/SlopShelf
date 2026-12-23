@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ShelfCore
 import ShelfUI
 import SlopWire
@@ -26,6 +27,8 @@ public final class BrainTool: ShelfTool {
     /// The last screen the brain sent. It stays up while the brain sleeps or restarts, so switching tools is instant.
     @Published private(set) var main: SlopNode?
     @Published private(set) var settings: SlopNode?
+    /// The id of the text box that should have the cursor
+    let cursorMoves = PassthroughSubject<String, Never>()
     @Published private(set) var restarted = false
     /// Why the newest code couldn't be used. The previous version keeps running meanwhile.
     @Published public private(set) var buildProblem: String?
@@ -409,6 +412,20 @@ public final class BrainTool: ShelfTool {
             start()
         }
         if !isShowing { sleepWhenIdle() }
+    }
+
+    /// False when there is no text box after this one.
+    func moveCursor(after id: String) -> Bool {
+        func boxes(_ n: SlopNode) -> [String] { (n.kind == "textbox" ? [n.id] : []) + (n.children ?? []).flatMap(boxes) }
+        for tree in [main, settings].compactMap({ $0 }) {
+            let all = boxes(tree)
+            guard let i = all.firstIndex(of: id), i + 1 < all.count else { continue }
+            let next = all[i + 1]
+            // Once this key press has finished
+            DispatchQueue.main.async { [cursorMoves] in cursorMoves.send(next) }
+            return true
+        }
+        return false
     }
 
     func event(_ id: String, _ name: String, _ set: (inout SlopToBrain) -> Void = { _ in }) {

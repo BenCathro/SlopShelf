@@ -9,14 +9,17 @@ public final class VidRipprBrain: ToolBrain {
     /// Kept between sleeps. Without it every wake would offer the same copied link and look for updates again.
     private struct Remembered: Codable, Equatable {
         struct Update: Codable, Equatable { var name, current, latest: String }
-        var clipSeen = -1, lastSubmitted = "", lastUpdateCheck = Date.distantPast
+        var clipSeen = -1, lastUpdateCheck = Date.distantPast
         var updates: [Update] = []
+        /// Newest first. Optional so notes saved before this existed can still be read.
+        var past: [PastDownload]?
     }
 
     public let tool = VidRippaTool()
     public let host = BrainHost()
     @Saved("notes") private var remembered = Remembered()
     private var records: DownloadRecords?
+    private var showsPast = false
     private var m: VidRippaModel { tool.form }
 
     public init() {}
@@ -33,7 +36,6 @@ public final class VidRipprBrain: ToolBrain {
     public func started() {
         tool.showsSetupWindow = false
         tool.clipSeen = remembered.clipSeen
-        tool.lastSubmitted = remembered.lastSubmitted
         tool.lastUpdateCheck = remembered.lastUpdateCheck
         tool.setPendingUpdates(remembered.updates.compactMap { u in
             VidRippaDependencies.all.first { $0.name == u.name }.map { .init(spec: $0, current: u.current, latest: u.latest) }
@@ -53,9 +55,25 @@ public final class VidRipprBrain: ToolBrain {
         host.opened(self)
         changed()
     }
+    /// A finished download has been seen by now, so next time starts afresh.
+    public func closed() {
+        showsPast = false
+        if case .done? = m.current?.state { m.current = nil }
+        host.closed(self)
+        changed()
+        redraw()
+    }
     public func changed() {
-        let now = Remembered(clipSeen: tool.clipSeen, lastSubmitted: tool.lastSubmitted, lastUpdateCheck: tool.lastUpdateCheck,
-                             updates: tool.pendingUpdates.map { .init(name: $0.spec.name, current: $0.current, latest: $0.latest) })
+        var past = self.past
+        for job in m.jobs {
+            guard case .done(let file) = job.state, !past.contains(where: { $0.id == job.id }) else { continue }
+            past.insert(PastDownload(job, file: file), at: 0)
+        }
+        // Once it's off the main card, a finished download lives only in the list
+        if m.jobs.contains(where: { isDone($0) && $0 !== m.current }) { m.jobs.removeAll { isDone($0) && $0 !== m.current } }
+        let now = Remembered(clipSeen: tool.clipSeen, lastUpdateCheck: tool.lastUpdateCheck,
+                             updates: tool.pendingUpdates.map { .init(name: $0.spec.name, current: $0.current, latest: $0.latest) },
+                             past: Array(past.prefix(PastDownload.most)))
         if now != remembered { remembered = now }
         records?.keep(m.jobs.filter(\.isRunning))
     }
@@ -63,6 +81,9 @@ public final class VidRipprBrain: ToolBrain {
         stopTool()
         records?.keep([])
     }
+
+    private var past: [PastDownload] { remembered.past ?? [] }
+    private func isDone(_ job: DownloadJob) -> Bool { if case .done = job.state { return true } else { return false } }
 
     // MARK: Screen
 
@@ -81,6 +102,7 @@ public final class VidRipprBrain: ToolBrain {
                 linkBar
             }
             ForEach(m.backgroundJobs, key: \.id.uuidString) { row($0) }
+            pastDownloads
         }
     }
 
@@ -135,8 +157,8 @@ public final class VidRipprBrain: ToolBrain {
 
     @UIBuilder private func details(_ info: MediaJSON, _ p: DownloadPlan) -> [UI] {
         video(info, p) {
-            Text([shortResolution(p.source.resolution), p.source.frameRate, withoutNote(p.source.codec)].joined(separator: " · ")).size(11.5).lines(1)
-            Text(p.source.size + (p.duration > 0 ? " · \(VidRippaFormat.fmtClock(p.duration))" : "")).size(11.5).lines(1)
+            Text(p.summary).size(11.5).lines(1)
+            if !p.sizeAndLength.isEmpty { Text(p.sizeAndLength).size(11.5).lines(1) }
         } buttons: {
             Column(spacing: 8) {
                 Row(spacing: 0) {
@@ -149,12 +171,12 @@ public final class VidRipprBrain: ToolBrain {
             }.width(96)
         }
         Column(spacing: 3) {
-            Text(p.encode ? "Will be re-encoded once for \(m.editor.name)" : "Original quality, no re-encode").size(12).bold()
-                .tint(p.encode ? .orange : .green).help(p.action)
+            Text(p.headline(m.editor)).size(12).bold().tint(p.encode || p.unsure ? .orange : .green).help(p.action)
+            if p.silent { Text("This video has no sound on \(p.site)").size(12).bold().tint(.orange) }
             if m.hints < HINT_DOWNLOADS && !m.more { Text("Hit the arrow below for more options").style(.caption) }
         }
         if !m.error.isEmpty { Banner(m.error, tone: .error, onDismiss: { self.m.error = "" }) }
-        if m.more { options(p) }
+        if m.more { options(p) } else { clipWords }
         Row { Spacer(); Symbol(m.more ? "chevron.up" : "chevron.down").size(12).tint(.grey); Spacer() }
             .onTap { self.m.more.toggle() }.help(m.more ? "Fewer options" : "More options")
     }
@@ -162,7 +184,7 @@ public final class VidRipprBrain: ToolBrain {
     private func options(_ p: DownloadPlan) -> UI {
         Column(spacing: 12) {
             Column(spacing: 4) {
-                compare("YouTube", "", "Your file", heading: true)
+                compare(p.site == "the site" ? "Original" : p.site, "", "Your file", heading: true)
                 compare(p.source.resolution, "Resolution", p.output.resolution)
                 compare(p.source.frameRate, "Frame rate", p.output.frameRate)
                 compare(withoutNote(p.source.codec), "Codec", withoutNote(p.output.codec))
@@ -183,15 +205,33 @@ public final class VidRipprBrain: ToolBrain {
             if m.refining {
                 Row(spacing: 6) { Progress(nil); Text("Checking for more versions").style(.caption) }
             }
-            Row {
-                Toggle("Only part of the video", m.partial) { self.m.partial = $0 }
-                if m.partial {
-                    TextBox("From 1:32", m.start) { self.m.start = $0 }.size(26).width(88).aligned(.centre)
-                    TextBox("To end", m.end) { self.m.end = $0 }.size(26).width(88).aligned(.centre)
+            Toggle("Only part of the video", m.partial) { self.m.partial = $0 }
+            if m.partial {
+                Row(spacing: 8) {
+                    Text("From").size(12).bold()
+                    timeBox("From", m.start, blank: "0000") { self.m.start = $0 }
+                    Text("To").size(12).bold()
+                    timeBox("To", m.end, blank: m.videoLength > 0 ? ClipTime(seconds: m.videoLength).digits : "0000") { self.m.end = $0 }
+                }
+                Column(spacing: 3) {
+                    clipWords
+                    Text("Cuts land on keyframes, so it may start a few seconds early.").style(.caption)
                 }
             }
-            if m.partial { Text("Cuts land on keyframes, so it may start a few seconds early.").style(.caption) }
         }
+    }
+    /// Says back what the times mean, so minutes typed as seconds stand out.
+    @UIBuilder private var clipWords: [UI] {
+        switch m.clip {
+        case .part(_, _, let words)?: Text(words).size(12).bold()
+        case .wrong(let why)?: Text(why).size(12).bold().tint(.orange)
+        case .nothing?, .unfinished?: Text("Numbers fill in from the right: 0130 is 1 minute 30").size(12).tint(.grey)
+        case nil: [UI]()
+        }
+    }
+    private func timeBox(_ name: String, _ time: ClipTime, blank: String, set: @escaping (ClipTime) -> Void) -> UI {
+        TextBox(ClipTime(blank).clock(m.clockPlaces), time.digits) { set(ClipTime($0)) }.clock(digits: m.clockPlaces).size(26).width(92)
+            .help("\(name) time")
     }
     private func compare(_ a: String, _ label: String, _ b: String, heading: Bool = false) -> UI {
         Row {
@@ -201,7 +241,7 @@ public final class VidRipprBrain: ToolBrain {
         }
     }
     private func pickedName(_ p: DownloadPlan) -> String {
-        [shortResolution(p.source.resolution), withoutNote(p.source.codec), p.source.bitrate].joined(separator: " · ")
+        [shortResolution(p.source.resolution), withoutNote(p.source.codec), p.source.bitrate].filter { $0 != "—" }.joined(separator: " · ")
     }
     private func editorMenu(_ name: String) -> UI {
         Choice(name, VideoEditor.allCases.map(\.name), selected: m.editor.name) { chosen in
@@ -268,7 +308,43 @@ public final class VidRipprBrain: ToolBrain {
                     IconButton("xmark", "Dismiss failed download") { self.tool.dismiss(job) }.plain().tint(.white)
                 }
             }
+            if case .failed(let why) = job.state { Text(why).size(11).tint(.red).lines(3).help(why) }
         }.compact()
+    }
+
+    @UIBuilder private var pastDownloads: [UI] {
+        // The one on the main card isn't past yet
+        let shown = past.filter { $0.id != m.current?.id }
+        if !shown.isEmpty {
+            Column(spacing: 6, align: .leading) {
+                Row(spacing: 6) {
+                    Symbol("clock.arrow.circlepath").size(11).tint(.grey)
+                    Text("Past Downloads").size(11.5).bold()
+                    Text("(\(shown.count))").style(.caption).size(10.5)
+                    Symbol(showsPast ? "chevron.down" : "chevron.right").size(9.5).tint(.grey)
+                    Spacer()
+                }.onTap { self.showsPast.toggle(); self.redraw() }.help(showsPast ? "Hide past downloads" : "Show past downloads")
+                if showsPast {
+                    ScrollList(height: min(Double(shown.count) * 39, 212)) { ForEach(shown, key: \.id.uuidString) { pastRow($0) } }
+                }
+            }
+        }
+    }
+    private func pastRow(_ p: PastDownload) -> UI {
+        let exists = p.exists
+        return Card {
+            Row {
+                Text(p.title).size(12).lines(1).tint(exists ? nil : .grey).help(exists ? p.title : "\(p.title)\nThis file has been moved or deleted.")
+                if let part = p.part { Text(part).style(.number).size(11).tint(.grey) }
+                Spacer()
+                IconButton("folder", exists ? "Show in Finder" : "This file has been moved or deleted") { self.reveal([p.path]) }.plain().tint(.white).disabled(!exists)
+                IconButton("xmark", "Remove from this list (keeps the file)") { self.forget { $0.id == p.id } }.plain().tint(.white)
+            }
+        }.compact()
+    }
+    private func forget(_ which: (PastDownload) -> Bool) {
+        remembered.past = past.filter { !which($0) }
+        redraw()
     }
 
     private func report(_ error: String) { feedback("VidRippa error", "Error encountered:\n```\n\(error)\n```") }
@@ -302,10 +378,14 @@ public final class VidRipprBrain: ToolBrain {
             case .failed(let why): Button("❌ \(title) — \(why.prefix(60))") { self.feedback("VidRippa download failed", why) }
             }
         }
-        if m.jobs.contains(where: { !$0.isRunning }) {
+        ForEach(past.filter { p in !m.jobs.contains { $0.id == p.id } }, key: \.id.uuidString) { p in
+            Button("✅ \(p.title.count > 42 ? String(p.title.prefix(41)) + "…" : p.title)") { self.reveal([p.path]) }.help("Show in Finder")
+        }
+        if !past.isEmpty || m.jobs.contains(where: { !$0.isRunning }) {
             Button("Clear Finished Downloads") {
                 self.m.jobs.removeAll { !$0.isRunning }
                 if self.m.current?.isRunning == false { self.m.current = nil }
+                self.forget { _ in true }
                 self.tool.refreshBadges()
             }
         }

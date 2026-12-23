@@ -57,8 +57,8 @@ public final class VidRippaModel: ObservableObject {
 
     @Published public var url = ""
     @Published public var partial = false { didSet { recomputePlan() } }
-    @Published public var start = "" { didSet { recomputePlan() } }
-    @Published public var end = "" { didSet { recomputePlan() } }
+    @Published public var start = ClipTime() { didSet { recomputePlan() } }
+    @Published public var end = ClipTime() { didSet { recomputePlan() } }
     @Published public var error = ""
     /// Result of the last update check, shown under "Check for Updates" in Settings.
     @Published public var updateCheck = ""
@@ -110,6 +110,14 @@ public final class VidRippaModel: ObservableObject {
         editor = savedEditor
     }
 
+    /// Nil when the whole video is wanted.
+    public var clip: ClipChoice? {
+        partial ? ClipChoice(from: start, to: end, length: videoLength, places: clockPlaces) : nil
+    }
+    /// Room for hours only when the video is long enough to need them
+    public var clockPlaces: Int { videoLength >= 3600 || max(start.digits.count, end.digits.count) > 4 ? 6 : 4 }
+    public var videoLength: Double { info.map { mediaNum($0, "duration") } ?? 0 }
+
     private func recomputeCachedMetadata() {
         if let info {
             cachedQualityOptions = VidRippaFormat.qualityOptions(info, editor: editor)
@@ -119,11 +127,15 @@ public final class VidRippaModel: ObservableObject {
         recomputePlan()
     }
 
+    /// Asked to read a frame rate the site didn't list.
+    var needsFrameRate: ((MediaJSON) -> Void)?
+
     private func recomputePlan() {
         guard let info else { cachedPlan = nil; return }
-        let s = partial ? VidRippaFormat.parseTime(start) : nil
-        let e = partial ? VidRippaFormat.parseTime(end) : nil
+        var s: Double?, e: Double?
+        if case .part(let from, let to, _)? = clip { s = from; e = to }
         cachedPlan = VidRippaFormat.makePlan(info, editor: editor, start: s, end: e, choice: choice)
+        if let needsFrameRate, let video = VidRippaFormat.missingFrameRate(info, editor: editor, choice: choice) { needsFrameRate(video) }
     }
 }
 
@@ -134,10 +146,10 @@ public final class VidRippaTool: ShelfTool {
     public let form = VidRippaModel()
     private let store = ShelfStore(toolID: "vidrippa")
 
-    var lastSubmitted = ""
     private(set) var unseenFile: URL?
     private var newsBadge: ShelfBadge?
     var clipSeen = -1
+    var pasteboard = NSPasteboard.general      // tests use their own
     private var folderPicker: NSOpenPanel?
     private var choosingFolder = false
     var lastUpdateCheck = Date.distantPast
@@ -149,6 +161,8 @@ public final class VidRippaTool: ShelfTool {
     }
     private(set) var pendingUpdates: [PendingUpdate] = []
     private var infoTask: Task<Void, Never>?
+    private var rateTask: Task<Void, Never>?
+    private var readingRate: [String] = []
     private var urlSub: AnyCancellable?
     private var lookedUp = ""
     private var infoCache: [String: (info: MediaJSON, at: Date)] = [:]
@@ -183,6 +197,7 @@ public final class VidRippaTool: ShelfTool {
             .sink { [weak self] raw in
                 self?.lookUp(raw, force: false)
             }
+        form.needsFrameRate = { [weak self] in self?.readFrameRate($0) }
         showFolder()
     }
 
@@ -237,6 +252,8 @@ public final class VidRippaTool: ShelfTool {
     }
 
     public override func cancelAllWork() {
+        rateTask?.cancel()
+        readingRate = []
         infoTask?.cancel()
         infoTask = nil
         for j in form.jobs where j.isRunning {
@@ -254,8 +271,8 @@ public final class VidRippaTool: ShelfTool {
             if host == "music.youtube.com" {
                 return .fallback(label: "Download audio/video with VidRippr")
             }
-            if VidRippaFormat.isYouTube(url.absoluteString) {
-                return .exact(label: "Drop YouTube link for VidRippr")
+            if let link = VideoSite.link(url.absoluteString), link.surelyVideo {
+                return .exact(label: "Drop \(link.site) link for VidRippr")
             }
             return .fallback(label: "Drop video link for VidRippr")
         default:
@@ -275,7 +292,7 @@ public final class VidRippaTool: ShelfTool {
         showFolder()
         refreshBadges()
 
-        if let clip = newYouTubeOnClipboard() {
+        if let clip = newVideoLinkOnClipboard() {
             useLink(clip)
         } else if form.current == nil {
             lookUp(form.url, force: false)
@@ -471,15 +488,14 @@ public final class VidRippaTool: ShelfTool {
         form.folder = readyFolder?.lastPathComponent ?? ""
     }
 
-    private func newYouTubeOnClipboard() -> String? {
-        let pb = NSPasteboard.general
+    private func newVideoLinkOnClipboard() -> String? {
+        let pb = pasteboard
         guard pb.changeCount != clipSeen else { return nil }
         clipSeen = pb.changeCount
         guard let clip = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              VidRippaFormat.isYouTube(clip),
+              VideoSite.link(clip) != nil,
               !clip.contains(where: \.isWhitespace),
-              clip != form.url,
-              clip != lastSubmitted else { return nil }
+              clip != form.url else { return nil }
         return clip
     }
 
@@ -490,9 +506,9 @@ public final class VidRippaTool: ShelfTool {
         form.error = ""
         form.url = link
         if let t = VidRippaFormat.startTimeFromURL(link) {
-            form.partial = true; form.start = t; form.end = ""
+            form.partial = true; form.start = ClipTime(seconds: t); form.end = ClipTime()
         } else {
-            form.partial = false; form.start = ""; form.end = ""
+            form.partial = false; form.start = ClipTime(); form.end = ClipTime()
         }
         lookUp(link, force: false)
     }
@@ -512,8 +528,8 @@ public final class VidRippaTool: ShelfTool {
         form.refining = false
         form.choice = nil
         form.partial = false
-        form.start = ""
-        form.end = ""
+        form.start = ClipTime()
+        form.end = ClipTime()
         form.error = ""
         form.more = false
         lookedUp = ""
@@ -546,8 +562,8 @@ public final class VidRippaTool: ShelfTool {
         form.editor = job.req.editor
         form.choice = job.req.choice
         form.partial = job.req.start != nil
-        form.start = job.req.start.map(VidRippaFormat.fmtClock) ?? ""
-        form.end = job.req.end.map(VidRippaFormat.fmtClock) ?? ""
+        form.start = ClipTime(seconds: job.req.start)
+        form.end = ClipTime(seconds: job.req.end)
         form.error = ""
         form.more = true
         form.jobs.removeAll { $0 === job }
@@ -643,6 +659,25 @@ public final class VidRippaTool: ShelfTool {
         }
     }
 
+    /// The details are already on screen while this runs, and keep "—" if it can't be read.
+    private func readFrameRate(_ video: MediaJSON) {
+        let url = lookedUp, id = mediaStr(video, "format_id")
+        guard readingRate != [url, id] else { return }
+        readingRate = [url, id]
+        rateTask?.cancel()
+        rateTask = Task { [weak self] in
+            let rate = await VidRippaPipeline.readFrameRate(video)
+            guard let self, !Task.isCancelled else { return }
+            self.readingRate = []
+            guard self.lookedUp == url, var info = self.form.info else { return }
+            var rates = info[VidRippaFormat.measuredRates] as? MediaJSON ?? [:]
+            rates[id] = rate ?? 0
+            info[VidRippaFormat.measuredRates] = rates
+            self.infoCache[url]?.info = info
+            self.form.info = info
+        }
+    }
+
     // MARK: Submission & Execution (with 10Hz progress throttling!)
 
     func submit() {
@@ -652,19 +687,15 @@ public final class VidRippaTool: ShelfTool {
             return
         }
         var start: Double?, end: Double?
-        if form.partial {
-            guard let s = VidRippaFormat.parseTime(form.start) else {
-                form.error = "Start time not recognised. Use e.g. 1:32"
-                return
-            }
-            start = s
-            if !form.end.trimmingCharacters(in: .whitespaces).isEmpty {
-                guard let e = VidRippaFormat.parseTime(form.end), e > s else {
-                    form.error = "End time must be after the start."
-                    return
-                }
-                end = e
-            }
+        switch form.clip {
+        case nil: break
+        case .nothing?:
+            form.error = "Say which part to save, or turn off \u{201C}Only part of the video\u{201D}."
+            return
+        case .wrong(let why)?, .unfinished(let why)?:
+            form.error = why
+            return
+        case .part(let from, let to, _)?: (start, end) = (from, to)
         }
         form.error = ""
 
@@ -735,7 +766,6 @@ public final class VidRippaTool: ShelfTool {
         let job = DownloadJob(req, plan)
         form.jobs.append(job)
         form.current = job
-        lastSubmitted = url
         form.hints += 1
         clearForm()
         refreshBadges()

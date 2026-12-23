@@ -148,7 +148,7 @@ public enum VideoEditor: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func reasonToConvert(_ fam: String, vp9HW: Bool = HardwareDecoders.vp9, av1HW: Bool = HardwareDecoders.av1) -> String? {
-        if fam == "h264" || fam == "hevc" { return nil }
+        if fam == "h264" || fam == "hevc" || VidRippaFormat.isEditingCodec(fam) { return nil }
         let codec = VidRippaFormat.codecLabel(fam)
         guard self == .resolve, fam == "vp9" || fam == "av1" else {
             return "\(name) doesn't support \(codec)"
@@ -187,7 +187,24 @@ public struct DownloadPlan: Equatable, Sendable {
     public let source: MediaSpec
     public let output: MediaSpec
     public let encode: Bool
+    /// The site doesn't say which codec it is, so whether to re-encode is only decided after the download.
+    public let unsure: Bool
+    public let silent: Bool
+    public let site: String
     public let action: String
+
+    public func headline(_ editor: VideoEditor) -> String {
+        encode ? "Will be re-encoded once for \(editor.name)"
+            : unsure ? "Re-encoded only if \(editor.name) needs it" : "Original quality, no re-encode"
+    }
+    /// One line for the video's card, leaving out anything the site doesn't tell us.
+    public var summary: String {
+        let known = [shortResolution(source.resolution), source.frameRate, withoutNote(source.codec)].filter { $0 != "—" }
+        return known.isEmpty ? "Quality not listed by \(site)" : known.joined(separator: " · ")
+    }
+    public var sizeAndLength: String {
+        [source.size, duration > 0 ? VidRippaFormat.fmtClock(duration) : "—"].filter { $0 != "—" }.joined(separator: " · ")
+    }
 }
 
 public struct QualityOption: Identifiable, Equatable, Sendable {
@@ -201,19 +218,24 @@ public enum VidRippaFormat {
     public static func codecFamily(_ vcodec: String) -> String {
         let v = vcodec.lowercased()
         if v.hasPrefix("avc") || v == "h264" { return "h264" }
-        if v.hasPrefix("hev") || v.hasPrefix("hvc") || v == "hevc" { return "hevc" }
+        if v.hasPrefix("hev") || v.hasPrefix("hvc") || v == "hevc" || v == "h265" { return "hevc" }
         if v.hasPrefix("av01") || v == "av1" { return "av1" }
         if v.hasPrefix("vp9") || v.hasPrefix("vp09") { return "vp9" }
+        if v.hasPrefix("prores") || v.hasPrefix("apc") || v.hasPrefix("ap4") { return "prores" }
+        if v.hasPrefix("dnx") || v.hasPrefix("avd") { return "dnxhd" }
         return v.components(separatedBy: ".").first ?? v
     }
 
     public static func codecLabel(_ fam: String) -> String {
-        ["h264": "H.264 (AVC)", "hevc": "H.265 (HEVC)", "av1": "AV1", "vp9": "VP9"][fam] ?? fam.uppercased()
+        ["h264": "H.264 (AVC)", "hevc": "H.265 (HEVC)", "av1": "AV1", "vp9": "VP9", "prores": "ProRes", "dnxhd": "DNxHD"][fam] ?? fam.uppercased()
     }
 
     public static func fileExt(_ fam: String, convert: Bool) -> String {
-        (convert || fam == "h264" || fam == "hevc") ? "mov" : "mp4"
+        (convert || fam == "h264" || fam == "hevc" || isEditingCodec(fam)) ? "mov" : "mp4"
     }
+
+    /// Made for editing, so always the version to get, and saved exactly as it arrives.
+    public static func isEditingCodec(_ fam: String) -> Bool { fam == "prores" || fam == "dnxhd" }
 
     public static func hasCodec(_ f: MediaJSON, _ key: String) -> Bool {
         !["", "none"].contains(mediaStr(f, key))
@@ -224,29 +246,58 @@ public enum VidRippaFormat {
         return false
     }
 
-    public static func videoRank(_ f: MediaJSON, editor: VideoEditor) -> [Double] {
+    /// The bitrate of the picture alone. A combined stream's total includes its sound, taken to match the separate sound if it isn't listed.
+    static func pictureKbps(_ f: MediaJSON, soundKbps: Double) -> Double {
+        guard mediaStr(f, "acodec") != "none" else { return videoKbps(f) }
+        if mediaNum(f, "vbr") > 0 { return mediaNum(f, "vbr") }
+        let sound = mediaNum(f, "abr") > 0 ? mediaNum(f, "abr") : soundKbps
+        return max(mediaNum(f, "tbr") - sound, 0)
+    }
+
+    /// Resolution, then frame rate, then HDR, then bitrate allowing for the codec. Editing formats beat everything. See docs/DECISIONS.md.
+    static func videoRank(_ f: MediaJSON, editor: VideoEditor, unlistedRate: Double, soundKbps: Double) -> [Double] {
         let hdr = !["", "SDR"].contains(mediaStr(f, "dynamic_range"))
         let fam = codecFamily(mediaStr(f, "vcodec"))
+        let fps = mediaNum(f, "fps")
         return [
+            isEditingCodec(fam) ? 1 : 0,
             mediaNum(f, "height"),
-            mediaNum(f, "fps").rounded(),
+            (fps > 0 ? fps : unlistedRate).rounded(),
             (hdr == VidRippaSettings.preferHDR) ? 1 : 0,
-            max(mediaNum(f, "vbr"), mediaNum(f, "tbr"))
+            pictureKbps(f, soundKbps: soundKbps)
                 * (VidRippaSettings.codecEfficiency[fam] ?? 1)
                 * (editor.needsConvert(fam) ? 1 : VidRippaSettings.remuxBonus)
         ]
     }
 
-    public static func videoFormats(_ fmts: [MediaJSON], editor: VideoEditor) -> [MediaJSON] {
-        fmts.filter { f in
-            hasCodec(f, "vcodec") && ["https", "http", "m3u8"].contains { mediaStr(f, "protocol").hasPrefix($0) }
-        }.sorted { lexLess(videoRank($1, editor: editor), videoRank($0, editor: editor)) }
+    static func isVideo(_ f: MediaJSON) -> Bool {
+        // Without a codec or a size there's nothing to compare it by
+        (hasCodec(f, "vcodec") || (mediaStr(f, "vcodec").isEmpty && mediaNum(f, "height") > 0))
+            && ["https", "http", "m3u8"].contains { mediaStr(f, "protocol").hasPrefix($0) }
     }
 
-    public static func pickFormats(_ fmts: [MediaJSON], editor: VideoEditor, choice: String? = nil) -> PickedStreams? {
-        let audios = fmts.filter { f in
-            hasCodec(f, "acodec") && !hasCodec(f, "vcodec") && !mediaStr(f, "format_id").contains("drc")
+    /// Every video on offer, best first.
+    public static func videoFormats(_ fmts: [MediaJSON], editor: VideoEditor) -> [MediaJSON] { ranked(fmts, editor: editor).map(\.video) }
+
+    private static func ranked(_ fmts: [MediaJSON], editor: VideoEditor) -> [(video: MediaJSON, rank: [Double])] {
+        let videos = fmts.filter(isVideo)
+        let soundKbps = bestAudio(fmts).map(audioKbps) ?? 0
+        // An unlisted frame rate is unknown, not 0, so it isn't held against a version
+        let rates = Dictionary(videos.map { (mediaNum($0, "height"), mediaNum($0, "fps")) }, uniquingKeysWith: max)
+        return videos.enumerated().map { i, f in
+            (i, f, videoRank(f, editor: editor, unlistedRate: rates[mediaNum(f, "height")] ?? 0, soundKbps: soundKbps))
         }
+        // yt-dlp lists the best last, which settles a tie
+        .sorted { lexLess($1.2, $0.2) || ($1.2 == $0.2 && $0.0 > $1.0) }
+        .map { ($0.1, $0.2) }
+    }
+
+    private static func bestAudio(_ fmts: [MediaJSON]) -> MediaJSON? {
+        let named = fmts.filter { f in
+            hasCodec(f, "acodec") && !hasCodec(f, "vcodec") && !isVideo(f) && !mediaStr(f, "format_id").contains("drc")
+        }
+        // Some sites only list sound without naming its codec. YouTube lists both kinds, and there the unnamed ones must never win.
+        let audios = !named.isEmpty ? named : fmts.filter { mediaStr($0, "vcodec") == "none" && mediaStr($0, "acodec").isEmpty }
         func akey(_ f: MediaJSON) -> [Double] {
             [
                 mediaNum(f, "language_preference"),
@@ -254,13 +305,46 @@ public enum VidRippaFormat {
                 max(mediaNum(f, "abr"), mediaNum(f, "tbr"))
             ]
         }
-        let videos = videoFormats(fmts, editor: editor)
-        let bestAudio = audios.max { lexLess(akey($0), akey($1)) }
-        if let choice, let v = videos.first(where: { mediaStr($0, "format_id") == choice }) {
-            return PickedStreams(video: v, audio: hasCodec(v, "acodec") ? nil : bestAudio)
+        return audios.max { lexLess(akey($0), akey($1)) }
+    }
+
+    public static func pickFormats(_ fmts: [MediaJSON], editor: VideoEditor, choice: String? = nil) -> PickedStreams? {
+        let videos = ranked(fmts, editor: editor), sound = bestAudio(fmts)
+        // Like yt-dlp, take a stream to have sound unless the site says it doesn't
+        func silent(_ f: MediaJSON) -> Bool { mediaStr(f, "acodec") == "none" }
+        if let choice, let v = videos.first(where: { mediaStr($0.video, "format_id") == choice })?.video {
+            return PickedStreams(video: v, audio: silent(v) ? sound : nil)
         }
-        guard let v = videos.first(where: { !hasCodec($0, "acodec") }), let bestAudio else { return nil }
-        return PickedStreams(video: v, audio: bestAudio)
+        let separate = sound == nil ? nil : videos.first { silent($0.video) }
+        let combined = videos.first { !silent($0.video) }
+        // Both are scored the same way, and a dead heat goes to the separate streams
+        if let combined, separate.map({ lexLess($0.rank, combined.rank) }) ?? true { return PickedStreams(video: combined.video, audio: nil) }
+        if let separate { return PickedStreams(video: separate.video, audio: sound) }
+        // Nothing listed has sound. If a stream might, leave the choice to yt-dlp instead of saving a silent video.
+        let mightHaveSound = fmts.contains { mediaStr($0, "vcodec") != "none" && mediaStr($0, "acodec").isEmpty }
+        return mightHaveSound ? nil : videos.first.map { PickedStreams(video: $0.video, audio: nil) }
+    }
+
+    /// Works out bitrates the site left out from the file size and length, so versions can be compared.
+    static func fillBitrates(_ info: MediaJSON) -> MediaJSON {
+        let dur = mediaNum(info, "duration")
+        guard dur > 0, let fmts = info["formats"] as? [MediaJSON] else { return info }
+        var info = info
+        info["formats"] = fmts.map { f -> MediaJSON in
+            let size = max(mediaNum(f, "filesize"), mediaNum(f, "filesize_approx"))
+            guard size > 0, isVideo(f), videoKbps(f) <= 0 else { return f }
+            return f.merging(["tbr": size * 8 / 1000 / dur]) { $1 }
+        }
+        return info
+    }
+
+    /// Versions at the highest resolution with no frame rate, when others there list one. Only then can it change which is best.
+    static func unlistedRates(_ info: MediaJSON) -> [MediaJSON] {
+        let videos = (info["formats"] as? [MediaJSON] ?? []).filter(isVideo)
+        let top = videos.map { mediaNum($0, "height") }.max() ?? 0
+        let best = videos.filter { mediaNum($0, "height") == top }
+        let missing = best.filter { mediaNum($0, "fps") <= 0 }
+        return missing.count == best.count ? [] : Array(missing.prefix(4))
     }
 
     // MARK: Time Parsing & Formatting
@@ -304,11 +388,11 @@ public enum VidRippaFormat {
             : String(format: "%d:%02d", i / 60, i % 60)
     }
 
-    public static func startTimeFromURL(_ s: String) -> String? {
+    public static func startTimeFromURL(_ s: String) -> Double? {
         guard let c = URLComponents(string: s),
               let t = c.queryItems?.first(where: { $0.name == "t" || $0.name == "start" })?.value,
               let secs = parseTime(t) else { return nil }
-        return fmtClock(secs)
+        return secs
     }
 
     public static func isYouTube(_ url: String) -> Bool {
@@ -339,12 +423,14 @@ public enum VidRippaFormat {
 
     public static func resLabel(_ w: Double, _ h: Double) -> String {
         guard w > 0, h > 0 else { return "—" }
-        let tag = w >= 7600 ? "8K" : w >= 3800 ? "4K" : w >= 2500 ? "2K" : w >= 1900 ? "1080p" : w >= 1270 ? "720p" : "\(Int(h))p"
+        // Upright videos are named by their width, as 1080×1920 is still 1080p
+        let long = max(w, h), short = min(w, h)
+        let tag = long >= 7600 ? "8K" : long >= 3800 ? "4K" : long >= 2500 ? "2K" : long >= 1900 ? "1080p" : long >= 1270 ? "720p" : "\(Int(short))p"
         return "\(Int(w))×\(Int(h))  (\(tag))"
     }
 
     public static func fpsLabel(_ f: Double) -> String {
-        f <= 0 ? "—" : (f.rounded() == f ? "\(Int(f)) fps" : String(format: "%.2f fps", f))
+        f <= 0 ? "—" : (abs(f.rounded() - f) < 0.005 ? "\(Int(f.rounded())) fps" : String(format: "%.2f fps", f))
     }
 
     public static func rateLabel(_ kbps: Double) -> String {
@@ -389,8 +475,8 @@ public enum VidRippaFormat {
         return [
             "\(Int(mediaNum(f, "width")))×\(Int(mediaNum(f, "height")))",
             mediaNum(f, "fps") > 0 ? fpsLabel(mediaNum(f, "fps")) : "",
-            ["h264": "H.264", "hevc": "H.265"][fam] ?? codecLabel(fam),
-            "\(bitDepth(f))-bit " + (hdr ? mediaStr(f, "dynamic_range") : "SDR"),
+            ["h264": "H.264", "hevc": "H.265", "": "Not listed"][fam] ?? codecLabel(fam),
+            (fam.isEmpty || isEditingCodec(fam) ? "" : "\(bitDepth(f))-bit ") + (hdr ? mediaStr(f, "dynamic_range") : "SDR"),
             k > 0 ? rateLabel(k) : "",
             b > 0 ? "≈ " + sizeLabel(b) : "",
             notes.filter { !$0.isEmpty }.joined(separator: ", ")
@@ -402,8 +488,29 @@ public enum VidRippaFormat {
         let dur = mediaNum(info, "duration")
         guard let auto = pickFormats(fmts, editor: editor)?.video else { return [] }
         let best = mediaStr(auto, "format_id")
+        // Some sites list the same video several times, once for each server
+        var seen: Set<[String]> = []
         return ([auto] + videoFormats(fmts, editor: editor).filter { mediaStr($0, "format_id") != best })
+            .filter { seen.insert(qualityCells($0, dur: dur)).inserted }
             .map { QualityOption(id: mediaStr($0, "format_id"), cells: qualityCells($0, dur: dur), isBest: mediaStr($0, "format_id") == best) }
+    }
+
+    /// Where frame rates read from the video itself are kept in the details, by format. 0 means it couldn't be read.
+    static let measuredRates = "slopshelf_frame_rates"
+
+    /// The picked video, if the site doesn't list its frame rate and nobody has tried reading it yet.
+    static func missingFrameRate(_ info: MediaJSON, editor: VideoEditor, choice: String?) -> MediaJSON? {
+        let v = pickFormats(info["formats"] as? [MediaJSON] ?? [], editor: editor, choice: choice)?.video ?? info
+        guard mediaNum(v, "fps") <= 0, mediaStr(v, "url").hasPrefix("http"),
+              (info[measuredRates] as? MediaJSON)?[mediaStr(v, "format_id")] == nil else { return nil }
+        return v
+    }
+
+    /// Reads ffprobe's "30000/1001".
+    static func parseFrameRate(_ text: String) -> Double? {
+        let p = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/").compactMap { Double($0) }
+        guard p.count == 2, p[1] > 0, (1...480).contains(p[0] / p[1]) else { return nil }
+        return p[0] / p[1]
     }
 
     public static func makePlan(_ info: MediaJSON, editor: VideoEditor, start: Double?, end: Double?, choice: String? = nil) -> DownloadPlan {
@@ -417,8 +524,12 @@ public enum VidRippaFormat {
         let a = picked?.audio ?? v
         let separate = picked?.audio != nil
         let fam = codecFamily(mediaStr(v, "vcodec"))
-        let why = editor.reasonToConvert(fam), encode = why != nil
-        let ext = fileExt(fam, convert: encode)
+        let unsure = !hasCodec(v, "vcodec")
+        let why = unsure ? nil : editor.reasonToConvert(fam), encode = why != nil
+        let silent = !separate && mediaStr(v, "acodec") == "none"
+        let site = VideoSite.name(info)
+        let untouched = isEditingCodec(fam) && !separate
+        let ext = untouched ? mediaStr(v, "ext") : fileExt(fam, convert: encode)
         let vk = videoKbps(v)
         let ak = separate ? audioKbps(a) : mediaNum(a, "abr")
         let hasAudio = !["", "none"].contains(mediaStr(a, "acodec"))
@@ -427,20 +538,22 @@ public enum VidRippaFormat {
 
         var src = MediaSpec()
         src.resolution = resLabel(mediaNum(v, "width"), mediaNum(v, "height"))
-        src.frameRate = fpsLabel(mediaNum(v, "fps"))
-        src.codec = codecLabel(fam)
-        src.colour = "\(depth)-bit · \(rangeLabel(v))"
+        let measured = mediaNum(info[measuredRates] as? MediaJSON ?? [:], mediaStr(v, "format_id"))
+        src.frameRate = fpsLabel(mediaNum(v, "fps") > 0 ? mediaNum(v, "fps") : measured)
+        src.codec = unsure ? "—" : codecLabel(fam)
+        src.colour = unsure ? "—" : isEditingCodec(fam) ? rangeLabel(v) : "\(depth)-bit · \(rangeLabel(v))"
         src.bitrate = rateLabel(vk)
-        src.audio = !hasAudio ? "none" : separate ? audioLabel(a) : "\(audioName(a))  (combined with the video)"
+        src.audio = silent ? "none" : !hasAudio ? "—" : separate ? audioLabel(a) : "\(audioName(a))  (combined with the video)"
         src.container = containerLabel(v) + (separate ? " + \(mediaStr(a, "ext").uppercased())" : "")
         let srcBytes = (streamBytes(v, dur, vk) + (separate ? streamBytes(a, dur, ak) : 0)) * frac
-        src.size = "≈ " + sizeLabel(srcBytes)
+        func about(_ bytes: Double) -> String { bytes > 0 ? "≈ " + sizeLabel(bytes) : "—" }
+        src.size = about(srcBytes)
 
         var out = src
-        out.container = ext.uppercased()
+        out.container = unsure ? "—" : ext.uppercased()
         let pcmKbps = (mediaNum(a, "asr") > 0 ? mediaNum(a, "asr") : 48000) * 24 * max(mediaNum(a, "audio_channels"), 2) / 1000
         let outAudioKbps = !hasAudio ? 0 : (aac || ext == "mp4" ? ak : pcmKbps)
-        if hasAudio {
+        if hasAudio && !unsure && !untouched {
             out.audio = (aac || ext == "mp4") ? "\(src.audio)  (copied)" : "PCM 24-bit  (decoded from \(audioName(a)), no loss)"
         }
         let action: String
@@ -448,11 +561,15 @@ public enum VidRippaFormat {
             out.codec = "H.265 (HEVC) Main 10"
             out.colour = "10-bit · \(rangeLabel(v))" + (depth < 10 ? "  (from 8-bit)" : "")
             out.bitrate = "varies with the footage"
-            out.size = "roughly \(sizeLabel(srcBytes * VidRippaSettings.sizeLow)) to \(sizeLabel(srcBytes * VidRippaSettings.sizeHigh))"
+            out.size = srcBytes <= 0 ? "—" : "roughly \(sizeLabel(srcBytes * VidRippaSettings.sizeLow)) to \(sizeLabel(srcBytes * VidRippaSettings.sizeHigh))"
             action = "Convert once to 10-bit H.265, because \(why!)."
+        } else if unsure {
+            action = "The site doesn't say which format this is, so VidRippr checks after downloading and only re-encodes if \(editor.name) needs it."
+        } else if untouched {
+            action = "Saved exactly as \(site) has it. \(codecLabel(fam)) is made for editing, so VidRippr doesn't touch the file."
         } else {
-            out.size = "≈ " + sizeLabel(srcBytes + (aac || !hasAudio || ext == "mp4" ? 0 : (outAudioKbps - ak) * 1000 / 8 * clip))
-            action = "Saved exactly as YouTube has it: no re-encode, no quality loss. \(editor.name) opens \(codecLabel(fam)) directly"
+            out.size = srcBytes <= 0 ? "—" : about(srcBytes + (aac || !hasAudio || ext == "mp4" ? 0 : (outAudioKbps - ak) * 1000 / 8 * clip))
+            action = "Saved exactly as \(site) has it: no re-encode, no quality loss. \(editor.name) opens \(codecLabel(fam)) directly"
                 + (fam == "vp9" || fam == "av1" ? ", and this Mac decodes it in hardware." : ".")
         }
 
@@ -463,6 +580,9 @@ public enum VidRippaFormat {
             source: src,
             output: out,
             encode: encode,
+            unsure: unsure,
+            silent: silent,
+            site: site,
             action: action
         )
     }
@@ -550,8 +670,29 @@ public enum VidRippaPipeline {
         ]
     }
 
+    /// YouTube often refuses downloads (403) to IPv6 addresses while allowing the same video over IPv4.
+    /// ffmpeg fetches "Only part of the video" itself and has no such switch, so it goes through an `IPv4Relay`.
+    static func connectionArgs(_ url: String, relayPort: UInt16? = nil) -> [String] {
+        guard VidRippaFormat.isYouTube(url) else { return [] }
+        return ["--force-ipv4"] + (relayPort.map { ["--downloader-args", "ffmpeg_i:-http_proxy http://127.0.0.1:\($0)"] } ?? [])
+    }
+    /// Marks YouTube details looked up over IPv4: their video links only work from the address that asked for them.
+    static let lookedUpOverIPv4 = "slopshelf_ipv4"
+
     public static func readableError(_ msg: String) -> String {
-        guard msg.contains("not a bot") else { return msg }
+        guard msg.contains("not a bot") else {
+            let m = msg.lowercased()
+            if ["--cookies", "logged-in", "logged in", "login required", "log in", "authentication is required"].contains(where: m.contains) {
+                return "This site only shows this video to people who are logged in, and VidRippr can't log in to sites yet."
+            }
+            if m.contains("ip address is blocked") {
+                return "This site won't show this video to your internet connection. Other videos from the same site may still work."
+            }
+            if m.contains("http error 403") {
+                return "The site refused to send this video (error 403). Try again in a few minutes, or try another quality."
+            }
+            return msg
+        }
         return "YouTube is temporarily refusing requests from your internet connection because there have been too many. "
             + "It isn't a problem with this video. Leave it a few hours before trying again: repeated attempts can make it last longer."
     }
@@ -567,15 +708,62 @@ public enum VidRippaPipeline {
         let extra = quick ? ["--extractor-args", "youtube:player_client=\(VidRippaSettings.quickClient)"] : []
         let json = try await ProcessRunner.run(
             ShelfPaths.binary("yt-dlp"),
-            ytBaseArgs() + extra + ["-J", url],
+            ytBaseArgs() + connectionArgs(url) + extra + ["-J", url],
             logCategory: "VidRippa",
             errorFormatter: { readableError($0) }
         )
         guard var info = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? MediaJSON else {
             throw ShelfError("Couldn't read video info")
         }
+        info = try singleVideo(info)
         info["automatic_captions"] = nil
-        return info
+        if VidRippaFormat.isYouTube(url) { info[lookedUpOverIPv4] = true }
+        // Without the length, a part past the end of the video couldn't be refused
+        if mediaNum(info, "duration") <= 0, info["is_live"] as? Bool != true,
+           let stream = (info["formats"] as? [MediaJSON])?.last(where: VidRippaFormat.isVideo),
+           let length = await probe(stream, "format=duration").lazy.compactMap(Double.init).first(where: { $0.isFinite && $0 > 0 }) {
+            info["duration"] = length
+        }
+        return await fillFrameRates(VidRippaFormat.fillBitrates(info))
+    }
+
+    private static func fillFrameRates(_ info: MediaJSON) async -> MediaJSON {
+        var rates: [String: Double] = [:]
+        for f in VidRippaFormat.unlistedRates(info) { rates[mediaStr(f, "format_id")] = await readFrameRate(f) }
+        guard !rates.isEmpty else { return info }
+        let fmts = (info["formats"] as? [MediaJSON] ?? []).map { f in
+            rates[mediaStr(f, "format_id")].map { f.merging(["fps": $0]) { $1 } } ?? f
+        }
+        return info.merging(["formats": fmts]) { $1 }
+    }
+
+    /// Reads the frame rate from the start of the video, for sites that don't list it.
+    static func readFrameRate(_ stream: MediaJSON) async -> Double? {
+        await probe(stream, "stream=avg_frame_rate").lazy.compactMap(VidRippaFormat.parseFrameRate).first
+    }
+
+    /// Asks the video itself for something the site didn't say.
+    private static func probe(_ stream: MediaJSON, _ entry: String) async -> [String] {
+        let headers = (stream["http_headers"] as? [String: String] ?? [:]).map { "\($0.key): \($0.value)\r\n" }.joined()
+        let out = try? await ProcessRunner.run(
+            ShelfPaths.binary("ffprobe"),
+            ["-v", "error", "-rw_timeout", "8000000"] + (headers.isEmpty ? [] : ["-headers", headers])
+                + ["-select_streams", "v:0", "-show_entries", entry, "-of", "default=nw=1:nk=1", mediaStr(stream, "url")],
+            logCategory: "VidRippa"
+        )
+        return out?.split(separator: "\n").map(String.init) ?? []
+    }
+
+    /// A post can hold several videos, which yt-dlp describes as a playlist. VidRippr saves one at a time.
+    static func singleVideo(_ info: MediaJSON) throws -> MediaJSON {
+        guard mediaStr(info, "_type") == "playlist" else { return info }
+        let videos = (info["entries"] as? [Any] ?? []).compactMap { $0 as? MediaJSON }
+        guard !videos.isEmpty else { throw ShelfError("There's no video at that link.") }
+        guard videos.count == 1 else {
+            throw ShelfError("That link has \(videos.count) videos, and VidRippr can only save one at a time.")
+        }
+        // The lookup time is only noted on the outside, and lets the download reuse this lookup
+        return videos[0].merging(["epoch": info["epoch"] ?? 0]) { own, _ in own }
     }
 
     public static func ffmpegTime(_ line: String) -> Double? {
@@ -651,7 +839,9 @@ public enum VidRippaPipeline {
         }
 
         // ---- download
-        var dlArgs = ytBaseArgs() + [
+        let relay = req.start != nil && VidRippaFormat.isYouTube(req.url) ? try await IPv4Relay.start() : nil
+        defer { relay?.stop() }
+        var dlArgs = ytBaseArgs() + connectionArgs(req.url, relayPort: relay?.port) + [
             "-f", spec, "--merge-output-format", "mkv", "--no-part", "--newline",
             "--concurrent-fragments", "\(VidRippaSettings.chunksAtOnce)",
             "--progress-template",
@@ -676,6 +866,7 @@ public enum VidRippaPipeline {
 
         var source = [req.url]
         if Date().timeIntervalSince1970 - mediaNum(info, "epoch") < VidRippaSettings.reuseLookupHours * 3600,
+           !VidRippaFormat.isYouTube(req.url) || info[lookedUpOverIPv4] != nil,
            let data = try? JSONSerialization.data(withJSONObject: info) {
             let f = tmp.appendingPathComponent("info.json")
             try data.write(to: f)
@@ -691,7 +882,10 @@ public enum VidRippaPipeline {
             ytdlp,
             dlArgs + source,
             logCategory: "VidRippa",
-            errorFormatter: { readableError($0) },
+            errorFormatter: {
+                req.start != nil && $0.contains("ffmpeg exited")
+                    ? "The site refused to send only part of this version. Try another quality, or download the whole video." : readableError($0)
+            },
             onErrLine: { line in
                 guard req.start != nil, let t = ffmpegTime(line) else { return }
                 if let len = clipLen, len > 0 {
@@ -739,7 +933,7 @@ public enum VidRippaPipeline {
             ffprobe,
             [
                 "-v", "error", "-show_entries",
-                "stream=codec_type,codec_name,bit_rate,color_primaries,color_transfer,color_space,color_range:format=duration,bit_rate",
+                "stream=codec_type,codec_name,start_time,bit_rate,color_primaries,color_transfer,color_space,color_range:format=duration,bit_rate",
                 "-of", "json", src.path
             ],
             logCategory: "VidRippa"
@@ -754,10 +948,39 @@ public enum VidRippaPipeline {
         let duration = Double(mediaStr(fmt, "duration")) ?? 0
         let fam = VidRippaFormat.codecFamily(mediaStr(vs, "codec_name"))
 
+        // ---- a cut starts at the picture's last keyframe but exactly on time for the sound, so fetch the missing sound
+        var sound: URL?
+        if let start = req.start, let id = picked?.audio.map({ mediaStr($0, "format_id") }), let audio,
+           let late = Double(mediaStr(audio, "start_time")).map({ $0 - (Double(mediaStr(vs, "start_time")) ?? 0) }), late > 0.1 {
+            progress(.download, 1, "Matching the sound to the picture")
+            do {
+                try await ProcessRunner.run(
+                    ytdlp,
+                    ytBaseArgs() + connectionArgs(req.url, relayPort: relay?.port) + [
+                        "-f", id, "--no-part", "--download-sections", "*\(max(start - late, 0))-\(req.end.map { String($0) } ?? "inf")",
+                        "-o", tmp.appendingPathComponent("sound.%(ext)s").path
+                    ] + source,
+                    logCategory: "VidRippa"
+                )
+                sound = try FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("sound.") }
+            } catch {
+                try Task.checkCancellation()
+                shelfLog("Kept the sound that starts \(late)s late: \(error.localizedDescription)", category: "VidRippa")
+            }
+        }
+
+        // ---- editing formats are kept byte for byte, unless picture and sound had to be joined
+        let joined = src.pathExtension == "mkv" && (picked == nil || picked?.audio != nil)
+        if VidRippaFormat.isEditingCodec(fam), !joined {
+            shelfLog("\(fam): saved untouched", category: "VidRippa")
+            return try moveToFreeName(src, in: req.dest, name: name, ext: src.pathExtension)
+        }
+
         // ---- repackage or 10-bit H.265 re-encode
         var cmd = [
-            "-hide_banner", "-y", "-nostats", "-progress", "pipe:1", "-i", src.path,
-            "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1",
+            "-hide_banner", "-y", "-nostats", "-progress", "pipe:1", "-i", src.path
+        ] + (sound.map { ["-i", $0.path] } ?? []) + [
+            "-map", "0:v:0", "-map", sound == nil ? "0:a:0?" : "1:a:0", "-map_metadata", "-1",
             "-metadata", "title=\(title)",
             "-metadata", "comment=Source: \(channel) — \(pageURL)"
         ]
@@ -800,7 +1023,7 @@ public enum VidRippaPipeline {
 
         if let a = audio {
             let ac = mediaStr(a, "codec_name")
-            cmd += ac == "aac" ? ["-c:a", "copy"]
+            cmd += ac == "aac" || (VidRippaFormat.isEditingCodec(fam) && ac.hasPrefix("pcm_")) ? ["-c:a", "copy"]
                 : (ext == "mp4" && ac == "opus") ? ["-c:a", "copy"]
                 : ["-c:a", "pcm_s24le"]
         }

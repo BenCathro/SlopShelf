@@ -233,6 +233,7 @@ private struct DownloadControls: View {
 // MARK: - Main VidRippa Form View ------------------------------------------------
 
 struct VidRippaView: View {
+    @State private var toMoves = 0
     @ObservedObject var m: VidRippaModel
     var onClear: () -> Void
     var onDownload: () -> Void
@@ -338,19 +339,24 @@ struct VidRippaView: View {
     @ViewBuilder
     private func detailsView(_ info: MediaJSON, _ p: DownloadPlan) -> some View {
         VideoCard(info: info, plan: p) {
-            Text([shortResolution(p.source.resolution), p.source.frameRate, withoutNote(p.source.codec)].joined(separator: " · "))
+            Text(p.summary)
                 .font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-            Text(p.source.size + (p.duration > 0 ? " · \(VidRippaFormat.fmtClock(p.duration))" : ""))
+            Text(p.sizeAndLength)
                 .font(.system(size: 11.5, weight: .medium)).lineLimit(1)
         } buttons: {
             DownloadControls(folder: m.folder, onClear: onClear, onDownload: onDownload, onFolder: onFolder)
         }
 
         VStack(spacing: 3) {
-            Text(p.encode ? "Will be re-encoded once for \(m.editor.name)" : "Original quality, no re-encode")
+            Text(p.headline(m.editor))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(p.encode ? .orange : .green)
+                .foregroundColor(p.encode || p.unsure ? .orange : .green)
                 .help(p.action)
+            if p.silent {
+                Text("This video has no sound on \(p.site)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.orange)
+            }
             if m.hints < HINT_DOWNLOADS && !m.more {
                 Text("Hit the arrow below for more options")
                     .font(.system(size: 11))
@@ -383,7 +389,7 @@ struct VidRippaView: View {
     private func optionsView(_ p: DownloadPlan) -> some View {
         VStack(spacing: 12) {
             VStack(spacing: 4) {
-                compare("YouTube", "", "Your file", heading: true)
+                compare(p.site == "the site" ? "Original" : p.site, "", "Your file", heading: true)
                 compare(p.source.resolution, "Resolution", p.output.resolution)
                 compare(p.source.frameRate, "Frame rate", p.output.frameRate)
                 compare(withoutNote(p.source.codec), "Codec", withoutNote(p.output.codec))
@@ -416,12 +422,17 @@ struct VidRippaView: View {
                 Toggle("Only part of the video", isOn: $m.partial)
                     .toggleStyle(ShelfSwitchStyle())
                     .font(.system(size: 12, weight: .medium))
-                if m.partial {
-                    timeBox("From 1:32", $m.start)
-                    timeBox("To end", $m.end)
-                }
             }
             if m.partial {
+                HStack(spacing: 8) {
+                    timeBox("From", "0000", $m.start.digits)
+                    timeBox("To", ClipTime(seconds: m.videoLength).digits, $m.end.digits)
+                }
+                switch m.clip {
+                case .part(_, _, let words)?: Text(words).font(.system(size: 12, weight: .semibold))
+                case .wrong(let why)?: Text(why).font(.system(size: 12, weight: .semibold)).foregroundColor(.orange)
+                default: Text("Numbers fill in from the right: 0130 is 1 minute 30").font(.system(size: 12)).foregroundColor(.secondary)
+                }
                 Text("Cuts land on keyframes, so it may start a few seconds early.")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
@@ -434,14 +445,17 @@ struct VidRippaView: View {
         [shortResolution(p.source.resolution), withoutNote(p.source.codec), p.source.bitrate].joined(separator: " · ")
     }
 
-    private func timeBox(_ prompt: String, _ text: Binding<String>) -> some View {
-        TextField("", text: text, prompt: Text(prompt).foregroundColor(.gray))
-            .textFieldStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .multilineTextAlignment(.center)
-            .frame(width: 78, height: 26)
-            .shelfGlass(Capsule())
-            .accessibilityLabel(prompt)
+    private func timeBox(_ name: String, _ blank: String, _ digits: Binding<String>) -> some View {
+        HStack(spacing: 6) {
+            Text(name).font(.system(size: 12, weight: .medium))
+            ShelfClockField("\(name) time", digits: digits, places: m.clockPlaces, blank: ClipTime(blank).clock(m.clockPlaces),
+                            cursorMoves: name == "To" ? toMoves : 0) {
+                if name == "From" { toMoves += 1 }
+                return name == "From"
+            }
+                .frame(width: 70).padding(.horizontal, 11).frame(height: 26)
+                .shelfGlass(Capsule())
+        }
     }
 
     private func compare(_ a: String, _ label: String, _ b: String, heading: Bool = false) -> some View {

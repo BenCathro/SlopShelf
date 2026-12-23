@@ -53,6 +53,8 @@ public struct SlopNode: Codable, Equatable, Identifiable, Sendable {
     public var remove: String?
     /// The button that Return presses.
     public var main: Bool?
+    /// For a text box: how many digits of a clock it holds, 4 for 00:00 or 6 for 00:00:00.
+    public var clock: Int?
     /// Offers to report an error.
     public var report: Bool?
     /// What a drop area says while files are held over it.

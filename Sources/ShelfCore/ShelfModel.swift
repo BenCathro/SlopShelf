@@ -169,15 +169,18 @@ public final class ShelfModel: ObservableObject {
             }
         }
 
-        // Observe every tool's badge & menuBarTitle automatically
+        // Observe every tool's badge & menuBarTitle automatically.
+        // These fire just before the change, so look on the next turn or the notch keeps showing the old one.
         toolCancellables.removeAll()
         for t in tools {
             t.$badge
                 .dropFirst()
+                .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.recomputeBadge() }
                 .store(in: &toolCancellables)
             t.$menuBarTitle
                 .dropFirst()
+                .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.onMenuBarNeedsRefresh() }
                 .store(in: &toolCancellables)
         }

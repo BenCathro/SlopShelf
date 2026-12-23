@@ -39,6 +39,9 @@ public struct UI {
     /// Takes up all the free width. In a `Row`, several of these share it equally.
     public func fill(_ align: SideAlign = .leading) -> UI { with { $0.fill = true; $0.align = align.rawValue } }
     public func aligned(_ side: SideAlign) -> UI { with { $0.align = side.rawValue } }
+    /// Makes a `TextBox` a clock that digits fill from the right, then moves the cursor to the next text box.
+    /// Its text is only the digits. Use 4 for 00:00 or 6 for 00:00:00.
+    public func clock(digits: Int) -> UI { with { $0.clock = digits } }
     /// Shortens in the middle, which suits file names.
     public func cutMiddle() -> UI { with { $0.cut = "middle" } }
     /// Return presses this button.
