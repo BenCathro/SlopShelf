@@ -17,6 +17,10 @@ public actor ProcessRegistry {
         processes.removeValue(forKey: processID)
     }
 
+    public func unregister(process: Process) {
+        for (id, p) in processes where p === process { processes.removeValue(forKey: id) }
+    }
+
     public func register(tempDir: URL) -> UUID {
         let id = UUID()
         tempDirs[id] = tempDir
@@ -290,5 +294,113 @@ public actor LoginShellEnvironment {
         } catch {
             return [:]
         }
+    }
+}
+
+// MARK: - Two-way Child Process ----------------------------------------------------
+
+/// A long-running child that exchanges lines of text with the shelf (a tool's brain).
+/// Reading and writing happen off the main thread, so a slow or stuck child can never hold up the shelf.
+public final class LineProcess: @unchecked Sendable {
+    private let process = Process()
+    private let input = Pipe()
+    private let writer = DispatchQueue(label: "shelf.lineprocess.write")
+    private let lock = NSLock()
+    private var queuedBytes = 0
+    private let maxLine: Int
+
+    public var pid: Int32 { process.processIdentifier }
+
+    /// `onLine` and `onExit` are called on background threads. `onExit` receives true if the child crashed or failed.
+    public init(
+        _ executable: URL, _ args: [String] = [], env: [String: String] = [:], maxLine: Int,
+        onLine: @escaping @Sendable (Data) -> Void,
+        onError: @escaping @Sendable (String) -> Void,
+        onExit: @escaping @Sendable (_ failed: Bool) -> Void
+    ) throws {
+        self.maxLine = maxLine
+        process.executableURL = executable
+        process.arguments = args
+        process.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+        let output = Pipe(), errors = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        // Without this, writing to a child that has just crashed would kill the shelf too
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try process.run()
+        try? output.fileHandleForWriting.close()
+        try? errors.fileHandleForWriting.close()
+        try? input.fileHandleForReading.close()
+
+        let p = process
+        Task { _ = await ProcessRegistry.shared.register(process: p) }
+        Thread.detachNewThread {
+            ProcessRunner.readLines(errors.fileHandleForReading) { onError(String($0.prefix(500))) }
+        }
+        Thread.detachNewThread { [maxLine] in
+            let fh = output.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let chunk = fh.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                var start = buffer.startIndex
+                while let end = buffer[start...].firstIndex(of: 10) {
+                    onLine(Data(buffer[start..<end]))
+                    start = buffer.index(after: end)
+                }
+                buffer = Data(buffer[start...])
+                if buffer.count > maxLine {
+                    kill(p.processIdentifier, SIGKILL)
+                    break
+                }
+            }
+            p.waitUntilExit()
+            onExit(p.terminationReason == .uncaughtSignal || p.terminationStatus != 0)
+            Task { await ProcessRegistry.shared.unregister(process: p) }
+        }
+    }
+
+    public func write(_ line: Data) {
+        lock.lock()
+        // A child that has stopped reading would otherwise make this queue grow for ever
+        guard queuedBytes < maxLine else { lock.unlock(); return }
+        queuedBytes += line.count
+        lock.unlock()
+        writer.async { [self] in
+            try? input.fileHandleForWriting.write(contentsOf: line + Data([10]))
+            lock.lock()
+            queuedBytes -= line.count
+            lock.unlock()
+        }
+    }
+
+    /// Asks nicely (the child sees its input close), then insists.
+    public func stop(grace: Double = 1) {
+        let p = process
+        // Found first: once the child has gone, its helpers can no longer be traced to it
+        let helpers = p.isRunning ? Self.descendants(of: p.processIdentifier) : []
+        helpers.forEach { kill($0, SIGTERM) }
+        writer.async { [self] in try? input.fileHandleForWriting.close() }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
+            if p.isRunning { Self.killTree(p.processIdentifier) }
+            helpers.forEach { kill($0, SIGKILL) }
+        }
+    }
+
+    public func killNow() { if process.isRunning { Self.killTree(process.processIdentifier) } }
+
+    /// Also stops any helpers the child started, which would otherwise carry on without it.
+    private static func killTree(_ pid: Int32) {
+        let helpers = descendants(of: pid)
+        kill(pid, SIGKILL)
+        helpers.forEach { kill($0, SIGKILL) }
+    }
+
+    private static func descendants(of pid: Int32) -> [Int32] {
+        var children = [Int32](repeating: 0, count: 256)
+        let n = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<Int32>.size))
+        return children.prefix(max(0, min(Int(n), children.count))).filter { $0 > 0 }.flatMap { [$0] + descendants(of: $0) }
     }
 }

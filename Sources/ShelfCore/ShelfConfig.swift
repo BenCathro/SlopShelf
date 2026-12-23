@@ -5,6 +5,8 @@ import Foundation
 public enum ShelfConfig {
     public static let appName = "Slop Shelf"
     public static let appMaturity: ShelfMaturity = .beta
+    /// True only in the separate test app written by `scripts/trial.sh`.
+    public static let isTrial = Bundle.main.object(forInfoDictionaryKey: "ShelfTrial") as? Bool ?? false
     public static let bundleIdentifier = "local.slopshelf.app"
 
     /// Main app repository for Releases (auto-updates) and Issues (1-click feedback).
@@ -64,7 +66,9 @@ public enum ShelfConfig {
 public enum ShelfPaths {
     public static let support: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("SlopShelf", isDirectory: true)
+        // The separate trial build keeps its own data so it can't disturb the everyday shelf
+        let name = ShelfConfig.isTrial ? "SlopShelf Trial" : "SlopShelf"
+        let dir = base.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()

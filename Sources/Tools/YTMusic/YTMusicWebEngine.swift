@@ -50,6 +50,13 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
 
     private var webView: WKWebView?
     private var hiddenHostWindow: NSWindow?
+    /// Silent second page that reads library sections, so browsing never navigates away from the playing track.
+    /// It only exists while a section loads.
+    private var browseView: WKWebView?
+    private var browseHostWindow: NSWindow?
+    private var browseTimeout: Task<Void, Never>?
+    /// The section whose items are on the shelf; nil while they come from the player's own page.
+    private var browsedSection: YTMusicSection?
     private var popoutWindow: NSWindow?
     private var activityToken: NSObjectProtocol?
     private var commandsInstalled = false
@@ -63,6 +70,7 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
 
     public private(set) var isStarted = false
     public private(set) var isSignedIn = false
+    public var isWindowOpen: Bool { popoutWindow?.isVisible ?? false }
     public var targetVolume: Double = 0.8
     public var isMuted: Bool = false
 
@@ -88,6 +96,15 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         webView = wv
 
         // Keep an offscreen container window alive so WebKit never suspends media playback when the pop-out is closed.
+        hiddenHostWindow = Self.makeHiddenWindow(hosting: wv)
+
+        wv.load(URLRequest(url: YTMusicSection.home.url))
+        isStarted = true
+        installRemoteCommands()
+        shelfLog("Started embedded YT Music WebKit engine", category: "YTMusic")
+    }
+
+    private static func makeHiddenWindow(hosting view: NSView) -> NSWindow {
         let hidden = NSWindow(
             contentRect: NSRect(x: -4000, y: -4000, width: 1020, height: 680),
             styleMask: [.borderless],
@@ -97,16 +114,13 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         hidden.isReleasedWhenClosed = false
         hidden.alphaValue = 0
         hidden.ignoresMouseEvents = true
-        hidden.contentView = wv
-        hiddenHostWindow = hidden
-
-        wv.load(URLRequest(url: YTMusicSection.home.url))
-        isStarted = true
-        installRemoteCommands()
-        shelfLog("Started embedded YT Music WebKit engine", category: "YTMusic")
+        hidden.contentView = view
+        return hidden
     }
 
     public func stop() {
+        closeBrowseView()
+        browsedSection = nil
         webView?.evaluateJavaScript("document.querySelector('video')?.pause()", completionHandler: nil)
         endActivity()
         popoutWindow?.orderOut(nil)
@@ -160,7 +174,11 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         // Refresh shelf items right after closing (e.g., user just signed in!)
         Task {
             try? await Task.sleep(nanoseconds: 400_000_000)
-            await self.refreshShelfItems()
+            if let section = self.browsedSection {
+                self.navigate(to: section)
+            } else {
+                await self.refreshShelfItems()
+            }
             await self.pollTrackState()
         }
     }
@@ -170,15 +188,29 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         webView?.load(URLRequest(url: url))
     }
 
-    /// Wipes all WebKit cookies, storage, and caches for YouTube Music (resets consent banners & signs out).
+    /// Sites YouTube Music and its Google sign-in store data under. Drop-in web tools share the same WebKit storage,
+    /// so signing out must not touch anything else.
+    nonisolated static func isYouTubeOrGoogleData(_ domain: String) -> Bool {
+        let name = domain.lowercased()
+        if name.split(separator: ".").contains("google") { return true }
+        return ["youtube.com", "youtube-nocookie.com", "youtu.be", "ytimg.com", "googlevideo.com", "gstatic.com",
+                "ggpht.com", "googleusercontent.com", "googleapis.com", "doubleclick.net"]
+            .contains { name == $0 || name.hasSuffix("." + $0) }
+    }
+
+    /// Wipes WebKit cookies, storage, and caches for YouTube Music and Google (resets consent banners & signs out).
     public func clearCookiesAndReset() async {
         pause()
         endActivity()
         clearNowPlaying()
+        closeBrowseView()
+        browsedSection = nil
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let store = WKWebsiteDataStore.default()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
-                cont.resume()
+            store.fetchDataRecords(ofTypes: types) { records in
+                let ours = records.filter { Self.isYouTubeOrGoogleData($0.displayName) }
+                store.removeData(ofTypes: types, for: ours) { cont.resume() }
             }
         }
         isSignedIn = false
@@ -191,14 +223,61 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         shelfLog("Cleared YT Music cookies and signed out", category: "YTMusic")
     }
 
+    /// Loads a section's albums or playlists onto the shelf without touching the player.
     public func navigate(to section: YTMusicSection) {
         ensureStarted()
-        pendingAutoPlay = false
-        webView?.load(URLRequest(url: section.url))
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await self.refreshShelfItems()
+        closeBrowseView()
+        browsedSection = section
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1020, height: 680), configuration: config)
+        wv.customUserAgent = Self.safariUA
+        wv.navigationDelegate = self
+        browseView = wv
+        browseHostWindow = Self.makeHiddenWindow(hosting: wv)
+        wv.load(URLRequest(url: section.url))
+
+        // Don't keep a second YouTube page in memory if it never finishes loading.
+        browseTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.closeBrowseView()
         }
+    }
+
+    /// Reloads the player's own page, then the section being browsed.
+    public func reload(section: YTMusicSection) {
+        ensureStarted()
+        webView?.reload()
+        navigate(to: section)
+    }
+
+    private func closeBrowseView() {
+        browseTimeout?.cancel()
+        browseTimeout = nil
+        browseView?.navigationDelegate = nil
+        browseView?.stopLoading()
+        browseView = nil
+        browseHostWindow?.contentView = nil
+        browseHostWindow?.orderOut(nil)
+        browseHostWindow = nil
+    }
+
+    /// The cards render a moment after the page loads, so look a few times before giving up.
+    private func readBrowsedItems(from wv: WKWebView) async {
+        for _ in 0..<5 {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard wv === browseView else { return }
+            let items = await extractShelfItems(from: wv)
+            guard wv === browseView else { return }
+            if !items.isEmpty {
+                onShelfItemsUpdate(items)
+                break
+            }
+        }
+        closeBrowseView()
     }
 
     /// Opens an album, playlist, or song card in the background engine and auto-starts playback!
@@ -257,6 +336,10 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === browseView {
+            Task { await self.readBrowsedItems(from: webView) }
+            return
+        }
         Task {
             await self.applyVolume()
             try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -419,8 +502,14 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         updateNowPlayingInfo(track)
     }
 
+    /// Updates the shelf from the player's page, unless the user is browsing a section.
     public func refreshShelfItems() async {
-        guard let wv = webView else { return }
+        guard browsedSection == nil, let wv = webView else { return }
+        let items = await extractShelfItems(from: wv)
+        if !items.isEmpty, browsedSection == nil { onShelfItemsUpdate(items) }
+    }
+
+    private func extractShelfItems(from wv: WKWebView) async -> [YTMusicShelfItem] {
         let js = """
         (() => {
           const seen = new Set();
@@ -472,13 +561,9 @@ public final class YTMusicWebEngine: NSObject, WKNavigationDelegate, NSWindowDel
         guard let raw = try? await wv.evaluateJavaScript(js) as? String,
               let data = raw.data(using: .utf8),
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return
+            return []
         }
-
-        let parsed = Self.parseShelfItemsJSON(list)
-        if !parsed.isEmpty {
-            onShelfItemsUpdate(parsed)
-        }
+        return Self.parseShelfItemsJSON(list)
     }
 
     public static func parseShelfItemsJSON(_ list: [[String: Any]]) -> [YTMusicShelfItem] {

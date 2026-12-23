@@ -1,0 +1,94 @@
+import CryptoKit
+import Foundation
+import ShelfCore
+
+/// Compiles a personal Swift tool on this Mac, using Apple's free Command Line Tools or Xcode.
+/// The result is kept in Caches and reused until the tool's code or the kit changes.
+public enum BrainBuilder {
+    static let missingCompiler = "Swift tools need Apple's free Command Line Tools. Open Terminal, run “xcode-select --install”, then try again."
+
+    /// The kit's source files: inside the app, or in the repository when running tests.
+    public static var kitFiles: [URL] {
+        let fm = FileManager.default
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("SlopKit"),
+           let files = try? fm.contentsOfDirectory(at: bundled, includingPropertiesForKeys: nil), !files.isEmpty {
+            return files.filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
+        }
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        return ["SlopWire", "SlopKit"].flatMap {
+            (try? fm.contentsOfDirectory(at: sources.appendingPathComponent($0), includingPropertiesForKeys: nil)) ?? []
+        }.filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
+    }
+
+    /// What a coding agent needs to know to write a tool.
+    public static var guide: String? {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/SlopKit/GUIDE.md")
+        return [Bundle.main.resourceURL?.appendingPathComponent("SlopKit/GUIDE.md"), repo].compactMap { $0 }
+            .lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
+    }
+
+    static func build(id: String, folder: URL) async throws -> URL {
+        let fm = FileManager.default
+        let own = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
+        guard !own.isEmpty else { throw ShelfError("There's no Swift file in this tool's folder yet.") }
+        let kit = kitFiles
+        var hash = SHA256()
+        for file in kit + own { hash.update(data: try Data(contentsOf: file)); hash.update(data: Data([0])) }
+        let digest = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+
+        let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(ShelfConfig.isTrial ? "SlopShelf Trial" : "SlopShelf", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+        let output = cache.appendingPathComponent("brain-\(digest)")
+        if fm.isExecutableFile(atPath: output.path) { return output }
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+
+        // Asking for the developer folder first avoids macOS's surprise "install tools" window
+        guard (try? await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/xcode-select"), ["-p"], logCategory: "Brains")) != nil else {
+            throw ShelfError(missingCompiler)
+        }
+        let temporary = cache.appendingPathComponent("building-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: temporary) }
+        let errors = ErrorLines()
+        do {
+            try await ProcessRunner.run(
+                URL(fileURLWithPath: "/usr/bin/xcrun"),
+                ["swiftc", "-swift-version", "5", "-O", "-parse-as-library", "-target", "arm64-apple-macosx13.0",
+                 "-diagnostic-style", "llvm", "-o", temporary.path] + (kit + own).map(\.path),
+                logCategory: "Brains", onErrLine: { errors.add($0) }
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ShelfError(errors.summary(folder: folder) ?? error.localizedDescription)
+        }
+        try? fm.removeItem(at: output)
+        try fm.moveItem(at: temporary, to: output)
+        // Keep the last few builds, so undoing an edit is instant
+        let old = ((try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("brain-") }
+            .sorted { modified($0) > modified($1) }
+        for file in old.dropFirst(3) { try? fm.removeItem(at: file) }
+        return output
+    }
+
+    private static func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    private final class ErrorLines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        func add(_ line: String) {
+            guard line.contains("error:") else { return }
+            lock.lock(); lines.append(line); lock.unlock()
+        }
+        func summary(folder: URL) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            guard !lines.isEmpty else { return nil }
+            return lines.prefix(4).map { $0.replacingOccurrences(of: folder.path + "/", with: "") }.joined(separator: "\n")
+        }
+    }
+}

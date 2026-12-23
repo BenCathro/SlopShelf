@@ -51,6 +51,20 @@ public final class YTMusicModel: ObservableObject {
 /// - Swipeable Quick Picks / Playlists / Albums carousel with 1-click playback
 @MainActor
 public final class YTMusicTool: ShelfTool {
+    public static let toolManifest = ShelfToolManifest(
+        id: "ytmusic",
+        name: "Playr (YT)",
+        tagline: "Built-in YouTube Music player with media keys, volume & playlists",
+        details: "Runs YouTube Music directly inside Slop Shelf so it works regardless of your browser (including Zen/Firefox). Supports MacBook keyboard media keys, independent music volume, and 1-click Quick Picks / Playlists / Albums.",
+        symbol: "music.note",
+        category: .media,
+        accent: .red,
+        preferredSize: .standard,
+        inPicker: true,
+        defaultEnabled: false,
+        defaultPinned: true
+    )
+
     public let model = YTMusicModel()
     private let engine = YTMusicWebEngine()
 
@@ -58,19 +72,7 @@ public final class YTMusicTool: ShelfTool {
     private var shelfIsVisible = false
 
     public init() {
-        super.init(manifest: ShelfToolManifest(
-            id: "ytmusic",
-            name: "Playr (YT)",
-            tagline: "Built-in YouTube Music player with media keys, volume & playlists",
-            details: "Runs YouTube Music directly inside Slop Shelf so it works regardless of your browser (including Zen/Firefox). Supports MacBook keyboard media keys, independent music volume, and 1-click Quick Picks / Playlists / Albums.",
-            symbol: "music.note",
-            category: .media,
-            accent: .red,
-            preferredSize: .standard,
-            inPicker: true,
-            defaultEnabled: false,
-            defaultPinned: true
-        ))
+        super.init(manifest: Self.toolManifest)
 
         engine.targetVolume = model.volume
         engine.isMuted = model.isMuted

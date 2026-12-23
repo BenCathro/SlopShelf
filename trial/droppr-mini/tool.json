@@ -1,0 +1,4 @@
+{
+  "id": "droppr-mini", "name": "Droppr Mini", "version": "0.1.0", "tagline": "Park files, then drag them back out",
+  "symbol": "tray.full", "accent": "blue", "personal": true, "kind": "swift", "entrypoint": "Tool.swift"
+}

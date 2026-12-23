@@ -1,0 +1,4 @@
+{
+  "id": "timr", "name": "Timr", "version": "0.1.0", "tagline": "A small countdown timer",
+  "symbol": "timer", "accent": "orange", "personal": true, "kind": "swift", "entrypoint": "Tool.swift"
+}

@@ -27,6 +27,15 @@ let package = Package(
             dependencies: ["ShelfCore"],
             path: "Sources/ShelfUI"
         ),
+        // The messages between the shelf and a tool's brain
+        .target(name: "SlopWire", path: "Sources/SlopWire"),
+        // What a brain is written with. Also copied into the app and compiled into personal tools.
+        .target(name: "SlopKit", dependencies: ["SlopWire"], path: "Sources/SlopKit"),
+        .target(
+            name: "ShelfBrains",
+            dependencies: ["ShelfCore", "ShelfUI", "SlopWire"],
+            path: "Sources/ShelfBrains"
+        ),
         .target(
             name: "VidRippaTool",
             dependencies: ["ShelfCore", "ShelfUI"],
@@ -44,7 +53,7 @@ let package = Package(
         ),
         .target(
             name: "YTMusicTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "SlopKit"],
             path: "Sources/Tools/YTMusic"
         ),
         .target(
@@ -54,7 +63,7 @@ let package = Package(
         ),
         .target(
             name: "SlopperTool",
-            dependencies: ["ShelfCore", "ShelfUI"],
+            dependencies: ["ShelfCore", "ShelfUI", "ShelfBrains"],
             path: "Sources/Tools/Slopper"
         ),
         .executableTarget(
@@ -62,6 +71,9 @@ let package = Package(
             dependencies: [
                 "ShelfCore",
                 "ShelfUI",
+                "ShelfBrains",
+                "SlopWire",
+                "SlopKit",
                 "VidRippaTool",
                 "DropZoneTool",
                 "ShortcutsPickerTool",
@@ -76,6 +88,9 @@ let package = Package(
             dependencies: [
                 "ShelfCore",
                 "ShelfUI",
+                "ShelfBrains",
+                "SlopWire",
+                "SlopKit",
                 "VidRippaTool",
                 "DropZoneTool",
                 "ShortcutsPickerTool",

@@ -44,5 +44,12 @@
 
 - **[Shipped] Island-only `460pt` UI for drop-in tools (`kind: "web"` + `window.slopShelf` bridge v2 + native `tool.json` settings):**
   - **[Rejected] Letting drop-in tools spawn standalone desktop `.app` windows or committing compiled binaries:** Breaks shelf ergonomics and blows past Slop Store size limits (`500 KB/file`, `1.5 MB` total). Compile Swift CLI helpers lazily into `~/Library/Caches/SlopShelf/<tool-id>/`.
+- **[In-Test] Every tool's work runs in its own program (a "brain") and the shelf draws its screen:**
+  - *Why:* A crash or freeze in one tool must not stop the shelf, the music or any other tool. Messages take under 1 ms, a simple brain uses about 2 MB, and idle brains stop.
+  - Personal tools are Swift, compiled on the user's Mac with Apple's free tools. Built-in brains are the same app started with `--brain`, so permissions and sign-ins carry over.
+  - A brain isn't stopped while it has an unanswered question or work that would be lost.
+  - **[Rejected] Loading personal tools into the shelf as plugins:** worked, but a faulty tool closed the whole shelf.
+- **[In-Test] Sloppr only hands over a brief and shows the tool being built:**
+  - *Why:* The user found it was doing too much. The trial version drops the built-in chat, checklists, setup guides and Slop Store submission.
 - **[Shipped] UI display names intentionally differ from Swift targets/IDs (`VidRippr`→`VidRippaTool`, `Droppr`→`DropZoneTool`, `Deletr`→`AppCleanseTool`, `Sloppr`→`SlopperTool`, `Shortcuttr`→`ShortcutsPickerTool`, `Playr (YT)`→`YTMusicTool`):**
   - *Why:* Keeps `UserDefaults` namespaces (`tool.<id>.*`) and Drop-In/SwiftPM module names backwards-compatible across rebrands. Do not rename targets without a migration plan.

@@ -18,6 +18,12 @@
 | `DependencyManager.swift` | ~210 | `ShelfLink` (https-only link for update prompts), `DependencySpec` (incl. `releasePage`), `DependencyManager` (atomic on-demand CLI binary downloads + version checks) |
 | `DropInToolRuntime.swift` | ~1,850 | **Large file — use outline/symbol lookup.** `DropInManifest`, `DropInField`, `DropInPermission`, `RemoteToolCatalog`, `RemoteToolEntry`, `DropInToolManager`, `DropInTool` (WebView JS bridge v2 `window.slopShelf`, script execution, settings/env injection, path-traversal guard) |
 | `DropInToolLifecycle.swift` | ~670 | `DropInToolCreatorRegistry`, `DropInDevShelfRegistry`, `DropInDevTestChecklistRegistry`, `DropInToolHistory` (snapshots/restore), `DropInToolStoreService` (preflight secret scan & submission), `ShelfDirectoryWatcher` (live hot-reload) |
+| `Sources/SlopWire/` | Messages between the shelf and a tool's brain (`SlopNode`, `SlopToBrain`, `SlopToShelf`) |
+| `Sources/SlopKit/` | What a brain is written with (`SlopTool`, `@Live`, `@Saved`, `Row`, `Button`…). Copied into the app and compiled into personal tools |
+| `Sources/ShelfBrains/` | Shelf side: `BrainBuilder` (compiles and caches), `BrainTool` (start, sleep, crash, freeze, live reload), `BrainNodeView` (drawing), `BrainToolManager` |
+| `Sources/SlopShelfApp/BuiltInBrains.swift` | Built-in tools run as a second copy of the app, `--brain <id>`. Playr is `Sources/Tools/YTMusic/PlayrBrain.swift` |
+| `Sources/Tools/Slopper/SlopprHandover.swift` | The simpler Sloppr. **Trial app only for now** |
+| `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
 | `ShelfLogger.swift` | ~85 | `ShelfLogger` (rotating file logger + home-directory redaction) |
@@ -56,6 +62,7 @@ Each tool follows a 3-file split: `*Tool.swift` (`ShelfTool` subclass + `@MainAc
 |---|---|
 | `Sources/SlopShelfApp/SlopShelfApp.swift` (~485) | `@main SlopShelfEntry`, `AppDelegate` (`ShelfHostContext`, menu bar lazy `menuNeedsUpdate`, `builtInTools`, `DistributedNotificationCenter` agent inspection), and headless `--cli` / `--plan` / `--formats` / `--check-tools` harness |
 | `scripts/build.sh` | Builds `arm64` release binary, assembles `dist/SlopShelf.app` + `dist/SlopShelf.zip` (bumps `scripts/.build_number`) |
+| `scripts/trial.sh` + `trial/` | Builds the separate "Slop Shelf Trial" test app and its sample tools |
 | `scripts/release.sh` | Tags and publishes GitHub Release + zip artifact for in-app auto-updater |
 | `scripts/generate_app_icon.swift` | Generates `Resources/AppIcon.icns` with optical drip borders |
 | `infra/feedback-worker/` | Cloudflare Worker (`wrangler.toml`, `src/index.js`, `deploy.sh`) powering 1-click Feedback → GitHub Issues |
@@ -74,6 +81,7 @@ All unit tests currently live inside `final class SlopShelfTests` (~1,975 lines)
 | Notch / Pill / Badges | `NonNotchFloatingPill` · `Badge` · `AgentInspection` | Non-notch alignment & morphing, badge auto-switch/clear, ephemeral Peekaboo inspection |
 | Permissions | `Permissions` | Centralized permission states, guidance, declarations |
 | Drop-In Runtime | `DropIn` · `BridgeV2` · `DevDraft` · `DevShelf` · `DevTestChecklist` · `GraduatedStoreTool` · `EditButtonVisibility` | Manifest decoding, JS bridge v2, settings/env, path traversal, snapshots, secret scan, hot-reload |
+| Brains and simpler Sloppr | `BrainTool\|SlopprHandover` | Crash, freeze, sleep, live reload, speed, drafts; `BRAIN_SNAPSHOTS=<folder>` saves pictures |
 | VidRippr | `IntermediateStream` · `TimeParsing` · `SafeName` · `EditorConversion` | Stream detection, time parsing, filename sanitization, editor rules |
 | Deletr | `AppCleanse` · `TrashChangeMonitor` | Strict matching, deep scan, companion apps, Bin reconciliation, deletion log, trash monitor, permanent-delete consent, cancelled admin prompts |
 | Sloppr | `Slopper` | Hardware summary, draft brief, ready-to-test detection, error/badge clearing |

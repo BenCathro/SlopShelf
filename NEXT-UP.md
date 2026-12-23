@@ -6,7 +6,7 @@
 - **Baseline:** `main` (`v1.3.5`)
 
 ## Needs Review / Sign-Off
-- *(none)*
+- [ ] **Tools outside the shelf** (`feature/native-plugin-trial`): try `./scripts/trial.sh` (Timr, mini Droppr, new Sloppr, Playr). Merge the bug-hunt fixes first; their `confirmUninstall` only accepts `DropInTool`, so extend it to `BrainTool` or Remove will do nothing for Swift tools. Then move VidRippr, Shortcuttr, Droppr and Deletr one at a time.
 
 ## In Progress
 - *(none)*

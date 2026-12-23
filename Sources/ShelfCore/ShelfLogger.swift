@@ -13,12 +13,16 @@ public final class ShelfLogger: @unchecked Sendable {
     }()
     private let maxLogBytes: UInt64 = 2 * 1024 * 1024 // 2 MB rotation cap
     private var echoToStderr = false
+    private var writesFile = true
 
     private init() {}
 
     public func setEchoToStderr(_ enabled: Bool) {
         queue.sync { echoToStderr = enabled }
     }
+
+    /// Brains hand their log lines to the shelf, so only one program ever writes the file.
+    public func sendToStderrOnly() { queue.sync { echoToStderr = true; writesFile = false } }
 
     public func log(_ message: String, category: String = "Shelf") {
         let now = Date()
@@ -27,6 +31,7 @@ public final class ShelfLogger: @unchecked Sendable {
             if echoToStderr {
                 FileHandle.standardError.write(Data(line.utf8))
             }
+            guard writesFile else { return }
             rotateIfNeeded()
             let url = ShelfPaths.logFile
             if let handle = try? FileHandle(forWritingTo: url) {

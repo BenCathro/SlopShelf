@@ -2,6 +2,7 @@ import AppCleanseTool
 import AppKit
 import DropZoneTool
 import ServiceManagement
+import ShelfBrains
 import ShelfCore
 import ShelfUI
 import ShortcutsPickerTool
@@ -22,7 +23,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     let ytMusic = YTMusicTool()
     let appCleanse = AppCleanseTool()
     let slopper = SlopperTool()
-    var builtInTools: [ShelfTool] { [vidRippa, dropZone, shortcutsPicker, ytMusic, appCleanse, slopper] }
+    let brainTools = BrainToolManager()
+    var builtInTools: [ShelfTool] {
+        if ShelfConfig.isTrial { return trialTools }
+        return [vidRippa, dropZone, shortcutsPicker, ytMusic, appCleanse, slopper]
+    }
+
+    // The separate test app uses the new versions, whose work happens outside the shelf
+    lazy var sloppr = SlopprHandoverTool(brains: brainTools)
+    lazy var trialTools: [ShelfTool] = [BuiltInBrain.playr, sloppr]
 
     var notch: NotchController!
     var statusItem: NSStatusItem!
@@ -31,9 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     // MARK: - App Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installEditMenu()
+        Self.installEditMenu()
 
         dropInManager.onToolsChanged = { [weak self] in self?.reloadTools() }
+        brainTools.onToolsChanged = { [weak self] in self?.reloadTools() }
         model.onMenuBarNeedsRefresh = { [weak self] in self?.updateMenuBarSummary() }
         reloadTools()
 
@@ -97,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
 
         Task {
-            if model.isEnabled(vidRippa.id) {
+            if !ShelfConfig.isTrial && model.isEnabled(vidRippa.id) {
                 _ = await vidRippa.prepareOnLaunch()
             }
             if reopenPermissions {
@@ -106,6 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             } else if !atLogin {
                 notch.open(byHand: true)
             }
+            // The test build must never offer to replace itself with a normal release
+            guard !ShelfConfig.isTrial else { return }
             await updater.checkForUpdates(silent: true)
             await dropInManager.refreshCatalog()
             dropInManager.markUpdates(in: model.allTools)
@@ -139,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         for tool in model.allTools where tool.hasActiveWork {
             tool.cancelAllWork()
         }
+        brainTools.stopAll()
+        if ShelfConfig.isTrial { trialTools.forEach { $0.didDisable() } }
         // Synchronously terminate any lingering child processes & remove active temp directories
         let sem = DispatchSemaphore(value: 0)
         Task.detached {
@@ -156,13 +170,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             existingTools: model.allTools
         )
         dropInManager.markUpdates(in: dropIns)
-        model.setTools(builtInTools + dropIns + devDrafts, host: self)
+        model.setTools(builtInTools + dropIns + brainTools.loadInstalled(reserved: Set(builtInTools.map(\.id))) + devDrafts, host: self)
         updateMenuBarSummary()
     }
 
     // MARK: - Edit Menu (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘⇧Z)
 
-    private func installEditMenu() {
+    static func installEditMenu() {
         let main = NSMenu()
         let editItem = NSMenuItem()
         let edit = NSMenu(title: "Edit")
@@ -274,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         }
         model.setEnabled(slopper.id, enabled: true)
         notch?.open(toolID: slopper.id, byHand: true)
+        if ShelfConfig.isTrial { return sloppr.change(toolID: toolID) }
         slopper.beginEditFromExternal(toolID: toolID)
     }
 
@@ -479,6 +494,7 @@ struct SlopShelfEntry {
             ShelfLogger.shared.flush()
             exit(code)
         }
+        if let i = args.firstIndex(of: "--brain"), i + 1 < args.count { BuiltInBrain.run(args[i + 1]) }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

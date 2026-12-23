@@ -61,7 +61,7 @@ public struct DropInManifest: Codable, Sendable, Equatable {
     public let accent: ShelfAccent?
     public let preferredSize: ShelfSizeClass?
     public let personal: Bool?
-    public let kind: String          // "script" | "web"
+    public let kind: String          // "script" | "web" | "swift"
     public let entrypoint: String
     public let interpreter: String?
     public let interpreterArgs: [String]?
@@ -168,6 +168,8 @@ public final class DropInToolManager: ObservableObject {
                   let manifest = try? decoder.decode(DropInManifest.self, from: data) else {
                 continue
             }
+            // Swift tools run as separate brains (see BrainTool)
+            guard manifest.kind != "swift" else { continue }
             let graduatedToStore = storeIDs.contains(manifest.id)
             loaded.append(DropInTool(definition: manifest, folderURL: dir, graduatedToStore: graduatedToStore))
         }
@@ -321,8 +323,12 @@ public final class DropInToolManager: ObservableObject {
 
     public func uninstall(id: String) {
         let dir = ShelfPaths.dropInTools.appendingPathComponent(id, isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        shelfLog("Uninstalled drop-in tool '\(id)'", category: "DropIn")
+        do {
+            try FileManager.default.trashItem(at: dir, resultingItemURL: nil)
+            shelfLog("Moved drop-in tool '\(id)' to the Bin", category: "DropIn")
+        } catch {
+            shelfLog("Couldn't remove drop-in tool '\(id)', so it was left in place: \(error.localizedDescription)", category: "DropIn")
+        }
         onToolsChanged()
     }
 }
