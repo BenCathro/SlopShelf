@@ -1053,6 +1053,9 @@ final class SlopShelfTests: XCTestCase {
         }
 
         // Verify 3-state transitions for App Management (Not Granted -> User Refused -> Granted -> Not Granted)
+        // The macOS pop-up used to add Slop Shelf to this list; without it, people need to know about +
+        XCTAssertTrue(ShelfPermissionKind.screenRecording.enableGuidance().contains("click +"))
+
         let savedPrev = ShelfPermissions.status(for: .appManagement)
         defer {
             switch savedPrev {

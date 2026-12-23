@@ -25,6 +25,10 @@
   - **[Rejected] Following parents, process groups or a marker in the environment:** parents change on a crash, `Process` gives every child its own group, and macOS hides the environment of its own programs such as `/usr/bin/shortcuts`.
   - If the shelf is force-stopped, the brain does the sweep itself, even when frozen.
 
+- **[Shipped] Asking for Screen Recording opens only its System Settings panel:**
+  - *Why:* The macOS pop-up can't grant it, only offer to open the same panel, so users got both. `verify.sh` fails if the call that shows it returns.
+  - That call also added Slop Shelf to the panel's list, so the guidance now says to use **+** if it isn't there.
+
 ## Deletr (File Safety)
 
 - **[Shipped] Permanent deletion needs explicit, per-item consent (`permanentDeletionConsent` in `AppCleanseEngine.remove`):**

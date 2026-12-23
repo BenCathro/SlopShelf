@@ -97,6 +97,8 @@ Every tool starts without access to private things, even when Slop Shelf itself 
    say what won't work and carry on; they can change it in the tool's settings.
 3. macOS may then ask about Slop Shelf too. If macOS says no, show `Permission(.microphone, why: "…", onRetry: { }, onDismiss: { })`,
    which opens the right part of System Settings.
+   For screen recording, only check with `CGPreflightScreenCaptureAccess()`, then show that card. Never call macOS's own
+   screen recording request: its pop-up would appear as well as the card, which already opens the right setting.
 
 | Kind | Lets the tool |
 |---|---|

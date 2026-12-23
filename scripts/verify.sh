@@ -39,6 +39,15 @@ run_hygiene() {
     failed=1
   fi
 
+  # 4. Screen Recording opens System Settings directly; this call would add a macOS pop-up on top
+  local screen_prompts
+  screen_prompts=$(grep -rn 'CGRequestScreenCaptureAccess' Sources Resources/SlopKit 2>/dev/null || true)
+  if [[ -n "$screen_prompts" ]]; then
+    echo "FAIL: Found CGRequestScreenCaptureAccess (use ShelfPermissions.openSystemSettings(for: .screenRecording)):"
+    echo "$screen_prompts"
+    failed=1
+  fi
+
   if [[ "$failed" -ne 0 ]]; then
     return 1
   fi
