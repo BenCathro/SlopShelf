@@ -136,7 +136,7 @@ public struct SlopToShelf: Codable, Sendable {
     public var on: Bool?
     public var files: [String]?
     public var seq: Int?
-    public var name: String?             // ask: files, file, folder, app, confirm, permission, stopPreview. act: open, reveal, share, copy, close, show, settings, feedback, alert, toolsChanged, testDraft
+    public var name: String?             // ask: files, file, folder, app, confirm, permission, closeDraft. act: open, reveal, share, copy, close, show, settings, feedback, alert, toolsChanged, testDraft
     public var prompt: String?           // ask: the button in a file window
     public init(_ type: String) { self.type = type }
 }

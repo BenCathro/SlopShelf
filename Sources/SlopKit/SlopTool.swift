@@ -113,10 +113,10 @@ public extension SlopTool {
     func toolsChanged(open id: String?) { act("toolsChanged", text: id) }
     /// Writes `@Saved` values to disk now, for something that must be on record before the next step starts.
     func saveNow() { SlopRuntime.shared.flushSaved() }
-    /// For Sloppr: puts an older web or script draft on the shelf to try, or takes it off.
+    /// For Sloppr: gives a draft its own dot beside Sloppr and opens it, or takes it away.
     func testDraft(_ id: String, _ on: Bool) { send("act") { $0.name = "testDraft"; $0.text = id; $0.on = on } }
-    /// For Sloppr: returns once the tool in its `ToolPreview` has been told to stop.
-    func stopPreview() async { _ = await SlopRuntime.shared.ask("stopPreview") }
+    /// For Sloppr: returns once the draft has been told to stop, so its files can be moved.
+    func closeDraft(_ id: String) async { _ = await SlopRuntime.shared.ask("closeDraft") { $0.text = id } }
 
     func chooseFiles() async -> [String] { await SlopRuntime.shared.ask("files").files ?? [] }
     func chooseFolder() async -> String? { await choose("folder").first }

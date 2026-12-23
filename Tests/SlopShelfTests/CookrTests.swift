@@ -9,6 +9,12 @@ final class CookrTests: BrainTestCase {
     private var home: URL { data.appendingPathComponent("home") }
     private var saved: URL { data.appendingPathComponent("ToolData/cookr") }
 
+    /// The pot cooks in real time, so compiling mustn't use any of it up.
+    override func setUp() async throws {
+        try await super.setUp()
+        _ = try await BrainBuilder.build(id: "test-cookr", name: "Cookr", folder: XCTUnwrap(BrainBuilder.example))
+    }
+
     private func make(idleSeconds: Double = 60) async throws -> BrainTool {
         shelf = StandInShelf()
         let folder = try XCTUnwrap(BrainBuilder.example)
@@ -61,8 +67,6 @@ final class CookrTests: BrainTestCase {
     }
 
     func testBurntDishAndBoilingOver() async throws {
-        // It only boils over for a few seconds, so compile first
-        _ = try await BrainBuilder.build(id: "test-cookr", name: "Cookr", folder: XCTUnwrap(BrainBuilder.example))
         try seed(cooking(done: 3, boilsIn: -1))
         let tool = try await make()
         try await until("on fire") { shows(tool, "It's on fire") && button(tool, "Stir") != nil }

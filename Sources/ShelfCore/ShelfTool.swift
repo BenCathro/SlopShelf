@@ -230,6 +230,8 @@ public protocol ShelfHostContext: AnyObject {
     func openSlopprToEdit(toolID: String)
     func openSlopprForDraft(draftID: String, showHandoff: Bool)
     func setDraftTestingInShelf(draftID: String, enabled: Bool)
+    /// From the bar under a draft: "shelve", "discard", "agent" or "copy".
+    func askSloppr(_ action: String, draftID: String)
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String)
     func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?)
     func reloadDropInTools()
@@ -275,9 +277,16 @@ public extension ShelfHostContext {
     func openSlopprToEdit(toolID: String) { openTool(id: "slopper", byHand: true) }
     func openSlopprForDraft(draftID: String, showHandoff: Bool) { openTool(id: "slopper", byHand: true) }
     func setDraftTestingInShelf(draftID: String, enabled: Bool) {}
+    func askSloppr(_ action: String, draftID: String) {}
     func showFeedback(prefillTitle: String?, prefillDetails: String?) {
         showFeedback(prefillTitle: prefillTitle, prefillDetails: prefillDetails, toolID: nil)
     }
+}
+
+public extension ShelfTool {
+    /// Sloppr, where tools are made rather than used.
+    var isWorkshop: Bool { id == "slopper" }
+    var isInWorkshop: Bool { isWorkshop || manifest.isDevelopment }
 }
 
 /// An update waiting for a tool. The shelf shows the notice, dot and Settings row for it, so tools only supply this.

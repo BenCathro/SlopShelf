@@ -237,10 +237,6 @@ public func Equaliser(playing: Bool) -> UI { UI("equaliser") { $0.on = playing }
 public func DropArea(_ title: String, detail: String = "", symbol: String? = nil, release: String? = nil, @UIBuilder _ c: () -> [UI] = { [] }) -> UI {
     box("droparea", nil, nil, c()).with { $0.text = title; $0.detail = detail; $0.symbol = symbol; $0.release = release }
 }
-/// For Sloppr: another tool's own screen, run separately by the shelf.
-public func ToolPreview(id: String, name: String, folder: String, isDraft: Bool) -> UI {
-    UI("toolpreview") { $0.detail = id; $0.text = name; $0.url = folder; $0.on = isDraft }
-}
 /// A labelled row for the Settings screen.
 public func SettingRow(_ title: String, detail: String? = nil, @UIBuilder _ c: () -> [UI]) -> UI {
     box("setting", nil, nil, c()).with { $0.text = title; $0.detail = detail }

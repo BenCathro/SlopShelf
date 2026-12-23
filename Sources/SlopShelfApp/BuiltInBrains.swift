@@ -22,9 +22,9 @@ enum BuiltInBrain {
     static let deletr = tool(AppCleanseTool.toolManifest, permissions: AppCleanseTool.permissions, match: AppCleanseTool.match) { AnyView(DeletrIconView(size: $0)) }
     static let shortcuttr = tool(ShortcutsPickerTool.toolManifest, match: ShortcutsPickerTool.match)
 
-    static func sloppr(previews: ToolPreviews) -> BrainTool {
+    static func sloppr() -> BrainTool {
         let t = tool(SlopprBrain.manifest, icon: { AnyView(SlopprIconView(size: $0)) })
-        t.previews = previews
+        t.managesTools = true
         return t
     }
 

@@ -185,7 +185,7 @@ public final class DropInToolManager: ObservableObject {
         return testingDraftIDs.compactMap { draftID in
             let dir = root.appendingPathComponent(draftID, isDirectory: true)
             return reconcile(folder: dir, existing: existing) { manifest in
-                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(manifest.entrypoint).path) else { return nil }
+                guard manifest.kind != "swift", FileManager.default.fileExists(atPath: dir.appendingPathComponent(manifest.entrypoint).path) else { return nil }
                 return DropInTool(
                     definition: manifest,
                     folderURL: dir,

@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     }
 
     // Their work happens outside the shelf. The ones above are only for `usesOldTools`.
-    lazy var sloppr = BuiltInBrain.sloppr(previews: ToolPreviews(manager: brainTools))
+    lazy var sloppr = BuiltInBrain.sloppr()
     lazy var separateTools: [ShelfTool] = [BuiltInBrain.vidrippr, BuiltInBrain.droppr, BuiltInBrain.shortcuttr, BuiltInBrain.playr, BuiltInBrain.deletr, sloppr]
     private var toolWatchers: [ShelfDirectoryWatcher] = []
 
@@ -186,7 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             existingTools: model.allTools
         )
         dropInManager.markUpdates(in: dropIns)
-        model.setTools(builtInTools + dropIns + brainTools.loadInstalled(reserved: Set(builtInTools.map(\.id))) + devDrafts, host: self)
+        model.setTools(builtInTools + dropIns
+            + brainTools.loadInstalled(reserved: Set(builtInTools.map(\.id))) + brainTools.loadDrafts(DropInDevShelfRegistry.testingDraftIDs) + devDrafts, host: self)
         updateMenuBarSummary()
     }
 
@@ -319,6 +320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
         DropInDevShelfRegistry.setTesting(draftID, enabled: enabled)
         reloadTools()
         if ShelfConfig.usesOldTools { slopper.syncTestingInShelfState() }
+    }
+
+    func askSloppr(_ action: String, draftID: String) {
+        if !model.isEnabled(sloppr.id) { model.setEnabled(sloppr.id, enabled: true) }
+        sloppr.request("\(action) \(DropInTool.devToolID(forDraftID: draftID))")
     }
 
     func notifyClosedShelf(toolID: String, badge: ShelfBadge, message: String) {

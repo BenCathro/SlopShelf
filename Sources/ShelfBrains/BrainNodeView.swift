@@ -8,11 +8,21 @@ import UniformTypeIdentifiers
 /// The whole tool: its screen, plus the shelf's own notes when the brain is starting, stuck or broken.
 struct BrainToolView: View {
     @ObservedObject var tool: BrainTool
-    /// Drawn within another tool's screen, which already has the margins.
-    var inside = false
     @State private var targeted = false
 
     var body: some View {
+        if tool.manifest.isDevelopment, case .folder(let folder) = tool.source, let id = DropInTool.draftID(fromDevToolID: tool.id) {
+            VStack(spacing: 0) {
+                droppable
+                DraftBar(tool: tool, draftID: id, folder: folder)
+            }
+            .frame(width: tool.manifest.preferredSize.width)
+        } else {
+            droppable
+        }
+    }
+
+    @ViewBuilder private var droppable: some View {
         if tool.takesFiles {
             screen.environment(\.filesOverTool, targeted).onDrop(of: [.fileURL], isTargeted: $targeted) { drop($0, on: tool) }
         } else {
@@ -45,9 +55,8 @@ struct BrainToolView: View {
                 .frame(maxWidth: .infinity, minHeight: 60)
             }
         }
-        .padding(inside ? EdgeInsets() : ShelfTheme.bodyInsets)
-        .frame(width: inside ? nil : tool.manifest.preferredSize.width)
-        .frame(maxWidth: inside ? .infinity : nil)
+        .padding(ShelfTheme.bodyInsets)
+        .frame(width: tool.manifest.preferredSize.width)
     }
 
     private var restart: some View { ShelfCapsuleButton("Restart") { tool.restart() } }
@@ -288,7 +297,6 @@ struct BrainNodeView: View {
         case "choice" where node.style == "columns": BrainColumnMenu(node: node, tool: tool)
         case "choice":
             ShelfCapsuleMenu(title: node.text ?? "", name: node.detail ?? "") { BrainMenuItems(items: node.children ?? [], tool: tool) }
-        case "toolpreview": if let previews = tool.previews { ToolPreviewView(previews: previews) }
         case "droparea": BrainDropArea(node: node, tool: tool) { kids }
 
         // From a newer kit than this shelf: show what's inside rather than nothing

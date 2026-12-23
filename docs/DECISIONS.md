@@ -100,6 +100,9 @@
   - *Limits:* This isn't protection against a hostile tool, which can still use the internet and most of the home folder, or start another program that asks macOS for itself. Web and script tools run through the shelf and aren't covered.
   - **[Rejected] Making macOS treat each tool as its own app:** Tools compiled on the user's Mac look like a new app after every save, so macOS would keep asking.
 - **[In-Test] Cookr is the example tool, given to agents as code rather than put on anyone's shelf:** Sloppr copies it into each project's `Example` folder, which isn't compiled into the tool or kept with it. App builds compile it for real, because `-typecheck` and `-emit-sil` both missed an error the compiler rejects.
+- **[In-Test] Sloppr is a workshop beside the shelf, not one of its tools:** A line separates your tools from Sloppr (a diamond) and its open drafts (dashed rings). A draft is a tool of its own, `dev.<id>`, so it opens, crashes and has settings like any other. **Put on My Shelf** explains itself, then moves it across the line.
+  - *Replaces:* A preview inside Sloppr's own screen, with a **Keep** button nobody could place.
+  - Changing a tool you already have still happens on the shelf, with **Keep Changes** and **Undo Changes** in Sloppr.
 - **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
   - Nothing proves who is submitting, so anyone can propose files over someone else's tool.
   - A Swift tool can do anything the user can, and an installed download isn't checked against what was reviewed.

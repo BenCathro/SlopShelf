@@ -186,12 +186,19 @@ public final class ShelfModel: ObservableObject {
     }
 
     public var pinnedEnabledTools: [ShelfTool] {
-        let regularEnabled = enabledTools.filter { !$0.manifest.isDevelopment }
-        let devEnabled = enabledTools.filter { $0.manifest.isDevelopment }
+        let regularEnabled = enabledTools.filter { !$0.isInWorkshop }
+        let workshop = enabledTools.filter(\.isWorkshop) + enabledTools.filter { $0.manifest.isDevelopment }
         let regularByID = Dictionary(regularEnabled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let orderedRegular = pinnedToolIDs.compactMap { regularByID[$0] }
         let baseRegular = orderedRegular.isEmpty ? regularEnabled : orderedRegular
-        return baseRegular + devEnabled
+        return baseRegular + workshop
+    }
+
+    /// Sloppr and its drafts come after your tools, with a line between. This is the one the line goes in front of.
+    public var firstWorkshopToolID: String? {
+        let shown = pinnedEnabledTools
+        guard let i = shown.firstIndex(where: \.isInWorkshop), i > 0 else { return nil }
+        return shown[i].id
     }
 
     public var activeTool: ShelfTool? {
@@ -244,7 +251,7 @@ public final class ShelfModel: ObservableObject {
 
     public func moveEnabledTool(fromID sourceID: String, toID destinationID: String) {
         guard sourceID != destinationID else { return }
-        var order = pinnedEnabledTools.filter { !$0.manifest.isDevelopment }.map(\.id)
+        var order = pinnedEnabledTools.filter { !$0.isInWorkshop }.map(\.id)
         guard let fromIdx = order.firstIndex(of: sourceID),
               let toIdx = order.firstIndex(of: destinationID) else { return }
         let moved = order.remove(at: fromIdx)
@@ -256,7 +263,7 @@ public final class ShelfModel: ObservableObject {
     }
 
     public func moveEnabledTool(id: String, by offset: Int) {
-        var order = pinnedEnabledTools.filter { !$0.manifest.isDevelopment }.map(\.id)
+        var order = pinnedEnabledTools.filter { !$0.isInWorkshop }.map(\.id)
         guard let idx = order.firstIndex(of: id) else { return }
         let target = idx + offset
         guard order.indices.contains(target) else { return }

@@ -21,7 +21,7 @@ public struct ShelfShellView: View {
     public init(
         model: ShelfModel,
         state: PanelState,
-        controller: NotchController,
+        controller: NotchController?,
         dropInManager: DropInToolManager,
         updater: AppUpdater,
         onToggleLogin: @escaping () -> Void,
@@ -435,15 +435,14 @@ public struct ShelfShellView: View {
     /// Each dot doubles as a live notification light for its tool and jumps straight to that tool when clicked.
     private var topToolStrip: some View {
         let pinned = model.pinnedEnabledTools
-        let firstDevID = pinned.first(where: { $0.manifest.isDevelopment })?.id
-        let hasRegularAndDev = firstDevID != nil && pinned.contains(where: { !$0.manifest.isDevelopment })
+        let workshopStart = model.firstWorkshopToolID
 
         return Group {
             if model.toolPickerOpen {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(pinned) { tool in
-                            if hasRegularAndDev && tool.id == firstDevID {
+                            if tool.id == workshopStart {
                                 Capsule()
                                     .fill(ShelfTheme.slopprDevColor.opacity(0.45))
                                     .frame(width: 1.5, height: 28)
@@ -455,20 +454,22 @@ public struct ShelfShellView: View {
                             } label: {
                                 VStack(spacing: 4) {
                                     ZStack {
-                                        Circle()
-                                            .fill(isDev
+                                        // Sloppr is square, so it doesn't look like one of your tools or one of its drafts
+                                        let shape = tool.isWorkshop ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) : AnyShape(Circle())
+                                        shape
+                                            .fill(tool.isInWorkshop
                                                   ? ShelfTheme.slopprDevColor.opacity(selected ? 0.28 : 0.14)
                                                   : Color.white.opacity(selected ? 0.20 : 0.08))
                                             .frame(width: 34, height: 34)
                                             .overlay(
                                                 Group {
-                                                    if isDev {
-                                                        Circle().stroke(
+                                                    if tool.isInWorkshop {
+                                                        shape.stroke(
                                                             ShelfTheme.slopprDevColor.opacity(selected ? 0.95 : 0.58),
-                                                            style: StrokeStyle(lineWidth: selected ? 1.3 : 1.0, dash: [3, 2])
+                                                            style: StrokeStyle(lineWidth: selected ? 1.3 : 1.0, dash: isDev ? [3, 2] : [])
                                                         )
                                                     } else {
-                                                        Circle().stroke(
+                                                        shape.stroke(
                                                             Color.white.opacity(selected ? 0.45 : 0.10),
                                                             lineWidth: selected ? 1.2 : 0.75
                                                         )
@@ -510,7 +511,7 @@ public struct ShelfShellView: View {
             } else {
                 HStack(spacing: 2) {
                     ForEach(pinned) { tool in
-                        if hasRegularAndDev && tool.id == firstDevID {
+                        if tool.id == workshopStart {
                             Capsule()
                                 .fill(ShelfTheme.slopprDevColor.opacity(0.50))
                                 .frame(width: 1.5, height: 8)
@@ -538,7 +539,7 @@ public struct ShelfShellView: View {
     }
 
     private func toolStripTooltip(for tool: ShelfTool) -> String {
-        let base = tool.manifest.isDevelopment ? "\(tool.manifest.name) (In Development)" : tool.manifest.name
+        let base = tool.manifest.isDevelopment ? "\(tool.manifest.name) (Draft)" : tool.manifest.name
         guard let badge = tool.badge else {
             return tool.availableUpdate == nil ? base : "\(base) — Update available"
         }
@@ -601,7 +602,8 @@ public struct ShelfShellView: View {
             )
         case nil:
             if let tool = model.activeTool, model.isEnabled(tool.id) {
-                if tool.manifest.isDevelopment {
+                // A Swift draft draws its own bar
+                if tool is DropInTool, tool.manifest.isDevelopment {
                     VStack(spacing: 0) {
                         tool.makeView()
                         DevToolStatusBarView(tool: tool)
@@ -817,7 +819,7 @@ private struct ToolNotificationDot: View {
         case .live: return tool.manifest.accent.color
         case nil:
             if hasUpdate { return ShelfTheme.updateGold }
-            if isDev {
+            if tool.isInWorkshop {
                 return ShelfTheme.slopprDevColor.opacity(isSelected ? 1.0 : 0.88)
             }
             return Color.white.opacity(isSelected ? 0.95 : 0.30)
@@ -847,10 +849,12 @@ private struct ToolNotificationDot: View {
                     .stroke(ShelfTheme.updateGold.opacity(0.85), lineWidth: 1)
                     .frame(width: 11, height: 11)
             }
-            Circle()
+            // Sloppr is a diamond: neither one of your tools nor a draft
+            RoundedRectangle(cornerRadius: tool.isWorkshop ? 1.5 : size / 2, style: .continuous)
                 .fill(dotColor)
-                .frame(width: size, height: size)
-                .shadow(color: (hasNotification || (isDev && isSelected)) ? dotColor.opacity(0.75) : .clear, radius: 3)
+                .frame(width: size + (tool.isWorkshop ? 0.5 : 0), height: size + (tool.isWorkshop ? 0.5 : 0))
+                .rotationEffect(.degrees(tool.isWorkshop ? 45 : 0))
+                .shadow(color: (hasNotification || (tool.isInWorkshop && isSelected)) ? dotColor.opacity(0.75) : .clear, radius: 3)
         }
         .animation(.easeInOut(duration: 0.2), value: tool.badge)
         .animation(.easeInOut(duration: 0.2), value: isSelected)
@@ -1329,7 +1333,8 @@ public struct ToolLibraryView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.secondary)
                             .frame(width: 20, height: 24)
-                            .help("Drag to reorder swipe position")
+                            .opacity(tool.isWorkshop ? 0 : 1)
+                            .help(tool.isWorkshop ? "Sloppr stays after your tools" : "Drag to reorder swipe position")
 
                         tool.makeIconView(size: 15)
                             .frame(width: 28, height: 28)
@@ -1400,12 +1405,12 @@ public struct ToolLibraryView: View {
                             Image(systemName: "hammer.fill")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(ShelfTheme.slopprDevColor)
-                            Text("Sloppr Test Builds")
+                            Text("Drafts")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(ShelfTheme.slopprDevColor)
                         }
                         Spacer()
-                        Text("Pinned to end of shelf")
+                        Text("Beside Sloppr until you put them on your shelf")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                     }
@@ -1418,7 +1423,7 @@ public struct ToolLibraryView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(ShelfTheme.slopprDevColor)
                                 .frame(width: 20, height: 24)
-                                .help("Sloppr test build — stays at the end of your shelf while testing")
+                                .help("Still being made in Sloppr")
 
                             tool.makeIconView(size: 15)
                                 .frame(width: 28, height: 28)
@@ -1438,17 +1443,15 @@ public struct ToolLibraryView: View {
                             }
                             Spacer(minLength: 6)
 
-                            ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
-                                if let draftID {
-                                    tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: true)
-                                } else {
-                                    tool.host?.openSlopprToEdit(toolID: tool.id)
+                            if tool is DropInTool {
+                                ShelfSymbolButton(symbol: "wrench.and.screwdriver", tooltip: "Edit / Fix \(tool.manifest.name) in Sloppr") {
+                                    if let draftID { tool.host?.openSlopprForDraft(draftID: draftID, showHandoff: true) }
                                 }
                             }
                             ShelfSymbolButton(symbol: "gearshape", tooltip: "\(tool.manifest.name) Settings") {
                                 onOpenToolSettings(tool.id)
                             }
-                            ShelfRemoveButton(tooltip: "Stop testing in shelf (keeps draft in Sloppr)") {
+                            ShelfRemoveButton(tooltip: "Close, but keep the draft in Sloppr") {
                                 if let draftID {
                                     tool.host?.setDraftTestingInShelf(draftID: draftID, enabled: false)
                                 }
@@ -1592,11 +1595,10 @@ public struct ShelfSettingsView: View {
             if let tool = activeTool {
                 VStack(spacing: 6) {
                     if pinned.count > 1 {
-                        let firstDevID = pinned.first(where: { $0.manifest.isDevelopment })?.id
-                        let hasRegularAndDev = firstDevID != nil && pinned.contains(where: { !$0.manifest.isDevelopment })
+                        let workshopStart = model.firstWorkshopToolID
                         HStack(spacing: 2) {
                             ForEach(Array(pinned.enumerated()), id: \.element.id) { idx, t in
-                                if hasRegularAndDev && t.id == firstDevID {
+                                if t.id == workshopStart {
                                     Capsule()
                                         .fill(ShelfTheme.slopprDevColor.opacity(0.50))
                                         .frame(width: 1.5, height: 8)
@@ -1612,7 +1614,7 @@ public struct ShelfSettingsView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help(t.manifest.isDevelopment ? "\(t.manifest.name) Settings (In Development)" : "\(t.manifest.name) Settings")
+                                .help(t.manifest.isDevelopment ? "\(t.manifest.name) Settings (Draft)" : "\(t.manifest.name) Settings")
                                 .accessibilityLabel("\(t.manifest.name) Settings")
                             }
                         }
@@ -1659,7 +1661,7 @@ public struct ShelfSettingsView: View {
                             }
 
                             let removeLabel = tool.manifest.isDevelopment
-                                ? "Stop Testing \"\(tool.manifest.name)\" in Shelf"
+                                ? "Close \"\(tool.manifest.name)\", but Keep the Draft"
                                 : "Remove \"\(tool.manifest.name)\" from My Shelf"
                             ShelfSettingsRow(removeLabel) {
                                 ShelfRemoveButton(tooltip: removeLabel) {

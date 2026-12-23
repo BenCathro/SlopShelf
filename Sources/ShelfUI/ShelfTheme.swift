@@ -337,7 +337,7 @@ public extension ShelfTheme {
     static let slopprDevColor = Color.purple
 }
 
-/// Sloppr-purple capsule indicating a draft mounted live on the shelf while testing.
+/// Marks a tool that hasn't been put on the shelf yet.
 public struct ShelfDevBadge: View {
     public var compact: Bool
 
@@ -346,7 +346,7 @@ public struct ShelfDevBadge: View {
     }
 
     public var body: some View {
-        Text(compact ? "TEST" : "In Test")
+        Text(compact ? "DRAFT" : "Draft")
             .font(.system(size: compact ? 8.5 : 9.5, weight: .bold, design: compact ? .monospaced : .default))
             .foregroundColor(ShelfTheme.slopprDevColor)
             .lineLimit(1)
@@ -355,7 +355,7 @@ public struct ShelfDevBadge: View {
             .padding(.vertical, compact ? 1 : 1.5)
             .background(Capsule().fill(ShelfTheme.slopprDevColor.opacity(0.22)))
             .overlay(Capsule().stroke(ShelfTheme.slopprDevColor.opacity(0.45), lineWidth: 0.6))
-            .help("Sloppr Test Build — live draft mounted for testing")
+            .help("Still being made in Sloppr")
     }
 }
 

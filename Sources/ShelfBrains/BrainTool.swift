@@ -31,7 +31,7 @@ public final class BrainTool: ShelfTool {
     @Published public private(set) var buildProblem: String?
 
     /// Only for Sloppr, which shows other tools inside its own screen.
-    public var previews: ToolPreviews?
+    public var managesTools = false
 
     public let source: Source
     private let dataFolder: URL
@@ -117,13 +117,11 @@ public final class BrainTool: ShelfTool {
         enabled = false
         watcher?.stop()
         watcher = nil
-        previews?.stop()
         stop()
     }
 
     public override func opened(byHand: Bool) {
         isShowing = true
-        previews?.opened()
         idleTask?.cancel()
         revealOnClick = []
         if case .failed = status { return }
@@ -134,7 +132,6 @@ public final class BrainTool: ShelfTool {
     public override func closed() {
         guard isShowing else { return }
         isShowing = false
-        previews?.closed()
         guard process != nil else { return }
         deliver(SlopToBrain("closed"))
         sleepWhenIdle()
@@ -465,7 +462,6 @@ public final class BrainTool: ShelfTool {
     private func show(_ m: SlopToShelf) {
         let sameAsBefore = m.main == main
         rev = m.rev ?? 0
-        previews?.show(m.main, host: host)
         if m.main != main { main = m.main }
         if m.settings != settings { settings = m.settings }
         accepts = Set(m.accepts ?? [])
@@ -554,10 +550,10 @@ public final class BrainTool: ShelfTool {
         case "close": host?.closeShelfNow()
         case "show": host?.openTool(id: id, byHand: true)
         case "settings": host?.openToolSettings(id: id)
-        case "toolsChanged" where previews != nil:
+        case "toolsChanged" where managesTools:
             host?.reloadDropInTools()
             if let id = m.text { host?.openTool(id: id, byHand: true) }
-        case "testDraft" where previews != nil:
+        case "testDraft" where managesTools:
             guard let id = m.text else { return }
             host?.setDraftTestingInShelf(draftID: id, enabled: m.on ?? false)
             if m.on == true { host?.openTool(id: DropInTool.devToolID(forDraftID: id), byHand: true) }
@@ -581,8 +577,8 @@ public final class BrainTool: ShelfTool {
             self.write(r)
         }
         switch m.name {
-        case "stopPreview":
-            previews?.stop()
+        case "closeDraft":
+            if managesTools, let id = m.text { host?.setDraftTestingInShelf(draftID: id, enabled: false) }
             answer { _ in }
         case "permission":
             whileShelfCarriesOn { [weak self] in
@@ -746,8 +742,8 @@ private final class ShareSession: NSObject, NSSharingServicePickerDelegate {
 @MainActor
 public final class BrainToolManager {
     public var onToolsChanged: () -> Void = {}
-    var onLoaded: () -> Void = {}
     private var tools: [String: BrainTool] = [:]
+    private(set) var drafts: [String: BrainTool] = [:]
     private let dataRoot: URL
 
     public init(dataRoot: URL = ShelfPaths.support.appendingPathComponent("ToolData", isDirectory: true)) { self.dataRoot = dataRoot }
@@ -786,11 +782,32 @@ public final class BrainToolManager {
             if found[id] == nil, !id.hasPrefix("draft-") { try? FileManager.default.removeItem(at: file) }
         }
         tools = found
-        onLoaded()
+        return order
+    }
+
+    /// Tools still being made in Sloppr, each shown beside it. Their ids and data stay apart from those of finished tools.
+    public func loadDrafts(_ ids: [String], from root: URL = ShelfPaths.draftTools) -> [BrainTool] {
+        var found: [String: BrainTool] = [:]
+        let order = ids.compactMap { id -> BrainTool? in
+            let folder = root.appendingPathComponent(id, isDirectory: true)
+            guard (try? DropInToolFiles.validateToolID(id)) != nil, let d = DropInToolFiles.manifest(in: folder), d.kind == "swift" else { return nil }
+            let manifest = ShelfToolManifest(
+                id: DropInTool.devToolID(forDraftID: id), name: d.name, tagline: d.tagline, symbol: d.symbol,
+                accent: d.accent ?? .purple, preferredSize: d.preferredSize ?? .standard, isDevelopment: true, version: d.version
+            )
+            let tool: BrainTool
+            if let old = drafts[id], old.manifest == manifest { tool = old } else {
+                tool = BrainTool(manifest: manifest, source: .folder(folder), dataFolder: dataRoot.appendingPathComponent("draft-\(id)", isDirectory: true))
+            }
+            found[id] = tool
+            return tool
+        }
+        for (id, old) in drafts where found[id] !== old { old.didDisable() }
+        drafts = found
         return order
     }
 
     public var installed: [BrainTool] { tools.values.sorted { $0.manifest.name.localizedCaseInsensitiveCompare($1.manifest.name) == .orderedAscending } }
 
-    public func stopAll() { tools.values.forEach { $0.didDisable() } }
+    public func stopAll() { (Array(tools.values) + drafts.values).forEach { $0.didDisable() } }
 }

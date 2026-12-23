@@ -24,6 +24,8 @@ public final class SlopprBrain: SlopTool {
         /// A web or script tool, made before tools were written in Swift. It is tried on the shelf rather than here.
         var older: Bool?
         var isNew: Bool { undoID == nil }
+        /// Shown as a tool of its own beside Sloppr, with its own bar of buttons.
+        var isDraft: Bool { isNew && older != true }
     }
     private struct Mine { let id: String, name: String, symbol: String, tagline: String }
 
@@ -81,7 +83,7 @@ public final class SlopprBrain: SlopTool {
         if !projects.isEmpty {
             heading("In progress")
             ForEach(projects, key: { "project-\($0.id)" }) { p in
-                self.row(p.name, symbol: p.isNew ? "hammer.fill" : "slider.horizontal.3", button: "Open") { self.select(p) }
+                self.row(p.name, symbol: p.isNew ? "hammer.fill" : "slider.horizontal.3", button: "Open") { self.show(p) }
             }
         }
         if mine.isEmpty, projects.isEmpty, BrainBuilder.example != nil {
@@ -112,29 +114,23 @@ public final class SlopprBrain: SlopTool {
             IconButton("folder", "Show its folder") { self.open(self.folder(of: p).path) }
         }
         Divider()
-        if p.older == true {
-            let ready = !p.isNew || SlopperEngine.loadDraft(at: folder(of: p))?.isReadyToTest == true
-            Row {
-                Text(ready ? "This is a web tool, so you try it on the shelf." : "Waiting for your agent's first version.").style(.caption)
-                Spacer()
-                Button("Show on Shelf", symbol: "play.fill") { p.isNew ? self.testDraft(p.id, true) : self.toolsChanged(open: p.id) }.disabled(!ready)
-            }
-        } else if !working {
-            ToolPreview(id: p.id, name: p.name, folder: folder(of: p).path, isDraft: p.isNew).key("preview")
+        let ready = !p.isNew || SlopperEngine.loadDraft(at: folder(of: p))?.isReadyToTest == true
+        Row {
+            Text(!ready ? "Waiting for your agent's first version." : p.isNew ? "This is a web tool, so you try it on the shelf." : "The new version is already on your shelf. Try it there.").style(.caption)
+            Spacer()
+            Button("Show on Shelf", symbol: "play.fill") { p.isNew ? self.testDraft(p.id, true) : self.toolsChanged(open: p.id) }.disabled(!ready)
         }
         Divider()
-        let example = isUntouchedExample(p)
-        Text(example ? "This is only an example. Keep it to use it on your shelf." : "Carry on the chat in \(agent?.kind.displayName ?? "your agent"). The tool updates each time it saves.").style(.caption)
+        Text("Carry on the chat in \(agent?.kind.displayName ?? "your agent"). The tool updates each time it saves.").style(.caption)
         Row {
-            if !example {
-                if let agent {
-                    Button("Open \(agent.kind.displayName)", symbol: "arrow.up.right") { SlopperEngine.openDesktopAgent(agent, folderURL: self.folder(of: p)) }
-                }
-                IconButton("doc.on.doc", "Copy the request, for a new chat") { self.copyRequest(p) }
+            if let agent {
+                Button("Open \(agent.kind.displayName)", symbol: "arrow.up.right") { SlopperEngine.openDesktopAgent(agent, folderURL: self.folder(of: p)) }
             }
+            IconButton("doc.on.doc", "Copy the request, for a new chat") { self.copyRequest(p) }
             Spacer()
             Button(p.isNew ? "Discard" : "Undo Changes") { self.discard(p) }.disabled(working)
-            Button("Keep", symbol: "checkmark") { self.keep(p) }.tint(.purple).disabled(working)
+            Button(p.isNew ? Self.shelve : "Keep Changes", symbol: p.isNew ? "tray.and.arrow.down.fill" : "checkmark") { self.keep(p) }.tint(.purple).disabled(working)
+                .help(p.isNew ? "Happy with it? This moves it out of Sloppr to sit with your other tools." : "Happy with the new version? This finishes the change.")
         }
     }
 
@@ -172,7 +168,7 @@ public final class SlopprBrain: SlopTool {
             IconButton("arrow.clockwise", "Look for agents again") { self.refresh() }
         }
         SettingRow("Setup Guides") { guideButtons }
-        SettingRow("Example Tool") { Button("Try the Example") { self.tryExample(); self.showTool() } }
+        SettingRow("Example Tool") { Button("Try the Example") { self.tryExample() } }
         SettingRow("Drafts Folder") { IconButton("folder", "Show the drafts folder") { self.open(self.drafts.path) } }
     }
 
@@ -199,7 +195,7 @@ public final class SlopprBrain: SlopTool {
         projects = (drafted + changes.compactMap { id, undo in
             installed[id].map { Project(id: id, name: $0.name, undoID: undo, older: $0.kind == "swift" ? nil : true) }
         }).sorted { $0.name < $1.name }
-        if let c = current { current = projects.first { $0.id == c.id && $0.isNew == c.isNew } }
+        if let c = current { current = projects.first { $0.id == c.id && $0.isNew == c.isNew && !$0.isDraft } }
         if let a = asking, installed[a] == nil { asking = nil }
     }
 
@@ -210,6 +206,10 @@ public final class SlopprBrain: SlopTool {
         }) { a, _ in a }
     }
 
+    private func show(_ p: Project) {
+        select(p.isDraft ? nil : p)
+        if p.isDraft { testDraft(p.id, true) }
+    }
     private func select(_ p: Project?) {
         note = ""
         problem = ""
@@ -219,7 +219,26 @@ public final class SlopprBrain: SlopTool {
     /// The shelf's "Edit in Sloppr" button, as well as Change here.
     public func requested(_ toolID: String) {
         refresh()
-        if let draft = DropInTool.draftID(fromDevToolID: toolID) { return select(projects.first { $0.id == draft && $0.isNew }) }
+        // From the bar under a draft, such as "shelve dev.cookr"
+        let words = toolID.split(separator: " ").map(String.init)
+        if words.count == 2, let id = DropInTool.draftID(fromDevToolID: words[1]) {
+            guard let p = projects.first(where: { $0.id == id && $0.isNew }) else { return }
+            switch words[0] {
+            case "shelve": keep(p)
+            case "discard": discard(p)
+            case "copy": copyRequest(p)
+            case "agent":
+                if let agent { return SlopperEngine.openDesktopAgent(agent, folderURL: folder(of: p)) }
+                copyRequest(p)
+                alert("Request copied", "Start a new chat with your agent and paste it.")
+            default: break
+            }
+            return
+        }
+        if let draft = DropInTool.draftID(fromDevToolID: toolID) {
+            if let p = projects.first(where: { $0.id == draft && $0.isNew }) { show(p) }
+            return
+        }
         select(projects.first { $0.id == toolID && !$0.isNew })
         guard current == nil else { return }
         guard mine.contains(where: { $0.id == toolID }) else { problem = "Sloppr couldn't find that tool."; return }
@@ -236,7 +255,7 @@ public final class SlopprBrain: SlopTool {
             let p = try create(idea: text)
             idea = ""
             refresh()
-            select(p)
+            show(p)
             handOver(p)
         }
     }
@@ -282,15 +301,11 @@ public final class SlopprBrain: SlopTool {
 
     // MARK: The example
 
-    private static let exampleID = "cookr"
-    /// Nobody has asked an agent to change it.
-    private func isUntouchedExample(_ p: Project) -> Bool {
-        p.id == Self.exampleID && p.isNew && !FileManager.default.fileExists(atPath: folder(of: p).appendingPathComponent("BRIEF.md").path)
-    }
-    /// A draft like any other, so it can be tried here, then kept or discarded.
+    private static let exampleID = "cookr", shelve = "Put on My Shelf"
+    /// A draft like any other, so it can be tried, then kept or discarded.
     private func tryExample() {
         refresh()
-        if let p = projects.first(where: { $0.id == Self.exampleID }) { return select(p) }
+        if let p = projects.first(where: { $0.id == Self.exampleID }) { return show(p) }
         if mine.contains(where: { $0.id == Self.exampleID }) { return toolsChanged(open: Self.exampleID) }
         attempt {
             guard let example = BrainBuilder.example else { throw ShelfError("The example is missing from this copy of Slop Shelf.") }
@@ -299,7 +314,7 @@ public final class SlopprBrain: SlopTool {
             try fm.createDirectory(at: drafts, withIntermediateDirectories: true)
             try fm.copyItem(at: example, to: folder)
             refresh()
-            select(projects.first { $0.id == Self.exampleID })
+            if let p = projects.first(where: { $0.id == Self.exampleID }) { show(p) }
         }
     }
 
@@ -322,13 +337,16 @@ public final class SlopprBrain: SlopTool {
     private func keep(_ p: Project) {
         if p.isNew, p.older == true { return keepOlder(p) }
         guard !working else { return }
-        let new = newPermissions(p)
+        if p.isNew, (try? String(contentsOf: folder(of: p).appendingPathComponent("Tool.swift"), encoding: .utf8)) == Self.starter {
+            return alert("“\(p.name)” isn't ready yet", "Your agent hasn't saved its first version. It appears here when it does.")
+        }
+        let new = newPermissions(p).map(\.use)
+        let asks = new.isEmpty ? "" : "\n\n\(p.isNew ? "It" : "This version") can now ask to \(ListFormatter.localizedString(byJoining: new)). It can't do that until you allow it."
         working = true
         Task {
-            let sure = new.isEmpty ? true : await confirm(
-                "Keep “\(p.name)”?",
-                "\(p.isNew ? "It" : "This version") can now ask to \(ListFormatter.localizedString(byJoining: new.map(\.use))). It can't do that until you allow it.", button: "Keep"
-            )
+            let sure = p.isNew
+                ? await confirm("Put “\(p.name)” on your shelf?", "If you're happy it's good enough, it moves out of Sloppr to sit with your other tools. You can still change or remove it later.\(asks)", button: Self.shelve)
+                : new.isEmpty ? true : await confirm("Keep the changes to “\(p.name)”?", String(asks.dropFirst(2)), button: "Keep Changes")
             working = false
             guard sure else { return }
             finish(p) {
@@ -392,19 +410,21 @@ public final class SlopprBrain: SlopTool {
         }
     }
 
-    /// Stops the preview first, so it isn't still using files that are about to move. `work` returns the tool to open afterwards.
+    /// Stops the draft first, so it isn't still using files that are about to move. `work` returns the tool to open afterwards.
     private func finish(_ p: Project, _ work: @escaping () throws -> String?) {
         guard !working else { return }
         working = true
         Task {
-            await stopPreview()
+            if p.isDraft { await closeDraft(p.id) }
             defer { working = false }
             attempt {
                 let next = try work()
                 select(nil)
                 refresh()
-                toolsChanged(open: next)
+                toolsChanged(open: next ?? (p.isDraft ? Self.manifest.id : nil))
             }
+            // Sloppr isn't on screen, so bring back the draft, then go where the reason is shown
+            if !problem.isEmpty, p.isDraft { testDraft(p.id, true); showTool() }
         }
     }
 
@@ -497,10 +517,10 @@ public final class SlopprBrain: SlopTool {
         cd '\(folder.path)' && xcrun swiftc -swift-version 5 -o "$TMPDIR/slop-check" -parse-as-library -target arm64-apple-macosx13.0 \(kit) *.swift
         ```
 
-        5. The user can see the tool in Sloppr, and it updates each time you save. Give them a checklist in this chat: three to six short things to try,
+        5. The user can see the tool on Slop Shelf, beside Sloppr, and it updates each time you save. Give them a checklist in this chat: three to six short things to try,
            in plain words, covering the main job, anything that could go wrong and whether it remembers what it should after the shelf closes.
         6. Ask what didn't work, fix it, then list only what needs checking again. Keep track of the checklist here; Sloppr doesn't.
-        7. When everything on it works, tell the user to press Keep in Sloppr.
+        7. When everything on it works, tell the user to press \(isNew ? "Put on My Shelf, under the tool" : "Keep Changes in Sloppr").
         \(others.isEmpty ? "" : "\n## Tools they already have\n\n\(others)\n")
         """.write(to: folder.appendingPathComponent("BRIEF.md"), atomically: true, encoding: .utf8)
         if let guide = BrainBuilder.guide { try guide.write(to: folder.appendingPathComponent("GUIDE.md"), atomically: true, encoding: .utf8) }
@@ -532,8 +552,10 @@ public final class SlopprBrain: SlopTool {
         var body: [UI] {
             Row {
                 Progress(nil)
-                Text("Waiting for your agent's first version…").style(.caption)
+                Text("Waiting for your agent's first version…")
+                Spacer()
             }
+            Text("Your request is copied. If it isn't already in your agent's chat, paste it there. The tool appears here once your agent saves it.").style(.caption).lines(3).aligned(.leading)
         }
     }
 

@@ -27,7 +27,7 @@ final class SlopprBrainTests: BrainTestCase {
         cachedBefore = names(caches)
     }
     override func tearDown() async throws {
-        let mine = names(drafts).map { "draft-\($0)" } + names(installed) + names(bin).map { "draft-" + $0.dropFirst(37) }
+        let mine = names(drafts).map { "dev.\($0)" } + names(installed) + names(bin).map { "dev." + $0.dropFirst(37) }
         manager.stopAll()
         try await super.tearDown()
         for name in Set(mine).subtracting(cachedBefore) { try? FileManager.default.removeItem(at: caches.appendingPathComponent(name)) }
@@ -44,8 +44,12 @@ final class SlopprBrainTests: BrainTestCase {
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: agents.appendingPathComponent("Codex.app/Contents/Info.plist"))
         }
         let tool = builtIn(SlopprBrain.manifest, idleSeconds: idleSeconds, env: ["SLOPSHELF_TEST_AGENTS": agents.path, "SLOPSHELF_TEST_BIN": bin.path])
-        tool.previews = ToolPreviews(manager: manager, dataRoot: support.appendingPathComponent("ToolData"))
-        shelf.reload = { [manager, installed] in _ = manager.loadInstalled(from: installed) }
+        tool.managesTools = true
+        shelf.testingChanged = { [weak self] in
+            guard let self else { return }
+            for draft in self.manager.loadDrafts(self.shelf.testing, from: self.drafts) { draft.host = self.shelf; draft.didEnable(); draft.opened(byHand: true) }
+        }
+        shelf.reload = { [manager, installed] in manager.loadInstalled(from: installed).forEach { $0.didEnable() } }
         shelf.reload()
         tool.host = shelf
         tool.didEnable()
@@ -60,27 +64,37 @@ final class SlopprBrainTests: BrainTestCase {
     private func screen(_ tool: BrainTool?) -> String { texts(tool?.main).joined(separator: "|") }
     private func code(_ text: String) -> String { "import Foundation\n@main final class T: SlopTool { @Saved(\"n\") var n = 0\nvar body: [UI] { Text(\"\(text) \\(n)\"); Button(\"Add\") { self.n += 1 }; Button(\"Freeze\") { while true { sleep(1) } } } }" }
 
+    /// The draft's own tool, beside Sloppr.
+    private var draft: BrainTool? { manager.drafts.values.first }
+    /// As the bar under the draft does.
+    private func ask(_ tool: BrainTool, _ action: String) throws { tool.request("\(action) \(try XCTUnwrap(draft).id)") }
+
     private func startDraft(_ tool: BrainTool, _ idea: String) async throws -> URL {
         try type(tool, idea)
         try await until("can hand over") { ready(tool, "Hand Over") && tool.keepsOpen }
         try press(tool, "Hand Over")
-        try await until("draft") { button(tool, "Keep") != nil }
+        try await until("draft") { draft != nil }
         return drafts.appendingPathComponent(try XCTUnwrap(names(drafts).first))
     }
 
-    func testTheExampleCanBeTriedThenKept() async throws {
+    func testTheExampleOpensBesideSlopprThenGoesOnTheShelf() async throws {
         let tool = try await make()
         try press(tool, "Try the Example")
-        try await until("preview", seconds: 60) { self.screen(self.tools.first { $0.id == "draft-cookr" } ?? tool.previews?.current).contains("Pick up to four") }
-        XCTAssertNil(button(tool, "Open Codex"))
-        XCTAssertEqual(names(drafts), ["cookr"])
-        try press(tool, "Keep")
-        try await until("asked about its permissions") { shelf.asked == 1 }
+        try await until("a tool of its own", seconds: 60) { screen(draft).contains("Pick up to four") }
+        XCTAssertEqual(draft?.id, "dev.cookr")
+        XCTAssertEqual(draft?.manifest.isDevelopment, true)
+        XCTAssertEqual(shelf.opened, ["dev.cookr"])
+        XCTAssertNotNil(button(tool, "Open"), "Listed in Sloppr too")
+        try ask(tool, "shelve")
+        try await until("explained") { shelf.asked == 1 }
+        XCTAssertTrue(shelf.question.contains("moves out of Sloppr") && shelf.question.contains("microphone"), shelf.question)
         XCTAssertEqual(names(installed), [])
-        try await until("ready again") { ready(tool, "Keep") }
         shelf.answer = true
-        try press(tool, "Keep")
-        try await until("kept") { names(installed) == ["cookr"] }
+        try await until("put on the shelf") {
+            if shelf.asked == 1, draft != nil { try? ask(tool, "shelve") }
+            return names(installed) == ["cookr"] && shelf.opened.last == "cookr"
+        }
+        XCTAssertNil(draft)
         XCTAssertEqual(DropInToolFiles.manifest(in: installed.appendingPathComponent("cookr"))?.permissions?.count, 4)
     }
 
@@ -88,11 +102,17 @@ final class SlopprBrainTests: BrainTestCase {
         let tool = try await make()
         let folder = try await startDraft(tool, "Water my plants \(UUID().uuidString.prefix(5))")
         XCTAssertTrue(names(folder.appendingPathComponent("Example")).contains("Extras.swift"))
+        // Nothing to put on the shelf until the agent has saved something
+        shelf.answer = true
+        try ask(tool, "shelve")
+        try await until("told it isn't ready") { shelf.told.contains("isn't ready yet") }
+        XCTAssertEqual(shelf.asked, 0)
         try code("Plants").write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
-        try press(tool, "Keep")
+        try ask(tool, "shelve")
         try await until("kept") { !names(installed).isEmpty }
         XCTAssertEqual(names(installed.appendingPathComponent(folder.lastPathComponent)), ["Tool.swift", "tool.json"])
-        XCTAssertEqual(shelf.asked, 0, "Nothing to warn about")
+        XCTAssertEqual(shelf.asked, 1)
+        XCTAssertFalse(shelf.question.contains("can now ask"), "Nothing to warn about")
     }
 
     func testRequestIsHandedOverThenKeptChangedAndUndone() async throws {
@@ -100,32 +120,31 @@ final class SlopprBrainTests: BrainTestCase {
         let folder = try await startDraft(tool, "Count my \"cups\" of tea"), id = folder.lastPathComponent
         try await until("agent opened", seconds: 10) { timesOpened == 1 }
         XCTAssertTrue(board.string(forType: .string)?.contains("BRIEF.md and GUIDE.md in \(folder.path)") == true)
-        XCTAssertFalse(tool.keepsOpen, "Nothing is half typed any more")
-        XCTAssertNil(find(tool) { $0.kind == "textbox" }, "The rest of the chat is with the agent")
+        try await until("ready for another idea") { !tool.keepsOpen && find(tool) { $0.kind == "textbox" }?.text == "" }
         let brief = try String(contentsOf: folder.appendingPathComponent("BRIEF.md"), encoding: .utf8)
         for part in ["> Count my \"cups\" of tea", "checklist in this chat", "- Playr"] { XCTAssertTrue(brief.contains(part), part) }
         // The check in the brief is what the agent will run, so it has to work as written
         let command = try XCTUnwrap(brief.components(separatedBy: "```").dropFirst().first)
         try await ProcessRunner.run(URL(fileURLWithPath: "/bin/zsh"), ["-c", command.trimmingCharacters(in: .whitespacesAndNewlines)], logCategory: "Test")
 
-        let previews = try XCTUnwrap(tool.previews)
-        try await until("starter") { screen(previews.current).contains("Waiting for your agent") }
+        try await until("starter") { screen(draft).contains("Waiting for your agent") }
         let file = folder.appendingPathComponent("Tool.swift"), json = folder.appendingPathComponent("tool.json")
         try "nonsense(".write(to: file, atomically: true, encoding: .utf8)
-        try await until("problem shown") { previews.current?.buildProblem != nil }
-        XCTAssertNotNil(previews.current?.main, "The working version stays up")
+        try await until("problem shown") { draft?.buildProblem != nil }
+        XCTAssertNotNil(draft?.main, "The working version stays up")
         try code("Cups:").write(to: file, atomically: true, encoding: .utf8)
-        try await until("new version") { screen(previews.current).contains("Cups: 0") }
-        try press(try XCTUnwrap(previews.current), "Add")
-        try await until("used") { screen(previews.current).contains("Cups: 1") }
+        try await until("new version") { screen(draft).contains("Cups: 0") }
+        try press(try XCTUnwrap(draft), "Add")
+        try await until("used") { screen(draft).contains("Cups: 1") }
         // The id isn't the agent's to choose
         try String(contentsOf: json, encoding: .utf8).replacingOccurrences(of: "\"\(id)\"", with: "\"../../evil\"").write(to: json, atomically: true, encoding: .utf8)
 
-        let draft = try XCTUnwrap(previews.current?.brainPID)
-        try press(tool, "Keep")
-        try await until("kept") { shelf.opened == [id] && names(drafts).isEmpty }
-        XCTAssertNil(previews.current)
-        try await until("draft stopped", seconds: 3) { kill(draft, 0) != 0 }
+        let pid = try XCTUnwrap(draft?.brainPID)
+        shelf.answer = true
+        try ask(tool, "shelve")
+        try await until("kept") { shelf.opened.last == id && names(drafts).isEmpty }
+        XCTAssertNil(draft)
+        try await until("draft stopped", seconds: 3) { kill(pid, 0) != 0 }
         XCTAssertEqual(manager.installed.map(\.id), [id])
         XCTAssertEqual(names(installed.appendingPathComponent(id)), ["Tool.swift", "tool.json"])
         let state = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: support.appendingPathComponent("ToolData/\(id)/saved.json")))
@@ -143,12 +162,11 @@ final class SlopprBrainTests: BrainTestCase {
         let live = installed.appendingPathComponent(id)
         XCTAssertTrue(try String(contentsOf: live.appendingPathComponent("BRIEF.md"), encoding: .utf8).contains("> Call them mugs"))
         try code("Mugs:").write(to: live.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
-        try await until("change shown") { screen(previews.current).contains("Mugs:") }
-        XCTAssertTrue(previews.current === manager.installed.first)
+        try await until("change shown") { screen(manager.installed.first).contains("Mugs:") }
 
         shelf.answer = false
         try press(tool, "Undo Changes")
-        try await until("asked") { shelf.asked == 1 && ready(tool, "Undo Changes") }
+        try await until("asked") { shelf.asked == 2 && ready(tool, "Undo Changes") }
         XCTAssertTrue(try String(contentsOf: live.appendingPathComponent("Tool.swift"), encoding: .utf8).contains("Mugs"), "Cancel changes nothing")
         shelf.answer = true
         try press(tool, "Undo Changes")
@@ -161,16 +179,15 @@ final class SlopprBrainTests: BrainTestCase {
     func testCrashAndFreezeKeepTheDraftAndThePreview() async throws {
         let tool = try await make()
         let folder = try await startDraft(tool, "Egg timer")
-        let previews = try XCTUnwrap(tool.previews)
         try code("Tea").write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
-        try await until("preview") { screen(previews.current).contains("Tea 0") }
-        let preview = try XCTUnwrap(previews.current), pid = preview.brainPID
+        try await until("preview") { screen(draft).contains("Tea 0") }
+        let preview = try XCTUnwrap(draft), pid = preview.brainPID
 
         try await crash(tool)
-        XCTAssertNotNil(button(tool, "Keep"), "Back at the same draft")
-        XCTAssertTrue(previews.current === preview && preview.brainPID == pid, "Sloppr crashing doesn't touch the preview")
+        XCTAssertNotNil(button(tool, "Open"), "Still lists the draft")
+        XCTAssertTrue(draft === preview && preview.brainPID == pid, "Sloppr crashing doesn't touch the preview")
         try await checkFreezeAndRestart(tool)
-        XCTAssertTrue(previews.current === preview && preview.brainPID == pid)
+        XCTAssertTrue(draft === preview && preview.brainPID == pid)
 
         // The other way round
         let sloppr = tool.brainPID
@@ -184,9 +201,8 @@ final class SlopprBrainTests: BrainTestCase {
         // Even stuck, it can be thrown away
         shelf.answer = true
         let stuck = try XCTUnwrap(preview.brainPID)
-        try press(tool, "Discard")
-        try await until("discarded") { find(tool) { $0.detail == "What should your tool do?" } != nil }
-        XCTAssertEqual(names(bin).count, 1)
+        try ask(tool, "discard")
+        try await until("discarded") { names(bin).count == 1 && shelf.opened.last == tool.id }
         XCTAssertTrue(names(drafts).isEmpty)
         try await until("stuck one gone", seconds: 5) { kill(stuck, 0) != 0 }
     }
@@ -194,13 +210,13 @@ final class SlopprBrainTests: BrainTestCase {
     func testQuitStopsSlopprAndThePreview() async throws {
         let tool = try await make()
         _ = try await startDraft(tool, "Nap timer")
-        let previews = try XCTUnwrap(tool.previews)
-        try await until("preview") { previews.current?.status == .running }
-        let pids = [try XCTUnwrap(tool.brainPID), try XCTUnwrap(previews.current?.brainPID)]
+        try await until("draft") { draft?.status == .running }
+        let pids = [try XCTUnwrap(tool.brainPID), try XCTUnwrap(draft?.brainPID)]
         tool.didDisable()
+        manager.stopAll()
         try await until("both gone", seconds: 3) { pids.allSatisfy { kill($0, 0) != 0 } }
         tool.didEnable()
-        try await until("same draft again") { tool.status == .running && previews.current?.status == .running && button(tool, "Keep") != nil }
+        try await until("same draft again") { tool.status == .running && button(tool, "Open") != nil }
     }
 
     private func webTool(in folder: URL, id: String, name: String, page: String) throws {
@@ -217,13 +233,13 @@ final class SlopprBrainTests: BrainTestCase {
         let tool = try await make()
         try press(tool, "Open")
         try await until("draft") { shows(tool, "This is a web tool") }
-        XCTAssertNil(tool.previews?.current)
         try press(tool, "Show on Shelf")
         try await until("on the shelf") { shelf.testing == ["old-recorder"] && shelf.opened == [DropInTool.devToolID(forDraftID: "old-recorder")] }
         try press(tool, "Copy the request, for a new chat")
         try await until("copied") { board.string(forType: .string)?.contains("SLOP_BRIEF.md") == true }
 
-        try press(tool, "Keep")
+        shelf.answer = true
+        try press(tool, "Put on My Shelf")
         try await until("kept") { shelf.opened.last == "old-recorder" && names(drafts).isEmpty }
         XCTAssertEqual(shelf.testing, [])
         let live = installed.appendingPathComponent("old-recorder")
@@ -250,9 +266,9 @@ final class SlopprBrainTests: BrainTestCase {
         let tool = try await make()
         let page = installed.appendingPathComponent("first/index.html")
         try press(tool, "Open")
-        try await until("draft") { button(tool, "Keep") != nil }
-        try press(tool, "Keep")
-        try await until("asked") { shelf.asked == 1 && ready(tool, "Keep") }
+        try await until("draft") { button(tool, "Put on My Shelf") != nil }
+        try press(tool, "Put on My Shelf")
+        try await until("asked") { shelf.asked == 1 && ready(tool, "Put on My Shelf") }
         XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "mine")
         XCTAssertEqual(names(drafts), ["second"])
     }
@@ -332,14 +348,18 @@ final class SlopprBrainTests: BrainTestCase {
         try await until("typed") { ready(tool, "Hand Over") }
         try await snapshot(tool, "\(path)/sloppr-home.png")
         try press(tool, "Hand Over")
-        try await until("draft") { button(tool, "Keep") != nil }
+        try await until("draft") { draft != nil }
         let folder = drafts.appendingPathComponent(try XCTUnwrap(names(drafts).first))
+        try await until("waiting") { screen(draft).contains("Waiting") }
+        try await snapshot(try XCTUnwrap(draft), "\(path)/draft-waiting.png")
         try code("Cups of tea:").write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
-        try await until("preview") { screen(tool.previews?.current).contains("Cups of tea") }
-        try await snapshot(tool, "\(path)/sloppr-building.png")
-        try press(tool, "Keep")
-        try await until("kept") { !shelf.opened.isEmpty }
-        tool.request(shelf.opened[0])
+        try await until("draft shown") { screen(draft).contains("Cups of tea") }
+        try await snapshot(try XCTUnwrap(draft), "\(path)/draft.png")
+        try await snapshot(tool, "\(path)/sloppr-list.png")
+        shelf.answer = true
+        try ask(tool, "shelve")
+        try await until("kept") { !names(installed).isEmpty && shelf.opened.last == names(installed).first }
+        tool.request(try XCTUnwrap(shelf.opened.last))
         try await until("change") { find(tool) { $0.detail == "What should change?" } != nil }
         try await snapshot(tool, "\(path)/sloppr-change.png")
     }
@@ -352,7 +372,8 @@ final class SlopprBrainTests: BrainTestCase {
     var asked = 0
     var whileAsking: () -> Void = {}
     var testing: [String] = []
-    func setDraftTestingInShelf(draftID: String, enabled: Bool) { testing = enabled ? [draftID] : [] }
+    var testingChanged: () -> Void = {}
+    func setDraftTestingInShelf(draftID: String, enabled: Bool) { testing = enabled ? [draftID] : []; testingChanged() }
     var isShelfOpen: Bool { true }
     func isToolVisible(_ id: String) -> Bool { true }
     var activePanelWindow: NSWindow? { nil }
@@ -367,7 +388,8 @@ final class SlopprBrainTests: BrainTestCase {
     func showFeedback(prefillTitle: String?, prefillDetails: String?, toolID: String?) {}
     func reloadDropInTools() { reload() }
     func updateMenuBarSummary() {}
+    var question = "", told = ""
     func confirmModal(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; return answer }
-    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; whileAsking(); return answer }
-    func alertModal(title: String, message: String) {}
+    func confirmModalKeepingShelfOpen(title: String, message: String, confirmTitle: String, cancelTitle: String) -> Bool { asked += 1; question = "\(title) \(message)"; whileAsking(); return answer }
+    func alertModal(title: String, message: String) { told = "\(title) \(message)" }
 }

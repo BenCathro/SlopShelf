@@ -1,0 +1,70 @@
+import ShelfCore
+import ShelfUI
+import SlopperTool
+import SwiftUI
+import XCTest
+@testable import ShelfBrains
+
+/// Sloppr and its drafts sit after the user's tools, with a line between.
+@MainActor
+final class WorkshopTests: XCTestCase {
+    private var saved: [String: Any?] = [:]
+    override func setUp() async throws {
+        for key in ["shelf.pinnedTools", "shelf.knownTools", "shelf.disabledTools", "shelf.lastSelectedToolID"] {
+            saved[key] = UserDefaults.standard.object(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+    override func tearDown() async throws { saved.forEach { UserDefaults.standard.set($1, forKey: $0) } }
+
+    private func tool(_ id: String, _ name: String, _ symbol: String, draft: Bool = false) -> ShelfTool {
+        BrainTool(manifest: ShelfToolManifest(id: id, name: name, tagline: "", symbol: symbol, isDevelopment: draft),
+                  source: .program(URL(fileURLWithPath: "/usr/bin/true"), args: []), dataFolder: URL(fileURLWithPath: NSTemporaryDirectory()))
+    }
+    private func model(_ tools: [ShelfTool]) -> ShelfModel {
+        let m = ShelfModel()
+        m.setTools(tools, host: StandInShelf())
+        m.setEnabled("slopper", enabled: true)
+        return m
+    }
+
+    func testSlopprAndDraftsStayRightOfTheLine() {
+        let m = model([tool("dev.a", "Cookr", "frying.pan.fill", draft: true), tool("slopper", "Sloppr", "wand.and.stars"), tool("one", "One", "star"), tool("two", "Two", "timer")])
+        XCTAssertEqual(m.pinnedEnabledTools.map(\.id), ["one", "two", "slopper", "dev.a"])
+        XCTAssertEqual(m.firstWorkshopToolID, "slopper")
+        m.moveEnabledTool(fromID: "slopper", toID: "one")
+        m.moveEnabledTool(id: "slopper", by: -1)
+        m.moveEnabledTool(id: "two", by: 1)
+        XCTAssertEqual(m.pinnedEnabledTools.map(\.id), ["one", "two", "slopper", "dev.a"], "Nothing crosses the line by dragging")
+        m.moveEnabledTool(fromID: "two", toID: "one")
+        XCTAssertEqual(m.pinnedEnabledTools.map(\.id), ["two", "one", "slopper", "dev.a"])
+        m.setEnabled("slopper", enabled: false)
+        XCTAssertEqual(m.firstWorkshopToolID, "dev.a")
+        XCTAssertNil(model([tool("slopper", "Sloppr", "wand.and.stars")]).firstWorkshopToolID, "No line with nothing to its left")
+    }
+
+    /// Set BRAIN_SNAPSHOTS to a folder to save pictures of the top of the shelf.
+    func testSnapshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BRAIN_SNAPSHOTS"] else { throw XCTSkip("Set BRAIN_SNAPSHOTS to run") }
+        _ = NSApplication.shared
+        let sloppr = BrainTool(manifest: SlopprBrain.manifest, source: .program(URL(fileURLWithPath: "/usr/bin/true"), args: []), dataFolder: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let m = model([tool("one", "Playr", "music.note"), tool("two", "Droppr", "tray.fill"), tool("three", "Timr", "timer"), sloppr, tool("dev.a", "Cookr", "frying.pan.fill", draft: true)])
+        for (name, selected, open) in [("tool", "one", false), ("sloppr", "slopper", false), ("draft", "dev.a", false), ("picker", "slopper", true)] {
+            m.selectTool(id: selected)
+            m.toolPickerOpen = open
+            let state = PanelState(hasNotch: false, notchSize: .zero)
+            state.isOpen = true; state.expanded = true; state.showContent = true; state.bodyHeight = 150
+            let view = NSHostingView(rootView: ShelfShellView(model: m, state: state, controller: nil, dropInManager: DropInToolManager(), updater: AppUpdater(), onToggleLogin: {}, onShowLog: {}, onOpenToolsFolder: {})
+                .environment(\.colorScheme, .dark).background(Color.black))
+            view.frame = NSRect(x: 0, y: 0, width: 520, height: 260)
+            let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            try await Task.sleep(nanoseconds: 600_000_000)
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "\(path)/dots-\(name).png"))
+            window.close()
+        }
+    }
+}
