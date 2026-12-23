@@ -122,7 +122,8 @@ extension Cookr {
         guard await ask(.screenRecording, "Recording the screen") else { return }
         // Without a window of its own, a tool has to wake macOS's screen system first
         _ = CGMainDisplayID()
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { macSaidNo = .screenRecording; return }
+        // Only check: asking would show a macOS pop-up as well as the shelf's own card, which opens the right setting
+        guard CGPreflightScreenCaptureAccess() else { macSaidNo = .screenRecording; return }
         filming = true
         holdOpen(true)
         defer { filming = false; holdOpen(false) }

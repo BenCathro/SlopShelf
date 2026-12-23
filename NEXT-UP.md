@@ -19,8 +19,8 @@
 - [ ] Build **VidSend** native tool (planned next in `README.md`).
 
 ## Recently Done (Rolling — keep last 5)
+- [x] **One Screen Recording prompt** (not released): Grant opens only System Settings, with no macOS pop-up. Cookr too.
 - [x] **v1.4.0:** Every tool runs as its own program, Sloppr hands ideas to your coding agent and keeps drafts beside the shelf, and 13 bug fixes.
 - [x] **Update notices & links:** One gold update notice and dot for Slop Shelf and every tool, update buttons only in Settings, release page links, and a link to each sent GitHub issue.
 - [x] **v1.3.5:** Releases signed with a private "Slop Shelf" certificate; no email address or home folder path in downloads.
 - [x] **v1.3.4 Deletr shared folders:** Stopped listing unrelated apps' files from shared folders like SentryCrash; main Select All ticks only the app's own files.
-- [x] **v1.3.4 Deletr safe delete:** Failed Bin moves never become permanent deletes; permanent items labelled before the click; cancelling the admin prompt is explained properly for delete and restore.

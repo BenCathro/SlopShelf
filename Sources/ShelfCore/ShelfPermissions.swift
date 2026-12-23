@@ -100,7 +100,7 @@ public enum ShelfPermissionKind: String, CaseIterable, Identifiable, Codable, Se
         case .automation:
             return "In System Settings → Privacy & Security → Automation, expand \"\(app)\" and allow the target app (macOS grants permissions to \(app) as a whole\(toolSuffix))."
         case .screenRecording:
-            return "In System Settings → Privacy & Security → Screen & System Audio Recording, turn on \"\(app)\" (macOS grants permissions to \(app) as a whole\(toolSuffix)). You may need to relaunch \(app) once enabled."
+            return "In System Settings → Privacy & Security → Screen & System Audio Recording, turn on \"\(app)\" (macOS grants permissions to \(app) as a whole\(toolSuffix)). If it isn't listed yet, click + at the bottom and select SlopShelf.app. You may need to relaunch \(app) once enabled."
         case .microphone:
             return "In System Settings → Privacy & Security → Microphone, turn on \"\(app)\" (macOS grants permissions to \(app) as a whole\(toolSuffix))."
         }
@@ -295,8 +295,9 @@ public enum ShelfPermissions {
         NSWorkspace.shared.open(kind.settingsURL)
     }
 
-    /// Triggers macOS's native consent prompt when applicable (Microphone if not yet determined, Screen Recording registration).
+    /// Triggers macOS's native consent prompt when it can grant the permission itself (Microphone if not yet determined).
     /// Returns true if a native prompt was presented directly (no need to jump straight to System Settings).
+    /// Screen Recording is left out: its prompt can't grant anything, it only offers to open the same Settings panel.
     @MainActor
     public static func requestDirectPromptIfAvailable(for kind: ShelfPermissionKind, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
         switch kind {
@@ -309,11 +310,6 @@ public enum ShelfPermissions {
                     }
                 }
                 return true
-            }
-            return false
-        case .screenRecording:
-            if !CGPreflightScreenCaptureAccess() {
-                CGRequestScreenCaptureAccess()
             }
             return false
         default:
