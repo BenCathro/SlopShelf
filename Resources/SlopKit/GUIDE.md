@@ -11,6 +11,20 @@ tool matches the shelf and a crash never affects anything else. You never draw, 
 Slop Shelf rebuilds the tool about a second after you save. If your change doesn't compile, it keeps showing the last
 version that worked.
 
+## A finished tool to copy from
+
+`Example` holds Cookr, a small game. Its code is labelled so you can find the part you need:
+
+| You need | Look at |
+|---|---|
+| Remembering things, drawing the screen, settings, the menu bar | `Example/Tool.swift` A to C |
+| Working while the shelf is closed, with a badge and notifications | `Example/Tool.swift` D |
+| Dropping things in, dragging a file out, sharing | `Example/Tool.swift` E and F |
+| Asking before something is lost | `Example/Tool.swift` G |
+| The microphone, filming the shelf, controlling another app, the user's folders | `Example/Extras.swift` |
+
+Copy only what this tool needs. Most tools need no permissions at all.
+
 ## Example
 
 ```swift
@@ -72,6 +86,32 @@ You can call: `badge = SlopBadge(kind: "live", text: "3:20")` (kinds: live, reco
 
 Set `busy = true` while work must continue with the shelf closed, such as a running timer. Otherwise the brain is stopped
 after a minute to save memory and started again when needed. `@Saved` values survive that; `@Live` values don't.
+
+## Permissions
+
+Every tool starts without access to private things, even when Slop Shelf itself has it. Ask for one like this:
+
+1. List it in `tool.json`. The user sees the reason, so say plainly what it's for:
+   `"permissions": [{ "kind": "microphone", "reason": "Records your voice notes." }]`
+2. Call `await allow(.microphone)` from the button that needs it, just before using it. The user is asked once. If it's `false`,
+   say what won't work and carry on; they can change it in the tool's settings.
+3. macOS may then ask about Slop Shelf too. If macOS says no, show `Permission(.microphone, why: "…", onRetry: { }, onDismiss: { })`,
+   which opens the right part of System Settings.
+
+| Kind | Lets the tool |
+|---|---|
+| `microphone` | Listen |
+| `screenRecording` | Record or take pictures of the screen, and record the Mac's sound |
+| `automation` | Control other apps with AppleScript |
+| `filesAndFolders` | Use Desktop, Documents, Downloads, iCloud Drive and other disks |
+
+- **Usually you don't need `filesAndFolders`.** Files the user drops on the tool, or picks with `chooseFiles()` or `chooseFolder()`, always work
+  and still do after a restart. The tool's own `folder` always works too.
+- **Not available:** the camera, Full Disk Access, managing other apps, and other apps' private data such as Mail, Messages, Safari, Calendar
+  and Photos. If a request needs one, say so before building anything. Ask the user to drop in or pick the file instead where that would do.
+- **Not set up yet:** Accessibility (controlling the pointer or keyboard), speech recognition, location, Bluetooth, contacts and reminders.
+  Slop Shelf hasn't got the wording macOS requires for these, and using some without it closes the tool. Don't use them.
+- Never try to get round a refusal.
 
 ## Rules
 

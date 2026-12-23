@@ -910,6 +910,15 @@ public enum SlopperEngine {
 
     @MainActor
     private static func openApp(_ appURL: URL, folderURL: URL?) {
+        #if DEBUG
+        // Opening a stand-in for real made macOS warn that it was damaged when a test tidied up first
+        if let testAgents {
+            let note = URL(fileURLWithPath: testAgents).deletingLastPathComponent().appendingPathComponent("opened")
+            let before = (try? String(contentsOf: note, encoding: .utf8)) ?? ""
+            try? (before + "\(appURL.lastPathComponent)\n").write(to: note, atomically: true, encoding: .utf8)
+            return
+        }
+        #endif
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
         if let folderURL {

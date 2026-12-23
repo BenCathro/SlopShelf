@@ -38,10 +38,8 @@ final class SlopprBrainTests: BrainTestCase {
         let agents = data.appendingPathComponent("Agents")
         for folder in [agents, bin, installed] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         if agent {
-            let app = agents.appendingPathComponent("Codex.app/Contents/MacOS")
-            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
-            try "#!/bin/sh\necho opened >> '\(data.path)/opened'\n".write(to: app.appendingPathComponent("run"), atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: app.appendingPathComponent("run").path)
+            // Only ever looked for: Sloppr notes that it would have opened it
+            try FileManager.default.createDirectory(at: agents.appendingPathComponent("Codex.app/Contents"), withIntermediateDirectories: true)
             let info = ["CFBundleIdentifier": "local.slopshelf.test-agent.\(UUID().uuidString)", "CFBundleExecutable": "run", "CFBundlePackageType": "APPL", "LSUIElement": "1"]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: agents.appendingPathComponent("Codex.app/Contents/Info.plist"))
         }
@@ -68,6 +66,33 @@ final class SlopprBrainTests: BrainTestCase {
         try press(tool, "Hand Over")
         try await until("draft") { button(tool, "Keep") != nil }
         return drafts.appendingPathComponent(try XCTUnwrap(names(drafts).first))
+    }
+
+    func testTheExampleCanBeTriedThenKept() async throws {
+        let tool = try await make()
+        try press(tool, "Try the Example")
+        try await until("preview", seconds: 60) { self.screen(self.tools.first { $0.id == "draft-cookr" } ?? tool.previews?.current).contains("Pick up to four") }
+        XCTAssertNil(button(tool, "Open Codex"))
+        XCTAssertEqual(names(drafts), ["cookr"])
+        try press(tool, "Keep")
+        try await until("asked about its permissions") { shelf.asked == 1 }
+        XCTAssertEqual(names(installed), [])
+        try await until("ready again") { ready(tool, "Keep") }
+        shelf.answer = true
+        try press(tool, "Keep")
+        try await until("kept") { names(installed) == ["cookr"] }
+        XCTAssertEqual(DropInToolFiles.manifest(in: installed.appendingPathComponent("cookr"))?.permissions?.count, 4)
+    }
+
+    func testProjectsGetTheExampleButKeptToolsDoNot() async throws {
+        let tool = try await make()
+        let folder = try await startDraft(tool, "Water my plants \(UUID().uuidString.prefix(5))")
+        XCTAssertTrue(names(folder.appendingPathComponent("Example")).contains("Extras.swift"))
+        try code("Plants").write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
+        try press(tool, "Keep")
+        try await until("kept") { !names(installed).isEmpty }
+        XCTAssertEqual(names(installed.appendingPathComponent(folder.lastPathComponent)), ["Tool.swift", "tool.json"])
+        XCTAssertEqual(shelf.asked, 0, "Nothing to warn about")
     }
 
     func testRequestIsHandedOverThenKeptChangedAndUndone() async throws {

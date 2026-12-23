@@ -44,6 +44,7 @@ final class ToolPermissionTests: BrainTestCase {
                     Button("Ask \\(p.rawValue)") { Task { self.said = "\\(p.rawValue) \\(await self.allow(p))" } }
                 }
                 Button("Service") { self.said = "service \\(self.service())" }
+                Button("Helper") { let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sleep"); p.arguments = ["20"]; try! p.run(); self.said = "helper \\(p.processIdentifier)" }
                 Button("Forge") { self.said = "forged \\(self.forge())" }
             }
             func dropped(files: [String]) { said = files.map(probe).joined() }
@@ -83,10 +84,10 @@ final class ToolPermissionTests: BrainTestCase {
         try press(tool, "Forge")
         try await until("cleared", seconds: 5) { shows(tool, "forged") }
     }
-    private func blocked(_ tool: BrainTool, _ what: String) throws -> Bool {
+    private func blocked(_ tool: BrainTool, _ what: String, _ pid: Int32? = nil) throws -> Bool {
         typealias Check = @convention(c) (Int32, UnsafePointer<CChar>, Int32) -> Int32
         let check = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check")), to: Check.self)
-        return check(try XCTUnwrap(tool.brainPID), what, 0) == 1
+        return check(try pid ?? XCTUnwrap(tool.brainPID), what, 0) == 1
     }
 
     func testStartsWithEverythingBlocked() async throws {
@@ -112,6 +113,12 @@ final class ToolPermissionTests: BrainTestCase {
             XCTAssertFalse(try blocked(tool, check))
         }
         let pid = tool.brainPID
+        // osascript and other helpers run with the tool's access, no more and no less
+        try press(tool, "Helper")
+        try await until("helper") { shows(tool, "helper ") }
+        let helper = try XCTUnwrap(texts(tool.main).first { $0.hasPrefix("helper ") }.flatMap { Int32($0.dropFirst(7)) })
+        XCTAssertFalse(try blocked(tool, "appleevent-send", helper))
+        XCTAssertTrue(try blocked(tool, "device-camera", helper))
         try press(tool, "Service")
         try await until("still blocked") { shows(tool, "service false") }
         try press(tool, "Ask screenRecording")

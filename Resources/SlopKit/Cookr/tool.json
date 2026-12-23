@@ -1,0 +1,10 @@
+{
+  "id": "cookr", "name": "Cookr", "version": "1.0.0", "tagline": "Cook slop for a fussy customer",
+  "symbol": "frying.pan.fill", "accent": "orange", "personal": true, "kind": "swift", "entrypoint": "Tool.swift",
+  "permissions": [
+    { "kind": "microphone", "reason": "Blow on the pot to stop it boiling over." },
+    { "kind": "screenRecording", "reason": "Films a good dish being served, showing only Slop Shelf." },
+    { "kind": "automation", "reason": "Plays and pauses kitchen music in the Music app." },
+    { "kind": "filesAndFolders", "reason": "Turns the names of files in Downloads into mystery ingredients." }
+  ]
+}

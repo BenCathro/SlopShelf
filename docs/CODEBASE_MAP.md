@@ -31,6 +31,7 @@
 | `Sources/Tools/AppCleanse/DeletrBrain.swift` | Deletr as a brain: `AppCleanseTool`'s logic with a new screen |
 | `Sources/Tools/AppCleanse/CleanseJournal.swift` | Notes a removal while it runs, so one that is cut short can still be recovered. Used by both versions of Deletr |
 | `Resources/SlopKit/GUIDE.md` | The guide given to coding agents |
+| `Resources/SlopKit/Cookr/` | The example tool: a small game with labelled code, copied beside the guide in every new project. Sloppr's **Try the Example** opens it. Tests: `CookrTests` |
 | `AppUpdater.swift` | ~155 | `AppReleaseInfo`, `AppUpdater` (GitHub Releases checker + self-updater) |
 | `FeedbackReporter.swift` | ~150 | `FeedbackCategory`, `FeedbackSubmissionResult`, `FeedbackReporter` (submits redacted diagnostics to Cloudflare feedback worker) |
 | `ShelfLogger.swift` | ~85 | `ShelfLogger` (rotating file logger + home-directory redaction) |

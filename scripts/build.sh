@@ -35,8 +35,9 @@ fi
 # What personal Swift tools are compiled with on the user's Mac, and the guide their coding agent reads
 KIT="$APP/Contents/Resources/SlopKit"
 cp Sources/SlopWire/*.swift Sources/SlopKit/*.swift Resources/SlopKit/GUIDE.md "$KIT/"
+cp -R Resources/SlopKit/Cookr "$KIT/"
 # Compiled the way the app does it, because a missing or broken file here would only show up on someone's Mac
-xcrun swiftc -swift-version 5 -typecheck -parse-as-library -target arm64-apple-macosx13.0 "$KIT"/*.swift trial/timr/Tool.swift
+xcrun swiftc -swift-version 5 -o "$TMP/cookr" -parse-as-library -target arm64-apple-macosx13.0 "$KIT"/*.swift "$KIT"/Cookr/*.swift
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

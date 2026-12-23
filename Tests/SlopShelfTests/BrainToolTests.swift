@@ -95,19 +95,6 @@ final class BrainToolTests: BrainTestCase {
         XCTAssertNotNil(tool.brainPID, "A running timer must not be put to sleep")
     }
 
-    func testDroppedFilesAppearAndClearAfterDragging() async throws {
-        let tool = make("droppr-mini")
-        tool.didEnable()
-        try await until("first screen") { tool.main != nil }
-        XCTAssertEqual(tool.canHandle(.files([data])), .preferred(label: "Drop file in droppr-mini"))
-        let files = ["/System/Library/CoreServices/Finder.app", "/System/Library/CoreServices/Dock.app"]
-        XCTAssertTrue(tool.handle(.files(files.map { URL(fileURLWithPath: $0) })))
-        try await until("tiles") { button(tool, "Drag All (2)") != nil }
-        XCTAssertEqual(button(tool, "Drag All (2)")?.files, files)
-        tool.dragEnded(try XCTUnwrap(find(tool) { $0.kind == "tile" }).id, accepted: true)
-        try await until("one left") { button(tool, "Drag 1 item")?.files == [files[1]] }
-    }
-
     func testSpeedAndMemory() async throws {
         let tool = make("timr")
         tool.didEnable()
@@ -141,15 +128,12 @@ final class BrainToolTests: BrainTestCase {
     /// Set BRAIN_SNAPSHOTS to a folder to save pictures of the trial tools.
     func testSnapshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRAIN_SNAPSHOTS"] else { throw XCTSkip("Set BRAIN_SNAPSHOTS to run") }
-        let timr = make("timr"), droppr = make("droppr-mini")
-        timr.didEnable(); droppr.didEnable()
-        try await until("screens") { timr.main != nil && droppr.main != nil }
-        try await snapshot(droppr, "\(path)/droppr-empty.png")
-        _ = droppr.handle(.files(["Finder", "Dock", "Siri"].map { URL(fileURLWithPath: "/System/Library/CoreServices/\($0).app") }))
+        let timr = make("timr")
+        timr.didEnable()
+        try await until("screens") { timr.main != nil }
         try press(timr, "Start"); try press(timr, "Trial checks")
-        try await until("updated") { button(droppr, "Drag All (3)") != nil && button(timr, "Crash") != nil }
+        try await until("updated") { button(timr, "Crash") != nil }
         try await snapshot(timr, "\(path)/timr.png")
-        try await snapshot(droppr, "\(path)/droppr.png")
 
         // Playr's own screen code, with a made-up track, so no music or sign-in is needed
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -180,6 +164,25 @@ final class BrainToolTests: BrainTestCase {
     func testStoppingABrainStopsItsHelpers() async throws {
         try await checkHelpersStop(gently: false)
         try await checkHelpersStop(gently: true)
+    }
+
+    /// A build was once filed under the code it started with, even if the compiler had read a newer save.
+    func testSavingWhileCompilingNeverMixesUpVersions() async throws {
+        let folder = data.appendingPathComponent("race"), id = "test-race-\(UUID().uuidString.prefix(6))"
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func save(_ text: String) throws { try "@main final class T: SlopTool { var body: [UI] { Text(\"\(text) \(id)\") } }".write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8) }
+        try save("one")
+        let first = Task { try await BrainBuilder.build(id: id, name: "Race", folder: folder) }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try save("two")
+        let built = try await first.value
+        let again = try await BrainBuilder.build(id: id, name: "Race", folder: folder)
+        XCTAssertEqual(built, again, "Finishes with the code as it is now")
+        try save("one")
+        let undone = try await BrainBuilder.build(id: id, name: "Race", folder: folder)
+        XCTAssertNotEqual(undone, built)
+        XCTAssertNotNil(try Data(contentsOf: undone).range(of: Data("one \(id)".utf8)))
+        try? FileManager.default.removeItem(at: undone.deletingLastPathComponent().deletingLastPathComponent())
     }
 
     /// Restarting while it is still compiling used to leave the tool never starting.

@@ -29,12 +29,15 @@ public enum BrainBuilder {
     #endif
 
     /// What a coding agent needs to know to write a tool.
-    public static var guide: String? {
-        var places = [Bundle.main.resourceURL?.appendingPathComponent("SlopKit/GUIDE.md")]
+    public static var guide: String? { resource("GUIDE.md").flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
+    /// Cookr, a small game that shows how the parts of a tool are used.
+    public static var example: URL? { resource("Cookr") }
+    private static func resource(_ name: String) -> URL? {
+        var places = [Bundle.main.resourceURL?.appendingPathComponent("SlopKit/\(name)")]
         #if DEBUG
-        places.append(repository.appendingPathComponent("Resources/SlopKit/GUIDE.md"))
+        places.append(repository.appendingPathComponent("Resources/SlopKit/\(name)"))
         #endif
-        return places.compactMap { $0 }.lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
+        return places.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// What Activity Monitor shows, such as “Timr (Slop Shelf)”. macOS keeps at most 31 bytes of it.
@@ -52,9 +55,12 @@ public enum BrainBuilder {
         guard !own.isEmpty else { throw ShelfError("There's no Swift file in this tool's folder yet.") }
         let kit = kitFiles
         guard !kit.isEmpty else { throw ShelfError("This copy of Slop Shelf is missing the files it builds tools with. Download it again.") }
-        var hash = SHA256()
-        for file in kit + own { hash.update(data: try Data(contentsOf: file)); hash.update(data: Data([0])) }
-        let digest = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+        func currentDigest() throws -> String {
+            var hash = SHA256()
+            for file in kit + own { hash.update(data: try Data(contentsOf: file)); hash.update(data: Data([0])) }
+            return hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+        let digest = try currentDigest()
 
         let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(ShelfConfig.isTrial ? "SlopShelf Trial" : "SlopShelf", isDirectory: true)
@@ -81,6 +87,11 @@ public enum BrainBuilder {
             throw CancellationError()
         } catch {
             throw ShelfError(errors.summary(folder: folder) ?? error.localizedDescription)
+        }
+        // Saved again while compiling, so this may hold newer code than its name says
+        guard (try? currentDigest()) == digest else {
+            try Task.checkCancellation()
+            return try await build(id: id, name: name, folder: folder)
         }
         // One step, so another copy building the same tool never finds it missing
         guard rename(temporary.path, output.path) == 0 else { throw ShelfError("Couldn't save the finished tool: \(String(cString: strerror(errno)))") }

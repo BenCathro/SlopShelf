@@ -84,6 +84,9 @@ public final class SlopprBrain: SlopTool {
                 self.row(p.name, symbol: p.isNew ? "hammer.fill" : "slider.horizontal.3", button: "Open") { self.select(p) }
             }
         }
+        if mine.isEmpty, projects.isEmpty, BrainBuilder.example != nil {
+            row("See what a tool can do", symbol: "frying.pan.fill", button: "Try the Example") { self.tryExample() }.key("example")
+        }
         let settled = mine.filter { t in !projects.contains { $0.id == t.id } }
         if !settled.isEmpty {
             heading("Your tools")
@@ -120,12 +123,15 @@ public final class SlopprBrain: SlopTool {
             ToolPreview(id: p.id, name: p.name, folder: folder(of: p).path, isDraft: p.isNew).key("preview")
         }
         Divider()
-        Text("Carry on the chat in \(agent?.kind.displayName ?? "your agent"). The tool updates each time it saves.").style(.caption)
+        let example = isUntouchedExample(p)
+        Text(example ? "This is only an example. Keep it to use it on your shelf." : "Carry on the chat in \(agent?.kind.displayName ?? "your agent"). The tool updates each time it saves.").style(.caption)
         Row {
-            if let agent {
-                Button("Open \(agent.kind.displayName)", symbol: "arrow.up.right") { SlopperEngine.openDesktopAgent(agent, folderURL: self.folder(of: p)) }
+            if !example {
+                if let agent {
+                    Button("Open \(agent.kind.displayName)", symbol: "arrow.up.right") { SlopperEngine.openDesktopAgent(agent, folderURL: self.folder(of: p)) }
+                }
+                IconButton("doc.on.doc", "Copy the request, for a new chat") { self.copyRequest(p) }
             }
-            IconButton("doc.on.doc", "Copy the request, for a new chat") { self.copyRequest(p) }
             Spacer()
             Button(p.isNew ? "Discard" : "Undo Changes") { self.discard(p) }.disabled(working)
             Button("Keep", symbol: "checkmark") { self.keep(p) }.tint(.purple).disabled(working)
@@ -166,6 +172,7 @@ public final class SlopprBrain: SlopTool {
             IconButton("arrow.clockwise", "Look for agents again") { self.refresh() }
         }
         SettingRow("Setup Guides") { guideButtons }
+        SettingRow("Example Tool") { Button("Try the Example") { self.tryExample(); self.showTool() } }
         SettingRow("Drafts Folder") { IconButton("folder", "Show the drafts folder") { self.open(self.drafts.path) } }
     }
 
@@ -271,6 +278,29 @@ public final class SlopprBrain: SlopTool {
             accent: .purple, personal: true, kind: "swift", entrypoint: "Tool.swift"
         ), in: folder)
         return Project(id: id, name: name)
+    }
+
+    // MARK: The example
+
+    private static let exampleID = "cookr"
+    /// Nobody has asked an agent to change it.
+    private func isUntouchedExample(_ p: Project) -> Bool {
+        p.id == Self.exampleID && p.isNew && !FileManager.default.fileExists(atPath: folder(of: p).appendingPathComponent("BRIEF.md").path)
+    }
+    /// A draft like any other, so it can be tried here, then kept or discarded.
+    private func tryExample() {
+        refresh()
+        if let p = projects.first(where: { $0.id == Self.exampleID }) { return select(p) }
+        if mine.contains(where: { $0.id == Self.exampleID }) { return toolsChanged(open: Self.exampleID) }
+        attempt {
+            guard let example = BrainBuilder.example else { throw ShelfError("The example is missing from this copy of Slop Shelf.") }
+            let fm = FileManager.default, folder = drafts.appendingPathComponent(Self.exampleID, isDirectory: true)
+            guard !fm.fileExists(atPath: folder.path) else { throw ShelfError("There's already a folder called cookr in your drafts.") }
+            try fm.createDirectory(at: drafts, withIntermediateDirectories: true)
+            try fm.copyItem(at: example, to: folder)
+            refresh()
+            select(projects.first { $0.id == Self.exampleID })
+        }
     }
 
     private func request(_ p: Project) -> String {
@@ -386,7 +416,7 @@ public final class SlopprBrain: SlopTool {
         guard !fm.fileExists(atPath: destination.path) else { throw ShelfError("You already have a tool called \(p.id).") }
         let staging = toolsRoot.appendingPathComponent(".new-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
-        try DropInToolHistory.copyToolContents(from: from, to: staging, skipping: [".DS_Store", ".git", "BRIEF.md", "GUIDE.md"])
+        try DropInToolHistory.copyToolContents(from: from, to: staging, skipping: [".DS_Store", ".git", "BRIEF.md", "GUIDE.md", "Example"])
         // The folder name decides the id, so an agent can't make this replace another tool
         try write(DropInManifest(
             id: p.id, name: m.name, version: m.version, tagline: m.tagline, details: m.details, symbol: m.symbol,
@@ -448,7 +478,7 @@ public final class SlopprBrain: SlopTool {
 
         You are \(isNew ? "building" : "changing") a personal tool for Slop Shelf, a Mac app whose small tools live behind the notch.
         Work only in this folder: `\(folder.path)`
-        Read `GUIDE.md` first. It covers everything a tool can use.
+        Read `GUIDE.md` first. It covers everything a tool can use. `Example` holds a finished tool that shows most of it working; it isn't part of this one, so don't edit it.
 
         ## \(isNew ? "The idea" : "What should change")
 
@@ -464,7 +494,7 @@ public final class SlopprBrain: SlopTool {
         4. Check that it compiles before saying it's ready:
 
         ```
-        cd '\(folder.path)' && xcrun swiftc -swift-version 5 -typecheck -parse-as-library -target arm64-apple-macosx13.0 \(kit) *.swift
+        cd '\(folder.path)' && xcrun swiftc -swift-version 5 -o "$TMPDIR/slop-check" -parse-as-library -target arm64-apple-macosx13.0 \(kit) *.swift
         ```
 
         5. The user can see the tool in Sloppr, and it updates each time you save. Give them a checklist in this chat: three to six short things to try,
@@ -474,6 +504,9 @@ public final class SlopprBrain: SlopTool {
         \(others.isEmpty ? "" : "\n## Tools they already have\n\n\(others)\n")
         """.write(to: folder.appendingPathComponent("BRIEF.md"), atomically: true, encoding: .utf8)
         if let guide = BrainBuilder.guide { try guide.write(to: folder.appendingPathComponent("GUIDE.md"), atomically: true, encoding: .utf8) }
+        let copy = folder.appendingPathComponent("Example")
+        // Only its Swift files directly in the project folder are compiled, so this never becomes part of the tool
+        if let example = BrainBuilder.example, !FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.copyItem(at: example, to: copy) }
     }
 
     /// Web and script tools keep the brief they were made with.
