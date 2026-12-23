@@ -189,6 +189,10 @@ final class SlopRuntime {
             }
             // The shelf has gone, so there is nobody left to work for
             DispatchQueue.main.async { MainActor.assumeIsolated { SlopRuntime.shared.finish() } }
+            // Reached only if the tool is stuck
+            sleep(3)
+            if getsid(0) == getpid() { SlopSession.stopMembers(of: getpid(), grace: 0) }
+            _exit(1)
         }
     }
 
@@ -212,6 +216,8 @@ final class SlopRuntime {
     private func finish() {
         tool?.stopping()
         flushSaved()
+        // The shelf does this too, unless it was the one that crashed
+        if getsid(0) == getpid() { SlopSession.stopMembers(of: getpid(), grace: 0.5) }
         exit(0)
     }
 

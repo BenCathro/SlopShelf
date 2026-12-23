@@ -253,14 +253,97 @@ final class BrainToolTests: XCTestCase {
         let marker = "97\(Int.random(in: 1000...9999))"
         let p = try LineProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "trap '' TERM; sleep \(marker) & echo ready; wait; sleep \(marker)"], maxLine: 1000,
                                 onLine: { _ in }, onError: { _ in }, onExit: { _ in })
-        func helpers() async -> Bool { (try? await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/pgrep"), ["-f", "sleep \(marker)"], logCategory: "Test")) != nil }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let before = await helpers()
-        XCTAssertTrue(before)
+        try await until("helper", seconds: 3) { helperRunning(marker) }
         if gently { p.stop(grace: 0.2) } else { p.killNow() }
-        try await Task.sleep(nanoseconds: 600_000_000)
-        let after = await helpers()
-        XCTAssertFalse(after)
+        try await until("helper gone", seconds: 1) { !helperRunning(marker) }
+    }
+
+    private func helperRunning(_ marker: String) -> Bool { !pids("sleep \(marker)").isEmpty }
+    private func pids(_ command: String) -> [Int32] {
+        var all = [Int32](repeating: 0, count: 8192)
+        let n = proc_listallpids(&all, Int32(all.count * 4))
+        return all.prefix(Int(n)).filter { pid in
+            var size = 4096, bytes = [CChar](repeating: 0, count: 4096), mib = [CTL_KERN, KERN_PROCARGS2, pid]
+            guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return false }
+            let words = bytes[4..<size].split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
+            return words.dropFirst().joined(separator: " ").contains(command)
+        }
+    }
+
+    /// A tool that starts a stubborn helper through `Process`, as real ones do, and a helper of that helper.
+    private func helpedFolder() throws -> URL {
+        let folder = data.appendingPathComponent("helped")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try """
+        import Foundation
+        @main final class T: SlopTool {
+            @Live var marker = ""
+            func dropped(text: String) {
+                marker = text
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/sh")
+                p.arguments = ["-c", "trap '' TERM; (trap '' TERM; sleep \\(text); sleep \\(text)) & sleep \\(text); sleep \\(text)"]
+                try! p.run()
+                busy = true
+            }
+            var body: [UI] {
+                Button("Crash") { fatalError() }
+                Button("Freeze") { while true { sleep(1) } }
+            }
+        }
+        """.write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
+        return folder
+    }
+
+    /// macOS hands a crashed program's helpers to another parent, so they used to carry on.
+    func testCrashStopsHelpers() async throws {
+        let folder = try helpedFolder()
+        _ = try await BrainBuilder.build(id: "test-helped", folder: folder)
+        @Sendable @MainActor func check(_ ending: String) async throws {
+            let marker = "98\(Int.random(in: 1000...9999))"
+            let tool = BrainTool(manifest: ShelfToolManifest(id: "test-helped", name: "Helped", tagline: "", symbol: "star"), source: .folder(folder), dataFolder: data.appendingPathComponent(ending))
+            tools.append(tool)
+            tool.didEnable()
+            try await until("ready") { tool.status == .running }
+            tool.opened(byHand: true)
+            _ = tool.handle(.text(marker))
+            try await until("helpers for \(ending)", seconds: 5) { pids("sleep \(marker)").count >= 2 }
+            let old = try XCTUnwrap(tool.brainPID)
+            switch ending {
+            case "killed": kill(old, SIGKILL)
+            case "disable": tool.didDisable()
+            case "quit": await ProcessRegistry.shared.terminateAll()
+            case "Freeze":
+                try press(tool, ending)
+                try await until("noticed", seconds: 8) { tool.status == .notResponding }
+                XCTAssertTrue(helperRunning(marker), "Still there until Restart")
+                tool.restart()
+            default: try press(tool, ending)
+            }
+            if ending == "quit" { XCTAssertFalse(helperRunning(marker), "Nothing may be left once Quit has finished") }
+            try await until("helpers gone after \(ending)", seconds: 3) { !helperRunning(marker) }
+            try await until("brain gone after \(ending)", seconds: 3) { kill(old, 0) != 0 }
+            tool.didDisable()
+        }
+        async let a: Void = check("Crash")
+        async let b: Void = check("killed")
+        async let c: Void = check("Freeze")
+        async let d: Void = check("disable")
+        _ = try await (a, b, c, d)
+        try await check("quit")
+    }
+
+    /// If the shelf is force-stopped, even a frozen brain must go, along with its helpers.
+    func testFrozenBrainGoesWhenTheShelfDoes() async throws {
+        let program = try await BrainBuilder.build(id: "test-helped", folder: try helpedFolder())
+        let marker = "96\(Int.random(in: 1000...9999))"
+        let p = try LineProcess(program, maxLine: 1000, onLine: { _ in }, onError: { _ in }, onExit: { _ in })
+        for line in [#"{"type":"hello","folder":"\#(data.path)"}"#, #"{"type":"drop","text":"\#(marker)"}"#] { p.write(Data(line.utf8)) }
+        try await until("helper", seconds: 5) { helperRunning(marker) }
+        p.write(Data(#"{"type":"event","id":"r/1","name":"tap","rev":1}"#.utf8))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        p.stop(grace: 60)   // The brain only sees its input close, as when the shelf dies
+        try await until("all gone", seconds: 6) { !helperRunning(marker) && !p.isRunning }
     }
 
     func testRemovingASwiftToolMovesItsFolder() throws {

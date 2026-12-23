@@ -1,4 +1,5 @@
 import Foundation
+import SlopWire
 
 /// Tracks live child processes and temporary directories so app quit leaves zero orphans or stray temp folders.
 public actor ProcessRegistry {
@@ -6,6 +7,7 @@ public actor ProcessRegistry {
 
     private var processes: [UUID: Process] = [:]
     private var tempDirs: [UUID: URL] = [:]
+    private var brains: [LineProcess] = []
 
     public func register(process: Process) -> UUID {
         let id = UUID()
@@ -17,8 +19,9 @@ public actor ProcessRegistry {
         processes.removeValue(forKey: processID)
     }
 
-    public func unregister(process: Process) {
-        for (id, p) in processes where p === process { processes.removeValue(forKey: id) }
+    fileprivate func register(brain: LineProcess) {
+        brains.removeAll { !$0.isRunning }
+        brains.append(brain)
     }
 
     public func register(tempDir: URL) -> UUID {
@@ -33,6 +36,10 @@ public actor ProcessRegistry {
 
     /// Synchronously-triggerable best-effort termination for app shutdown.
     public func terminateAll() {
+        // Brains tidy up after themselves when asked, so they get a little longer
+        let asked = Date(), running = brains
+        brains.removeAll()
+        running.forEach { $0.stop(grace: 1.2) }
         let active = Array(processes.values)
         processes.removeAll()
         for p in active where p.isRunning {
@@ -45,6 +52,9 @@ public actor ProcessRegistry {
         }
         for p in active where p.isRunning {
             kill(p.processIdentifier, SIGKILL)
+        }
+        while running.contains(where: \.isRunning), Date().timeIntervalSince(asked) < 2 {
+            Thread.sleep(forTimeInterval: 0.01)
         }
 
         let dirs = Array(tempDirs.values)
@@ -301,17 +311,19 @@ public actor LoginShellEnvironment {
 
 /// A long-running child that exchanges lines of text with the shelf (a tool's brain).
 /// Reading and writing happen off the main thread, so a slow or stuck child can never hold up the shelf.
+/// However the child ends, everything it started is stopped too.
 public final class LineProcess: @unchecked Sendable {
-    private let process = Process()
+    public let pid: Int32
     private let input = Pipe()
     private let writer = DispatchQueue(label: "shelf.lineprocess.write")
     private let lock = NSLock()
     private var queuedBytes = 0
+    private var insist = false
+    private var gone = false
     private let maxLine: Int
 
-    public var pid: Int32 { process.processIdentifier }
-
-    /// `onLine` and `onExit` are called on background threads. `onExit` receives true if the child crashed or failed.
+    /// `onLine` and `onExit` are called on background threads. `onExit` receives true if the child crashed or failed,
+    /// and comes after its last line and once its helpers have stopped.
     public init(
         _ executable: URL, _ args: [String] = [], env: [String: String] = [:], maxLine: Int,
         onLine: @escaping @Sendable (Data) -> Void,
@@ -319,26 +331,22 @@ public final class LineProcess: @unchecked Sendable {
         onExit: @escaping @Sendable (_ failed: Bool) -> Void
     ) throws {
         self.maxLine = maxLine
-        process.executableURL = executable
-        process.arguments = args
-        process.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
         let output = Pipe(), errors = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
         // Without this, writing to a child that has just crashed would kill the shelf too
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        try process.run()
+        pid = try Self.spawn(
+            executable, args, env: ProcessInfo.processInfo.environment.merging(env) { $1 },
+            files: [input.fileHandleForReading, output.fileHandleForWriting, errors.fileHandleForWriting].map(\.fileDescriptor)
+        )
         try? output.fileHandleForWriting.close()
         try? errors.fileHandleForWriting.close()
         try? input.fileHandleForReading.close()
 
-        let p = process
-        Task { _ = await ProcessRegistry.shared.register(process: p) }
         Thread.detachNewThread {
             ProcessRunner.readLines(errors.fileHandleForReading) { onError(String($0.prefix(500))) }
         }
-        Thread.detachNewThread { [maxLine] in
+        let allRead = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
             let fh = output.fileHandleForReading
             var buffer = Data()
             while true {
@@ -352,15 +360,32 @@ public final class LineProcess: @unchecked Sendable {
                 }
                 buffer = Data(buffer[start...])
                 if buffer.count > maxLine {
-                    kill(p.processIdentifier, SIGKILL)
+                    killNow()
                     break
                 }
             }
-            p.waitUntilExit()
-            onExit(p.terminationReason == .uncaughtSignal || p.terminationStatus != 0)
-            Task { await ProcessRegistry.shared.unregister(process: p) }
+            allRead.signal()
         }
+        Thread.detachNewThread { [self] in
+            // Notice the exit but don't collect it yet, so the number can't be reused while its helpers are found
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            lock.lock()
+            let grace = insist ? 0 : 0.5
+            lock.unlock()
+            SlopSession.stopMembers(of: pid, grace: grace)
+            _ = allRead.wait(timeout: .now() + 0.5)
+            var status: Int32 = 0
+            lock.lock()
+            while waitpid(pid, &status, 0) == -1, errno == EINTR {}
+            gone = true
+            lock.unlock()
+            onExit(status != 0)
+        }
+        Task { [self] in await ProcessRegistry.shared.register(brain: self) }
     }
+
+    public var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return !gone }
 
     public func write(_ line: Data) {
         lock.lock()
@@ -378,29 +403,39 @@ public final class LineProcess: @unchecked Sendable {
 
     /// Asks nicely (the child sees its input close), then insists.
     public func stop(grace: Double = 1) {
-        let p = process
-        // Found first: once the child has gone, its helpers can no longer be traced to it
-        let helpers = p.isRunning ? Self.descendants(of: p.processIdentifier) : []
-        helpers.forEach { kill($0, SIGTERM) }
         writer.async { [self] in try? input.fileHandleForWriting.close() }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
-            if p.isRunning { Self.killTree(p.processIdentifier) }
-            helpers.forEach { kill($0, SIGKILL) }
-        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) { [self] in killNow() }
     }
 
-    public func killNow() { if process.isRunning { Self.killTree(process.processIdentifier) } }
-
-    /// Also stops any helpers the child started, which would otherwise carry on without it.
-    private static func killTree(_ pid: Int32) {
-        let helpers = descendants(of: pid)
+    /// Its helpers are stopped as soon as it has gone.
+    public func killNow() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !gone else { return }
+        insist = true
         kill(pid, SIGKILL)
-        helpers.forEach { kill($0, SIGKILL) }
     }
 
-    private static func descendants(of pid: Int32) -> [Int32] {
-        var children = [Int32](repeating: 0, count: 256)
-        let n = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<Int32>.size))
-        return children.prefix(max(0, min(Int(n), children.count))).filter { $0 > 0 }.flatMap { [$0] + descendants(of: $0) }
+    /// Like `Process`, but the child leads its own session, which `Process` can't do.
+    private static func spawn(_ executable: URL, _ args: [String], env: [String: String], files: [Int32]) throws -> Int32 {
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        for (i, fd) in files.enumerated() { posix_spawn_file_actions_adddup2(&actions, fd, Int32(i)) }
+        var none = sigset_t(), all = sigset_t()
+        sigemptyset(&none)
+        sigfillset(&all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        var argv = ([executable.path] + args).map { strdup($0) } + [nil]
+        var envp = env.map { strdup("\($0)=\($1)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: Int32 = 0
+        let problem = posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp)
+        guard problem == 0 else { throw ShelfError("Couldn't start \(executable.lastPathComponent): \(String(cString: strerror(problem)))") }
+        return pid
     }
 }

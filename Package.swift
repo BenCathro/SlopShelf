@@ -20,6 +20,7 @@ let package = Package(
     targets: [
         .target(
             name: "ShelfCore",
+            dependencies: ["SlopWire"],
             path: "Sources/ShelfCore"
         ),
         .target(

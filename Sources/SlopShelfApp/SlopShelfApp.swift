@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
             await ProcessRegistry.shared.terminateAll()
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 1.0)
+        _ = sem.wait(timeout: .now() + 2.5)
         ShelfLogger.shared.flush()
     }
 

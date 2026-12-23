@@ -20,6 +20,11 @@
 - **[Shipped] Lazy `NSMenu` via `menuNeedsUpdate(_:)`:**
   - **[Rejected] Rebuilding `NSMenu` on CLI progress ticks:** Causes AppKit main-thread jitter and drops open menu interactions during downloads.
 
+- **[In-Test] Each brain leads its own Unix session, and the shelf stops everything in it however the brain ends:**
+  - *Why:* macOS gives a crashed program's helpers a new parent, so they could no longer be traced and kept running. The session label survives the crash. The brain's exit is only collected after the sweep, so its number can't be reused.
+  - **[Rejected] Following parents, process groups or a marker in the environment:** parents change on a crash, `Process` gives every child its own group, and macOS hides the environment of its own programs such as `/usr/bin/shortcuts`.
+  - If the shelf is force-stopped, the brain does the sweep itself, even when frozen.
+
 ## Deletr (File Safety)
 
 - **[Shipped] Permanent deletion needs explicit, per-item consent (`permanentDeletionConsent` in `AppCleanseEngine.remove`):**
