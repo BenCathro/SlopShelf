@@ -77,6 +77,7 @@
   - A brain isn't stopped while it has an unanswered question or work that would be lost.
   - Droppr, Shortcuttr, VidRippr and Deletr keep their existing logic and only describe their screen afresh (`ToolBrain`), so the everyday and trial versions can't drift apart.
   - Each brain leads its own session. After any exit the shelf finds and stops every helper still in that session.
+  - Playr's brain is a full app with the shelf's identity, so macOS can send it a quit or open request meant for the shelf. It passes these on.
   - **[Rejected] Loading personal tools into the shelf as plugins:** worked, but a faulty tool closed the whole shelf.
 - **[In-Test] Sloppr only hands over a brief and shows the tool being built:**
   - *Why:* The user found it was doing too much. The trial version drops the built-in chat, checklists, setup guides and Slop Store submission.

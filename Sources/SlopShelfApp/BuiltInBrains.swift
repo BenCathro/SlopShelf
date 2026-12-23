@@ -42,6 +42,7 @@ enum BuiltInBrain {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
             AppDelegate.installEditMenu()
+            ShelfEventForwarder.shared.install()
             PlayrBrain.startBrain()
             app.run()
         case DropZoneTool.toolManifest.id: DropprBrain.main()
@@ -51,6 +52,33 @@ enum BuiltInBrain {
         default: break
         }
         exit(2)
+    }
+}
+
+/// macOS sees Playr's program as a second Slop Shelf, so "quit" and "open" requests meant for the shelf can arrive here. Pass them on.
+@MainActor private final class ShelfEventForwarder: NSObject {
+    static let shared = ShelfEventForwarder()
+
+    func install() {
+        // Afterwards, because launching puts in the standard handlers
+        NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for id in [kAEQuitApplication, kAEReopenApplication] {
+                    NSAppleEventManager.shared().setEventHandler(Self.shared, andSelector: #selector(Self.passOn(_:reply:)), forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(id))
+                }
+            }
+        }
+    }
+
+    @objc private func passOn(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        let shelf = getppid()
+        // The shelf has already gone, so there is nothing to pass it to
+        guard shelf > 1 else { exit(0) }
+        let copy = NSAppleEventDescriptor(eventClass: event.eventClass, eventID: event.eventID, targetDescriptor: NSAppleEventDescriptor(processIdentifier: shelf),
+                                          returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        do { try copy.sendEvent(options: [.noReply, .canInteract], timeout: 5) } catch {
+            shelfLog("Couldn't pass a request on to the shelf: \(error.localizedDescription)", category: "Brains")
+        }
     }
 }
 
