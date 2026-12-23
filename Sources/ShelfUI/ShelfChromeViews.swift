@@ -439,6 +439,7 @@ public struct ShelfShellView: View {
 
         return Group {
             if model.toolPickerOpen {
+                ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(pinned) { tool in
@@ -498,6 +499,7 @@ public struct ShelfShellView: View {
                                 .frame(minWidth: 52)
                                 .contentShape(Rectangle())
                             }
+                            .id(tool.id)
                             .buttonStyle(ShelfPressStyle())
                             .help(toolStripTooltip(for: tool))
                             .accessibilityLabel(toolStripTooltip(for: tool))
@@ -506,6 +508,9 @@ public struct ShelfShellView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 6)
                     .frame(minWidth: state.openWidth)
+                }
+                // Drafts are at the far end, which a full shelf pushes out of sight
+                .onAppear { scroll.scrollTo(model.selectedToolID, anchor: .center) }
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else {
@@ -849,11 +854,10 @@ private struct ToolNotificationDot: View {
                     .stroke(ShelfTheme.updateGold.opacity(0.85), lineWidth: 1)
                     .frame(width: 11, height: 11)
             }
-            // Sloppr is a diamond: neither one of your tools nor a draft
-            RoundedRectangle(cornerRadius: tool.isWorkshop ? 1.5 : size / 2, style: .continuous)
+            // Sloppr is the teardrop from its logo: neither one of your tools nor a draft
+            (tool.isWorkshop ? AnyShape(SlopprTeardropShape()) : AnyShape(Circle()))
                 .fill(dotColor)
-                .frame(width: size + (tool.isWorkshop ? 0.5 : 0), height: size + (tool.isWorkshop ? 0.5 : 0))
-                .rotationEffect(.degrees(tool.isWorkshop ? 45 : 0))
+                .frame(width: size + (tool.isWorkshop ? 4 : 0), height: size + (tool.isWorkshop ? 4 : 0))
                 .shadow(color: (hasNotification || (tool.isInWorkshop && isSelected)) ? dotColor.opacity(0.75) : .clear, radius: 3)
         }
         .animation(.easeInOut(duration: 0.2), value: tool.badge)

@@ -1,8 +1,13 @@
+import AppCleanseTool
+import DropZoneTool
 import ShelfCore
 import ShelfUI
+import ShortcutsPickerTool
 import SlopperTool
 import SwiftUI
+import VidRippaTool
 import XCTest
+import YTMusicTool
 @testable import ShelfBrains
 
 /// Sloppr and its drafts sit after the user's tools, with a line between.
@@ -47,9 +52,17 @@ final class WorkshopTests: XCTestCase {
     func testSnapshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRAIN_SNAPSHOTS"] else { throw XCTSkip("Set BRAIN_SNAPSHOTS to run") }
         _ = NSApplication.shared
-        let sloppr = BrainTool(manifest: SlopprBrain.manifest, source: .program(URL(fileURLWithPath: "/usr/bin/true"), args: []), dataFolder: URL(fileURLWithPath: NSTemporaryDirectory()))
-        let m = model([tool("one", "Playr", "music.note"), tool("two", "Droppr", "tray.fill"), tool("three", "Timr", "timer"), sloppr, tool("dev.a", "Cookr", "frying.pan.fill", draft: true)])
-        for (name, selected, open) in [("tool", "one", false), ("sloppr", "slopper", false), ("draft", "dev.a", false), ("picker", "slopper", true)] {
+        // The app's own names and logos
+        func own(_ manifest: ShelfToolManifest, icon: ((CGFloat) -> AnyView)? = nil) -> BrainTool {
+            BrainTool(manifest: manifest, source: .program(URL(fileURLWithPath: "/usr/bin/true"), args: []), dataFolder: URL(fileURLWithPath: NSTemporaryDirectory()), icon: icon)
+        }
+        let m = model([
+            own(VidRippaTool.toolManifest) { AnyView(VidRipprIconView(size: $0)) }, own(DropZoneTool.toolManifest) { AnyView(DropprIconView(size: $0)) },
+            own(ShortcutsPickerTool.toolManifest), own(YTMusicTool.toolManifest), own(AppCleanseTool.toolManifest) { AnyView(DeletrIconView(size: $0)) },
+            own(SlopprBrain.manifest) { AnyView(SlopprIconView(size: $0)) }, tool("dev.a", "Cookr", "frying.pan.fill", draft: true),
+        ])
+        m.allTools.forEach { m.setEnabled($0.id, enabled: true) }
+        for (name, selected, open) in [("tool", "dropzone", false), ("sloppr", "slopper", false), ("draft", "dev.a", false), ("picker", "slopper", true), ("picker-draft", "dev.a", true), ("picker-left", "dropzone", true)] {
             m.selectTool(id: selected)
             m.toolPickerOpen = open
             let state = PanelState(hasNotch: false, notchSize: .zero)

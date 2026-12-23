@@ -250,6 +250,14 @@ public struct SlopprIconView: View {
     }
 }
 
+/// The outline of Sloppr's logo, for places too small to show the `+`.
+public struct SlopprTeardropShape: Shape {
+    public init() {}
+    public func path(in rect: CGRect) -> Path {
+        ShelfIconPaths.scaled(ShelfIconPaths.slopprTeardrop(), by: min(rect.width, rect.height) / 100, tx: rect.minX, ty: rect.minY)
+    }
+}
+
 // MARK: - Slop Shelf Monochrome Glyph (True Alpha Punch-Outs, 12–16pt) -----------
 
 /// Monochrome Slop Shelf glyph: unbroken Dynamic Island pill (3 transparent tool cutouts) +
