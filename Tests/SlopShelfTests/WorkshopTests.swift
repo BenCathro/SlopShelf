@@ -33,7 +33,13 @@ final class WorkshopTests: XCTestCase {
         return m
     }
 
-    func testSlopprAndDraftsStayRightOfTheLine() {
+    /// One test, because tests run side by side and these share the shelf's saved settings.
+    func testWhatSitsWhereAndWhatRemoveDoes() throws {
+        slopprAndDraftsStayRightOfTheLine()
+        try removingYourOwnToolOnlyTakesItOffTheShelf()
+    }
+
+    private func slopprAndDraftsStayRightOfTheLine() {
         let m = model([tool("dev.a", "Cookr", "frying.pan.fill", draft: true), tool("slopper", "Sloppr", "wand.and.stars"), tool("one", "One", "star"), tool("two", "Two", "timer")])
         XCTAssertEqual(m.pinnedEnabledTools.map(\.id), ["one", "two", "slopper", "dev.a"])
         XCTAssertEqual(m.firstWorkshopToolID, "slopper")
@@ -48,6 +54,28 @@ final class WorkshopTests: XCTestCase {
         XCTAssertNil(model([tool("slopper", "Sloppr", "wand.and.stars")]).firstWorkshopToolID, "No line with nothing to its left")
     }
 
+    private func removingYourOwnToolOnlyTakesItOffTheShelf() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("slop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func dropIn(_ id: String, personal: Bool) -> ShelfTool {
+            BrainTool(manifest: ShelfToolManifest(id: id, name: id, tagline: "", symbol: "star", isDropIn: true, isPersonal: personal), source: .folder(folder), dataFolder: folder)
+        }
+        let mine = dropIn("mine", personal: true), store = dropIn("store", personal: false), host = StandInShelf()
+        let m = ShelfModel()
+        m.setTools([mine, store], host: host)
+        for id in ["mine", "store"] { m.setEnabled(id, enabled: true) }
+        DropInToolManager().remove(mine, from: m)
+        XCTAssertEqual(host.asked, 0, "Nothing is lost, so there's nothing to ask")
+        XCTAssertFalse(m.isEnabled("mine"))
+        XCTAssertTrue(ShelfModel.savedDisabledToolIDs.contains("mine"), "Sloppr can tell")
+        XCTAssertTrue(m.allTools.contains { $0 === mine })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        DropInToolManager().remove(store, from: m)
+        XCTAssertEqual(host.asked, 1, "One from the Slop Store is still uninstalled, after asking")
+        XCTAssertTrue(m.isEnabled("store"))
+    }
+
     /// Set BRAIN_SNAPSHOTS to a folder to save pictures of the top of the shelf.
     func testSnapshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["BRAIN_SNAPSHOTS"] else { throw XCTSkip("Set BRAIN_SNAPSHOTS to run") }
@@ -59,17 +87,21 @@ final class WorkshopTests: XCTestCase {
         let m = model([
             own(VidRippaTool.toolManifest) { AnyView(VidRipprIconView(size: $0)) }, own(DropZoneTool.toolManifest) { AnyView(DropprIconView(size: $0)) },
             own(ShortcutsPickerTool.toolManifest), own(YTMusicTool.toolManifest), own(AppCleanseTool.toolManifest) { AnyView(DeletrIconView(size: $0)) },
+            BrainTool(manifest: ShelfToolManifest(id: "mini", name: "Droppr mini", tagline: "Drop files here, then drag them out", symbol: "tray", accent: .purple, isDropIn: true, isPersonal: true),
+                      source: .folder(URL(fileURLWithPath: "/usr/bin")), dataFolder: URL(fileURLWithPath: NSTemporaryDirectory())),
             own(SlopprBrain.manifest) { AnyView(SlopprIconView(size: $0)) }, tool("dev.a", "Cookr", "frying.pan.fill", draft: true),
         ])
         m.allTools.forEach { m.setEnabled($0.id, enabled: true) }
-        for (name, selected, open) in [("tool", "dropzone", false), ("sloppr", "slopper", false), ("draft", "dev.a", false), ("picker", "slopper", true), ("picker-draft", "dev.a", true), ("picker-left", "dropzone", true)] {
+        for id in ["shortcuts", "vidrippa"] { m.allTools.first { $0.id == id }?.availableUpdate = ShelfUpdate([.init(name: id, current: "1.0", latest: "2.0", page: nil)]) }
+        for (name, selected, open) in [("tool", "dropzone", false), ("sloppr", "slopper", false), ("update", "shortcuts", false), ("library", "dropzone", false), ("draft", "dev.a", false), ("picker", "slopper", true), ("picker-draft", "dev.a", true), ("picker-left", "dropzone", true)] {
             m.selectTool(id: selected)
             m.toolPickerOpen = open
+            m.activeSystemPane = name == "library" ? .library : nil
             let state = PanelState(hasNotch: false, notchSize: .zero)
-            state.isOpen = true; state.expanded = true; state.showContent = true; state.bodyHeight = 150
+            state.isOpen = true; state.expanded = true; state.showContent = true; state.bodyHeight = name == "library" ? 560 : 150
             let view = NSHostingView(rootView: ShelfShellView(model: m, state: state, controller: nil, dropInManager: DropInToolManager(), updater: AppUpdater(), onToggleLogin: {}, onShowLog: {}, onOpenToolsFolder: {})
                 .environment(\.colorScheme, .dark).background(Color.black))
-            view.frame = NSRect(x: 0, y: 0, width: 520, height: 260)
+            view.frame = NSRect(x: 0, y: 0, width: 520, height: name == "library" ? 680 : 260)
             let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = view

@@ -9,7 +9,7 @@ struct DraftBar: View {
     let draftID: String
     let folder: URL
 
-    static let shelveHelp = "Happy with it? This moves it out of Sloppr to sit with your other tools. You can still change or remove it later."
+    static let shelveHelp = "Happy with it? This puts it with your other tools. You can still change it, or take it off again, later."
     /// Sloppr's example has no request, because nobody asked an agent for it.
     private var hasRequest: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent("BRIEF.md").path) }
 

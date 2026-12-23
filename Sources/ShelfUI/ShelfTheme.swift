@@ -270,7 +270,7 @@ public struct ShelfSymbolButton: View {
     }
 }
 
-/// Consistent red circle-with-slash remove button used across Slop Store, Your Slop Shelf, My Slop, and Tool Settings.
+/// Consistent red circle-with-slash remove button used across Slop Store, Your Slop Shelf, DIY Slop, and Tool Settings.
 public struct ShelfRemoveButton: View {
     public let tooltip: String
     public var width: CGFloat
@@ -360,11 +360,11 @@ public struct ShelfDevBadge: View {
 }
 
 /// Sloppr-purple tag that tells personal tools apart from the built-in ones.
-public struct ShelfMySlopBadge: View {
+public struct ShelfDIYBadge: View {
     public init() {}
 
     public var body: some View {
-        Text("My Slop")
+        Text("DIY Slop")
             .font(.system(size: 9.5, weight: .semibold))
             .foregroundColor(ShelfTheme.slopprDevColor)
             .lineLimit(1)

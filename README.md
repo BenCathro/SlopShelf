@@ -9,7 +9,7 @@ A native macOS Dynamic Island–style utility shelf for vibe-coded tools, design
 - **Non-Notch Displays (Studio Display, external monitors, Mac Studio):** Zero clutter when idle (invisible top-edge trigger), floating rounded island sliding smoothly underneath the menu bar when open, and an optional floating mini-pill below the menu bar while tasks are active — never covers app menus.
 - **Hybrid Tool Architecture:**
   - **Built-in Native Swift Tools** (installed individually via **Slop Manager (`+`)**, two-finger horizontal swipe between tools, drag-handle reordering, and smart clipboard/drag auto-switching).
-  - **Drop-In GitHub & Personal Tools** (`tool.json` + script or themed WebView) installable in 1 click or vibe-coded directly via **Sloppr** into **My Slop**.
+  - **Drop-In GitHub & Personal Tools** (`tool.json` + script or themed WebView) installable in 1 click or vibe-coded directly via **Sloppr** into **DIY Slop**.
 - **Built for Sharing:** In-app GitHub Releases updater (no re-quarantine on updates!) and 1-click **Report Issue → GitHub Issues** with redacted diagnostics.
 
 ## Included Tools (via Slop Store)
@@ -19,7 +19,7 @@ A native macOS Dynamic Island–style utility shelf for vibe-coded tools, design
 | **VidRippr** | **Beta (should work)** | Downloads best-quality video ready for DaVinci Resolve, Final Cut Pro, or Premiere Pro, avoiding re-encoding whenever your Mac decodes in hardware. |
 | **Droppr** | **Alpha (might work)** | Reference-only file & folder staging tray with real AppKit multi-file drag-out ("Drag All"), QuickLook thumbnails, AirDrop/Share picker, and optional keep-after-drag mode. |
 | **Deletr** | **Alpha (might work)** | Deep macOS app uninstaller scanning 28+ user & system Library paths (Containers, Group Containers, LaunchDaemons, PrivilegedHelperTools, caches) with reversible Trash + batched Touch ID / Admin removal. |
-| **Sloppr** | **Alpha (might work)** | Personal vibe-coding studio inside your shelf: auto-detects local AI coding agents (Claude Code, Gemini CLI, Codex CLI, OpenCode, Goose, Aider), offers hardware-aware Cloud & Free Local Gemini setup guides, and builds tools straight into **My Slop**. |
+| **Sloppr** | **Alpha (might work)** | Personal vibe-coding studio inside your shelf: auto-detects local AI coding agents (Claude Code, Gemini CLI, Codex CLI, OpenCode, Goose, Aider), offers hardware-aware Cloud & Free Local Gemini setup guides, and builds tools straight into **DIY Slop**. |
 | **Shortcuttr** | **Alpha (might work)** | Searchable, pinnable Apple Shortcuts picker with folder filters, drag-and-drop file/text inputs (`-i`), live cancel, interactive fallback, and copyable text output. |
 | **Playr (YT)** | **Alpha (might work)** | Built-in WebKit YouTube Music player with native MacBook media keys (`MPRemoteCommandCenter`), independent volume control, swipeable Quick Picks / Playlists / Albums carousel, and 1-click Clear Cookies & Sign Out. |
 

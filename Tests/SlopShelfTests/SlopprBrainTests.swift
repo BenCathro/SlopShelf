@@ -87,7 +87,7 @@ final class SlopprBrainTests: BrainTestCase {
         XCTAssertNotNil(button(tool, "Open"), "Listed in Sloppr too")
         try ask(tool, "shelve")
         try await until("explained") { shelf.asked == 1 }
-        XCTAssertTrue(shelf.question.contains("moves out of Sloppr") && shelf.question.contains("microphone"), shelf.question)
+        XCTAssertTrue(shelf.question.contains("joins your other tools") && shelf.question.contains("microphone"), shelf.question)
         XCTAssertEqual(names(installed), [])
         shelf.answer = true
         try await until("put on the shelf") {
@@ -174,6 +174,38 @@ final class SlopprBrainTests: BrainTestCase {
         XCTAssertTrue(try String(contentsOf: live.appendingPathComponent("Tool.swift"), encoding: .utf8).contains("Cups"))
         XCTAssertEqual(names(installed), [id])
         XCTAssertEqual(names(bin).count, 2)
+    }
+
+    /// The shelf only takes a tool off. Sloppr keeps it, can put it back, and is the one place to delete it.
+    func testToolsOffTheShelfStayHereUntilDeleted() async throws {
+        for id in ["mugs-\(getpid())", "tray-\(getpid())"] {
+            let folder = installed.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try code("Mugs:").write(to: folder.appendingPathComponent("Tool.swift"), atomically: true, encoding: .utf8)
+            try JSONEncoder().encode(DropInManifest(id: id, name: String(id.prefix(4)), version: "1.0.0", tagline: "", symbol: "star", accent: .purple, personal: true, kind: "swift", entrypoint: "Tool.swift"))
+                .write(to: folder.appendingPathComponent("tool.json"))
+        }
+        let mugs = "mugs-\(getpid())", tray = "tray-\(getpid())"
+        seed("shelf.disabledTools", [mugs])
+        let tool = try await make()
+        try await until("listed") { button(tool, "Delete mugs") != nil && button(tool, "Delete tray") != nil }
+        XCTAssertNotNil(button(tool, "Put mugs on your shelf"))
+        XCTAssertNil(button(tool, "Put tray on your shelf"), "It's already there")
+        try press(tool, "Put mugs on your shelf")
+        try await until("opened") { shelf.opened.last == mugs }
+
+        try press(tool, "Delete mugs")
+        try await until("asked") { shelf.asked == 1 && ready(tool, "Delete mugs") }
+        XCTAssertTrue(shelf.question.contains("deletes the tool itself"), shelf.question)
+        XCTAssertEqual(names(installed).count, 2, "Cancel changes nothing")
+        try await until("running", seconds: 60) { manager.installed.first?.brainPID != nil && manager.installed.first?.main != nil }
+        let pid = try XCTUnwrap(manager.installed.first?.brainPID)
+        shelf.answer = true
+        try press(tool, "Delete mugs")
+        try await until("deleted") { names(installed) == [tray] && button(tool, "Delete mugs") == nil }
+        XCTAssertEqual(names(bin).count, 1)
+        try await until("stopped", seconds: 5) { kill(pid, 0) != 0 }
+        XCTAssertEqual(manager.installed.map(\.id), [tray])
     }
 
     func testCrashAndFreezeKeepTheDraftAndThePreview() async throws {
@@ -359,6 +391,8 @@ final class SlopprBrainTests: BrainTestCase {
         shelf.answer = true
         try ask(tool, "shelve")
         try await until("kept") { !names(installed).isEmpty && shelf.opened.last == names(installed).first }
+        try await until("listed") { button(tool, "Change") != nil }
+        try await snapshot(tool, "\(path)/sloppr-tools.png")
         tool.request(try XCTUnwrap(shelf.opened.last))
         try await until("change") { find(tool) { $0.detail == "What should change?" } != nil }
         try await snapshot(tool, "\(path)/sloppr-change.png")

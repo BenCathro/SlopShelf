@@ -286,6 +286,8 @@ public extension ShelfHostContext {
 public extension ShelfTool {
     /// Sloppr, where tools are made rather than used.
     var isWorkshop: Bool { id == "slopper" }
+    /// The older Sloppr can't delete a finished tool, so there it is still uninstalled from the shelf.
+    var staysInSloppr: Bool { isUserMade && !ShelfConfig.usesOldTools }
     var isInWorkshop: Bool { isWorkshop || manifest.isDevelopment }
 }
 

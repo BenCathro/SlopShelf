@@ -90,7 +90,7 @@ final class CookrTests: BrainTestCase {
         try press(tool, "Tip It Out")
         try await until("asked") { shelf.asked == 1 }
         XCTAssertNotNil(button(tool, "Serve"), "Said no, so it's still cooking")
-        XCTAssertTrue(carriedOn, "Other tools aren't held up by a question")
+        try await until("other tools carry on during a question") { carriedOn }
         shelf.answer = true
         try press(tool, "Tip It Out")
         try await until("empty") { button(tool, "Cook") != nil }

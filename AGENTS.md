@@ -16,7 +16,7 @@ Swift 5.9, macOS 13.0+, `arm64`, 4-space indentation (see `.editorconfig`). User
 | **VidRippr** | `vidrippa` | `VidRippaTool` | `Sources/Tools/VidRippa/` | Hardware-aware video downloader (`yt-dlp` / `ffmpeg`) |
 | **Droppr** | `dropzone` | `DropZoneTool` | `Sources/Tools/DropZone/` | Reference-only file staging tray & multi-file drag-out |
 | **Deletr** | `appcleanse` | `AppCleanseTool` | `Sources/Tools/AppCleanse/` | Deep app uninstaller, Bin reconciliation, Deletion Log |
-| **Sloppr** | `slopper` | `SlopperTool` | `Sources/Tools/Slopper/` | Vibe-coding studio for personal drop-in tools (**My Slop**) |
+| **Sloppr** | `slopper` | `SlopperTool` | `Sources/Tools/Slopper/` | Vibe-coding studio for personal drop-in tools (**DIY Slop**) |
 | **Shortcuttr** | `shortcuts` | `ShortcutsPickerTool` | `Sources/Tools/ShortcutsPicker/` | Searchable/pinnable Apple Shortcuts runner |
 | **Playr (YT)** | `ytmusic` | `YTMusicTool` | `Sources/Tools/YTMusic/` | WebKit YouTube Music player + media keys |
 | *(Tests)* | — | `SlopShelfTests` | `Tests/SlopShelfTests/` | All XCTests (`SlopShelfTests.swift`) |

@@ -102,6 +102,8 @@
 - **[In-Test] Cookr is the example tool, given to agents as code rather than put on anyone's shelf:** Sloppr copies it into each project's `Example` folder, which isn't compiled into the tool or kept with it. App builds compile it for real, because `-typecheck` and `-emit-sil` both missed an error the compiler rejects.
 - **[In-Test] Sloppr is a workshop beside the shelf, not one of its tools:** A line separates your tools from Sloppr (its teardrop) and its open drafts (dashed rings). A draft is a tool of its own, `dev.<id>`, so it opens, crashes and has settings like any other. **Put on My Shelf** explains itself, then moves it across the line.
   - *Replaces:* A preview inside Sloppr's own screen, with a **Keep** button nobody could place.
+  - *Seeing which is active:* White, or a white glow, always means the tool in use. Everything else is faded, including the gold of a waiting update.
+  - *Removing:* Taking your own tool off the shelf only switches it off, so it stays in Sloppr, the one place that deletes it. Slop Store tools are still uninstalled.
   - Changing a tool you already have still happens on the shelf, with **Keep Changes** and **Undo Changes** in Sloppr.
 - **[Open] Slop Store submission needs its own plan before Swift tools can use it:**
   - Nothing proves who is submitting, so anyone can propose files over someone else's tool.

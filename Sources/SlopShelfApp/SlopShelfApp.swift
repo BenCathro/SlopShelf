@@ -256,6 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ShelfH
     func closeShelfNow() { notch?.closeNow() }
 
     func openTool(id: String, byHand: Bool) {
+        // Sloppr can open a tool that was taken off the shelf
+        if !model.isEnabled(id), model.allTools.contains(where: { $0.id == id }) { model.setEnabled(id, enabled: true) }
         notch?.open(toolID: id, byHand: byHand)
     }
 

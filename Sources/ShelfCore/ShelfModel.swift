@@ -95,6 +95,9 @@ public final class ShelfModel: ObservableObject {
     }
 
     @Published public private(set) var disabledToolIDs: Set<String>
+    private static let disabledKey = "shelf.disabledTools"
+    /// For Sloppr, which runs outside the shelf but shares its settings.
+    public static var savedDisabledToolIDs: Set<String> { Set(UserDefaults.standard.stringArray(forKey: disabledKey) ?? []) }
     @Published public private(set) var pinnedToolIDs: [String]
 
     public var onDisplaysPreferenceChanged: () -> Void = {}
@@ -113,7 +116,7 @@ public final class ShelfModel: ObservableObject {
         nonNotchActivePill = d.object(forKey: "shelf.nonNotchActivePill") as? Bool ?? true
         soundEnabled = d.object(forKey: "shelf.soundEnabled") as? Bool ?? true
         smartAutoSwitch = d.object(forKey: "shelf.smartAutoSwitch") as? Bool ?? true
-        disabledToolIDs = Set(d.stringArray(forKey: "shelf.disabledTools") ?? [])
+        disabledToolIDs = Set(d.stringArray(forKey: Self.disabledKey) ?? [])
         pinnedToolIDs = d.stringArray(forKey: "shelf.pinnedTools") ?? []
         selectedToolID = d.string(forKey: "shelf.lastSelectedToolID") ?? ""
         lastClipboardCount = NSPasteboard.general.changeCount
@@ -307,7 +310,7 @@ public final class ShelfModel: ObservableObject {
     }
 
     private func persistDisabled() {
-        UserDefaults.standard.set(Array(disabledToolIDs), forKey: "shelf.disabledTools")
+        UserDefaults.standard.set(Array(disabledToolIDs), forKey: Self.disabledKey)
     }
 
     private func persistPinned() {

@@ -126,7 +126,7 @@ public final class SlopperTool: ShelfTool {
             id: "slopper",
             name: "Sloppr",
             tagline: "Vibe-code personal tools with your desktop AI agent & ship to the Slop Store",
-            details: "Describe a rough tool idea, hand off a structured planning brief to Antigravity, Claude Desktop, Cursor, or Codex (or a CLI backup), watch live progress in Slop In Progress, test before publishing to My Slop, iterate with automatic rollback snapshots, and submit tools via GitHub PRs.",
+            details: "Describe a rough tool idea, hand off a structured planning brief to Antigravity, Claude Desktop, Cursor, or Codex (or a CLI backup), watch live progress in Slop In Progress, test before publishing to DIY Slop, iterate with automatic rollback snapshots, and submit tools via GitHub PRs.",
             symbol: "wand.and.stars",
             category: .automation,
             accent: .purple,
@@ -271,7 +271,7 @@ public final class SlopperTool: ShelfTool {
         model.errorText = ""
     }
 
-    // MARK: External Entry Point (My Slop Card / Tool Settings → Edit in Sloppr)
+    // MARK: External Entry Point (DIY Slop Card / Tool Settings → Edit in Sloppr)
 
     public func beginEditFromExternal(toolID: String) {
         scanEnvironment()
@@ -892,7 +892,7 @@ public final class SlopperTool: ShelfTool {
 
                 let reply = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 let compactReply = reply.isEmpty
-                    ? (newName != nil ? "Built and installed **\(newName!)** into My Slop!" : "Finished! Check My Slop in the Slop Store.")
+                    ? (newName != nil ? "Built and installed **\(newName!)** into DIY Slop!" : "Finished! Check DIY Slop in the Slop Store.")
                     : String(reply.suffix(500))
 
                 self.model.messages.append(SlopperMessage(

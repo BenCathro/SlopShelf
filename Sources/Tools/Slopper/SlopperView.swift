@@ -536,7 +536,7 @@ struct SlopperView: View {
                 VStack(spacing: 6) {
                     Text("No shipped tools yet")
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text("Once you test a draft and publish it to My Slop, it will appear here for future edits, rollbacks, and Slop Store submission.")
+                    Text("Once you test a draft and publish it to DIY Slop, it will appear here for future edits, rollbacks, and Slop Store submission.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)

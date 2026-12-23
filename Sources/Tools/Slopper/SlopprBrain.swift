@@ -40,6 +40,8 @@ public final class SlopprBrain: SlopTool {
     @Live private var agents: [DetectedDesktopAgent] = []
     @Live private var projects: [Project] = []
     @Live private var mine: [Mine] = []
+    /// Tools you've taken off the shelf. They stay here until you delete them.
+    @Live private var offShelf: Set<String> = []
     @Live private var note = ""
     @Live private var problem = ""
     @Live private var working = false
@@ -92,7 +94,19 @@ public final class SlopprBrain: SlopTool {
         let settled = mine.filter { t in !projects.contains { $0.id == t.id } }
         if !settled.isEmpty {
             heading("Your tools")
-            ForEach(settled, key: { "mine-\($0.id)" }) { t in self.row(t.name, symbol: t.symbol, button: "Change") { self.requested(t.id) } }
+            ForEach(settled, key: { "mine-\($0.id)" }) { t in
+                Card {
+                    Row {
+                        Symbol(t.symbol).size(13).tint(.purple).width(20)
+                        Text(t.name).bold().lines(1)
+                        if self.offShelf.contains(t.id) { Text("Not on your shelf").style(.caption).lines(1) }
+                        Spacer()
+                        if self.offShelf.contains(t.id) { IconButton("tray.and.arrow.down", "Put \(t.name) on your shelf") { self.toolsChanged(open: t.id) } }
+                        IconButton("trash", "Delete \(t.name)") { self.delete(t) }.disabled(self.working)
+                        Button("Change") { self.requested(t.id) }
+                    }
+                }.compact()
+            }
         }
     }
 
@@ -116,7 +130,7 @@ public final class SlopprBrain: SlopTool {
         Divider()
         let ready = !p.isNew || SlopperEngine.loadDraft(at: folder(of: p))?.isReadyToTest == true
         Row {
-            Text(!ready ? "Waiting for your agent's first version." : p.isNew ? "This is a web tool, so you try it on the shelf." : "The new version is already on your shelf. Try it there.").style(.caption)
+            Text(!ready ? "Waiting for your agent's first version." : p.isNew ? "This is a web tool, so you try it on the shelf." : "Try the new version on your shelf.").style(.caption)
             Spacer()
             Button("Show on Shelf", symbol: "play.fill") { p.isNew ? self.testDraft(p.id, true) : self.toolsChanged(open: p.id) }.disabled(!ready)
         }
@@ -130,7 +144,7 @@ public final class SlopprBrain: SlopTool {
             Spacer()
             Button(p.isNew ? "Discard" : "Undo Changes") { self.discard(p) }.disabled(working)
             Button(p.isNew ? Self.shelve : "Keep Changes", symbol: p.isNew ? "tray.and.arrow.down.fill" : "checkmark") { self.keep(p) }.tint(.purple).disabled(working)
-                .help(p.isNew ? "Happy with it? This moves it out of Sloppr to sit with your other tools." : "Happy with the new version? This finishes the change.")
+                .help(p.isNew ? "Happy with it? This puts it with your other tools. You can still change it, or take it off again, later." : "Happy with the new version? This finishes the change.")
         }
     }
 
@@ -188,6 +202,7 @@ public final class SlopprBrain: SlopTool {
 
     private func refresh() {
         agents = SlopperEngine.detectDesktopAgents()
+        offShelf = ShelfModel.savedDisabledToolIDs
         let installed = manifests(in: toolsRoot)
         mine = installed.map { Mine(id: $0.key, name: $0.value.name, symbol: $0.value.symbol, tagline: $0.value.tagline) }.sorted { $0.name < $1.name }
         // A web draft may not have a tool.json yet
@@ -345,7 +360,7 @@ public final class SlopprBrain: SlopTool {
         working = true
         Task {
             let sure = p.isNew
-                ? await confirm("Put “\(p.name)” on your shelf?", "If you're happy it's good enough, it moves out of Sloppr to sit with your other tools. You can still change or remove it later.\(asks)", button: Self.shelve)
+                ? await confirm("Put “\(p.name)” on your shelf?", "If you're happy it's good enough, it joins your other tools on the shelf. You can still change it, or take it off again, later.\(asks)", button: Self.shelve)
                 : new.isEmpty ? true : await confirm("Keep the changes to “\(p.name)”?", String(asks.dropFirst(2)), button: "Keep Changes")
             working = false
             guard sure else { return }
@@ -406,6 +421,22 @@ public final class SlopprBrain: SlopTool {
                 } else { try self.goBack(p) }
                 if p.isNew, p.older == true { self.forgetTesting(p) }
                 return nil
+            }
+        }
+    }
+
+    private func delete(_ tool: Mine) {
+        guard !working else { return }
+        working = true
+        Task {
+            let sure = await confirm("Delete “\(tool.name)”?", "This deletes the tool itself, not just its place on your shelf. If it's running, it stops. Its folder goes to the Bin, so you can still get it back.", button: "Move to Bin")
+            working = false
+            guard sure else { return }
+            attempt {
+                guard let folder = DropInToolFiles.installedFolder(id: tool.id) else { throw ShelfError("Sloppr couldn't find that tool.") }
+                try bin(folder)
+                refresh()
+                toolsChanged(open: nil)
             }
         }
     }

@@ -752,7 +752,7 @@ public enum SlopperEngine {
             shelfLog("Published '\(manifest.id)' but couldn't move its draft to the Bin: \(error.localizedDescription)", category: "Sloppr")
         }
         DropInToolCreatorRegistry.recordAuthored(manifest.id)
-        shelfLog("Published draft '\(draft.id)' to My Slop as '\(manifest.id)'", category: "Sloppr")
+        shelfLog("Published draft '\(draft.id)' to DIY Slop as '\(manifest.id)'", category: "Sloppr")
         return manifest
     }
 
@@ -1185,7 +1185,7 @@ public enum SlopperEngine {
     public static func buildVibeCodePrompt(userRequest: String, conversationContext: String) -> String {
         let toolsDir = ShelfPaths.dropInTools.path
         return """
-        You are building a personal drop-in tool for the macOS app **Slop Shelf** (a 460px Dynamic Island utility shelf; the tool appears in the user's "My Slop" tab).
+        You are building a personal drop-in tool for the macOS app **Slop Shelf** (a 460px Dynamic Island utility shelf; the tool appears in the user's "DIY Slop" tab).
 
         ## Target Installation Directory
         Create a new folder inside:

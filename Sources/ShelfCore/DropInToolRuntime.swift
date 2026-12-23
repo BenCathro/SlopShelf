@@ -151,7 +151,7 @@ public final class DropInToolManager: ObservableObject {
     public init() {}
 
     /// Loads all valid drop-in tools currently installed in `~/Library/Application Support/SlopShelf/Tools/`.
-    /// Any tool whose `id` is in `storeIDs` graduates out of `My Slop` (`isPersonal = false`) while remaining in Slop Store / Your Slop Shelf.
+    /// Any tool whose `id` is in `storeIDs` graduates out of `DIY Slop` (`isPersonal = false`) while remaining in Slop Store / Your Slop Shelf.
     /// Reuses matching `existingTools` so a refresh never loses track of work a tool is running.
     public func loadInstalledTools(
         storeIDs: Set<String> = [],
@@ -320,6 +320,13 @@ public final class DropInToolManager: ObservableObject {
                 try await self.install(entry)
             }
         }
+    }
+
+    /// Takes a tool off the shelf. One you made is only switched off, because Sloppr is where it lives and is deleted.
+    /// One from the Slop Store is uninstalled, since it can be installed again.
+    public func remove(_ tool: ShelfTool, from model: ShelfModel) {
+        if tool.manifest.isDropIn && !tool.staysInSloppr { confirmUninstall(tool) }
+        else { model.setEnabled(tool.id, enabled: false) }
     }
 
     /// Asks first, then moves the tool's folder to the Bin.
