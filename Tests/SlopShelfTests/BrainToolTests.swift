@@ -296,6 +296,19 @@ final class BrainToolTests: BrainTestCase {
         XCTAssertNil(YTMusicTool().installedFolder, "Built-in tools have no folder to remove")
     }
 
+    func testAToolDraggedBackFromTheBinGetsItsNameBack() throws {
+        let fm = FileManager.default, root = data.appendingPathComponent("Dragged")
+        func add(_ folder: String, id: String) throws {
+            let f = root.appendingPathComponent(folder)
+            try fm.createDirectory(at: f, withIntermediateDirectories: true)
+            try #"{"id":"\#(id)","name":"T","version":"1","tagline":"","symbol":"star","kind":"swift","entrypoint":"Tool.swift"}"#.write(to: f.appendingPathComponent("tool.json"), atomically: true, encoding: .utf8)
+        }
+        for (folder, id) in [("mini 11-31-43-072", "mini"), ("timr", "timr"), ("timr 2", "timr"), ("other", "stolen")] { try add(folder, id: id) }
+        let manager = BrainToolManager(dataRoot: data)
+        XCTAssertEqual(manager.loadInstalled(from: root).map(\.id), ["mini", "timr"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path).sorted(), ["mini", "other", "timr", "timr 2"], "A second copy, or an id that doesn't match, is left alone")
+    }
+
     func testOddOrBuiltInIDsAreNotLoaded() throws {
         for (folder, id) in [("a", "../../evil"), ("b", ""), ("ytmusic", "ytmusic"), ("fine", "fine")] {
             let dir = data.appendingPathComponent(folder)

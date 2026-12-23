@@ -2222,7 +2222,7 @@ final class ShelfSafetyTests: XCTestCase {
     }
 
     func testChangesDuringARunLoadOnceItFinishes() async throws {
-        let dir = try makeTool("late", page: "#!/bin/sh\nsleep 0.4\n", kind: "script", entry: "run.sh")
+        let dir = try makeTool("late", page: "#!/bin/sh\nsleep 1.5\n", kind: "script", entry: "run.sh")
         let manager = DropInToolManager()
         let tool = try XCTUnwrap(manager.loadInstalledTools(root: tools).first)
         let host = FakeHost()

@@ -752,7 +752,7 @@ public final class BrainToolManager {
     /// `reserved` holds the built-in tools' ids, which a personal tool can't take over.
     public func loadInstalled(from root: URL = ShelfPaths.dropInTools, reserved: Set<String> = []) -> [BrainTool] {
         let folders = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map(withItsOwnName).sorted { $0.lastPathComponent < $1.lastPathComponent }
         var found: [String: BrainTool] = [:]
         var order: [BrainTool] = []
         for folder in folders {
@@ -783,6 +783,17 @@ public final class BrainToolManager {
         }
         tools = found
         return order
+    }
+
+    /// The Bin and Finder add to a name that's taken, as in "timr 11-31-43-072", and it keeps that when dragged back. This puts it right,
+    /// unless the tool is already here. Any other mismatch is left alone, so a tool can't take over another's id.
+    private func withItsOwnName(_ folder: URL) -> URL {
+        guard let d = DropInToolFiles.manifest(in: folder), d.kind == "swift", folder.lastPathComponent.hasPrefix(d.id + " "),
+              (try? DropInToolFiles.validateToolID(d.id)) != nil else { return folder }
+        let proper = folder.deletingLastPathComponent().appendingPathComponent(d.id, isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: proper.path), (try? FileManager.default.moveItem(at: folder, to: proper)) != nil else { return folder }
+        shelfLog("Renamed \(folder.lastPathComponent) back to \(d.id)", category: "Brains")
+        return proper
     }
 
     /// Tools still being made in Sloppr, each shown beside it. Their ids and data stay apart from those of finished tools.
