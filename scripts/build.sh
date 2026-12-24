@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="${0:A:h:h}"
 cd "$ROOT"
 
-VERSION="${VERSION:-1.5.0}"
+VERSION="${VERSION:-1.6.0}"
 BUILD_FILE="$ROOT/scripts/.build_number"
 if [[ -z "${BUILD_NUMBER:-}" ]]; then
   if [[ -f "$BUILD_FILE" ]]; then
