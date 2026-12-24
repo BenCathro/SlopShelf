@@ -1,13 +1,13 @@
 # Slop Shelf — Architectural Decisions & Dead Ends
 
 > Records **why** core architecture choices were made and what approaches were rejected, so future sessions never re-try failed ideas or accidentally undo load-bearing invariants.
-> Tag entries `[Shipped]`, `[Rejected]`, or `[In-Test]`. Use the `log-decision` skill when recording new entries.
+> Tag entries `[Shipped]`, `[Rejected]`, `[Open]` or `[In-Test]` (built, and perhaps released, but not signed off by hand yet). Use the `log-decision` skill when recording new entries.
 
 ---
 
 ## Core Windowing & Display Behaviour
 
-- **[Shipped] Non-notch floating mini-pill sits `6pt` below `visibleFrame.maxY` (open island `8pt` below):**
+- **[Shipped] Non-notch floating mini-pill and open island both sit `12pt` below `visibleFrame.maxY`:**
   - *Why:* External monitors / Studio Display / Mac Studio have no hardware notch; painting into the menu bar overlaps app menus in menu-heavy apps (DaVinci Resolve, Logic Pro). Idle non-notch state must remain completely invisible (`4pt` top-edge hot zone only).
 - **[Shipped] Ephemeral Peekaboo inspection via `DistributedNotificationCenter` (`local.slopshelf.agentInspection`):**
   - *Why:* Island normally sits at overlay window levels that screen capture tools ignore.

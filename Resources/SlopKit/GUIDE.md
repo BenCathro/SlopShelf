@@ -55,6 +55,7 @@ A tool that doesn't answer for 4 seconds is shown as "not responding".
 - Showing: `Text`, `Symbol("sf.symbol")`, `Banner("…", tone: .info/.success/.warning/.error)`, `Progress(0.4)` or `Progress(nil)`,
   `Dial(0.4, "40%")`, `CountdownDial(from:until:)`, `Countdown(until:)`, `Stopwatch(from:)`, `Picture("https://… or /path")`, `FileIcon("/path")`, `Equaliser(playing:)`
 - Controls: `Button("Title", symbol:) { }`, `IconButton("sf.symbol", "Spoken name") { }`, `TextBox("Prompt", text, onSubmit:) { }`,
+  `TextBox("00:00", digits) { }.clock(digits: 4)` for a time typed as digits, so 0105 is 01:05 (the text is only the digits; 6 adds hours),
   `Toggle("Title", on) { }`, `Slider(value, in: 0...1, step:) { }`, `Choice("Name", options, selected:) { }`, `Pills(options, selected:) { }`,
   `PlaybackBar(position:at:duration:playing:) { }`, `DropArea("Drop files here", detail:, release:)`
 - Changes to any of them: `.tint(.blue)`, `.style(.title/.body/.caption/.number/.mono)`, `.size(20)`, `.width(60)`, `.lines(1)`, `.disabled(true)`,

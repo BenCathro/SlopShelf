@@ -11,7 +11,7 @@ echo "2/3 Deploying slopshelf-feedback Worker…"
 npx --yes wrangler deploy
 
 echo ""
-echo "3/3 Setting GITHUB_TOKEN secret (paste a Fine-Grained PAT with Issues: Read & Write on BenCathro/SlopShelf)…"
+echo "3/3 Setting GITHUB_TOKEN secret (paste a Fine-Grained PAT with Issues, Contents and Pull requests: Read & Write on BenCathro/SlopShelf)…"
 echo "    Create one at: https://github.com/settings/personal-access-tokens/new"
 npx --yes wrangler secret put GITHUB_TOKEN
 

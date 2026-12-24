@@ -12,9 +12,9 @@ Slop Shelf builds on **Apple Human Interface Guidelines (macOS)** adapted for an
 - **Open:** Expands seamlessly from the notch with `10pt` concave top flares and `26pt` continuous bottom corners.
 
 ### Non-Notch Displays (External Monitors, Studio Display, Mac Studio, iMac)
-- **Closed / Idle:** **Completely invisible.** Zero black tabs or smudges in the menu bar. A `4pt` invisible top-edge hot zone at top-center opens the shelf on hover delay (or when dragging files/URLs to the top edge), alongside the menu bar icon and global hotkey.
-- **Closed / Active:** A compact floating **Mini Pill** sits **`6pt` below the menu bar** (`visibleFrame.maxY`), showing the active tool's icon + progress/status bar. It **never** overlaps app menus (even in menu-heavy apps like DaVinci Resolve or Logic Pro). Clicking or hovering it smoothly expands into the open island.
-- **Open:** Floats **`8pt` below the menu bar** with `24pt` continuous corners on all four sides, a hairline `1pt` inner highlight (`white 12%`), and a soft native shadow — matching macOS Control Center / iPhone Dynamic Island aesthetics.
+- **Closed / Idle:** **Completely invisible.** Zero black tabs or smudges in the menu bar. A `4pt` invisible top-edge hot zone at top-center opens the shelf on hover delay (or when dragging files/URLs to the top edge), alongside the menu bar icon.
+- **Closed / Active:** A compact floating **Mini Pill** sits **`12pt` below the menu bar** (`visibleFrame.maxY`), showing the active tool's icon + progress/status bar. It **never** overlaps app menus (even in menu-heavy apps like DaVinci Resolve or Logic Pro). Clicking or hovering it smoothly expands into the open island.
+- **Open:** Floats **`12pt` below the menu bar**, level with the pill, with `24pt` continuous corners on all four sides, a hairline `1pt` inner highlight (`white 12%`), and a soft native shadow — matching macOS Control Center / iPhone Dynamic Island aesthetics.
 
 ---
 
@@ -24,7 +24,7 @@ Consistency across tools is a core principle of Slop Shelf:
 
 | Size Class | Width | Use For |
 |---|---|---|
-| `.standard` *(default)* | **`460pt`** | Almost all tools (VidRippa, File Drop Zone, Shortcuts Picker, YT Music, VidSend, drop-in tools). |
+| `.standard` *(default)* | **`460pt`** | Almost all tools (VidRippr, Droppr, Shortcuttr, Playr, personal and drop-in tools). |
 | `.compact` | `380pt` | Single-purpose micro tools (e.g., tiny timer or colour picker) only if `.standard` leaves excessive empty space. |
 | `.wide` | `560pt` | Multi-column tools only when `.standard` genuinely cannot fit the workflow. |
 
@@ -36,11 +36,11 @@ Consistency across tools is a core principle of Slop Shelf:
 
 ## 3. Surfaces & Materials
 
-- **Shell background:** Deep pure black (`#000000`) on notched displays (matches hardware bezel seamlessly); deep elevated charcoal-black (`#0B0B0D` at 94% opacity + subtle vibrancy) on floating non-notch islands.
+- **Shell background:** Deep pure black (`#000000`) on notched displays (matches hardware bezel seamlessly); deep elevated charcoal-black (`#0D0D0F` at 95% opacity + subtle vibrancy) on floating non-notch islands.
 - **Interactive controls (`.shelfGlass(_:tint:)`):**
   - **macOS 26+ (Tahoe):** Native `.glassEffect(.regular.interactive(), in: shape)` over `white 10%` fill (solid colour without glass when tinted, so accent colours stay crisp).
   - **macOS 13–15:** Crisp `white 14%` translucent surface with subtle `white 10%` hairline stroke.
-- **Cards / Rows (`ShelfCard`):** `white 7%` fill, `14pt` continuous corner radius (`Capsule` for single-line background rows).
+- **Cards / Rows:** `white 7%` fill (`ShelfTheme.cardFill`), `14pt` continuous corner radius (`Capsule` for single-line background rows).
 
 ---
 
@@ -72,12 +72,14 @@ All typography uses SF Pro (`system`) with `.monospacedDigit()` on any numeric r
 ## 5. Navigation & Input Conventions
 
 - **Header Bar:**
-  - Left: Pinned favorite tool icon pills (instant click switch) + two-finger horizontal trackpad swipe between pinned tools.
-  - Right: **`+` Tool Library** (enable/disable built-in tools, pin favorites, install GitHub drop-in tools), **Pin** (keep open), and **Settings** (gear).
+  - Left: the tool in use. With several pinned, click it or the dots below to open the tool picker, or swipe with two fingers to switch.
+  - Dots: white is the tool in use and grey is every other. Colour only ever means news from another tool. A line separates your tools from Sloppr and its drafts.
+  - Right: **`+` Slop Manager** (Your Slop Shelf, DIY Slop and the Slop Store), **Pin** (keep open), and **Settings** (gear).
 - **Smart Auto-Switch:**
   - Dropping files, images, or URLs onto the notch / top edge queries all enabled tools via `canHandle(_:)`.
-  - Highest-confidence match activates automatically (if multiple tools tie, a quick pill chooser lets the user pick).
+  - The highest-confidence match opens automatically. In a tie, the first tool on the shelf wins.
 - **Keyboard:**
+  - Times are typed into `ShelfClockField` (`TextBox(…).clock(digits:)` in a brain): the colon is already there and digits fill in from the right.
   - `Esc` closes the shelf.
   - `⌘C / ⌘V / ⌘X / ⌘A / ⌘Z / ⌘⇧Z` always work inside shelf text fields even while another app is active.
   - Primary confirmation buttons use `.keyboardShortcut(.defaultAction)`.

@@ -11,24 +11,24 @@ Swift 5.9, macOS 13.0+, `arm64`, 4-space indentation (see `.editorconfig`). User
 |---|---|---|---|---|
 | *(Core)* | — | `ShelfCore` | `Sources/ShelfCore/` | `ShelfTool`, `ShelfModel`, `NotchController`, `ProcessRunner`, `DependencyManager`, `DropInToolRuntime`, `ShelfPermissions`, `AppUpdater`, `FeedbackReporter`, `ShelfLogger` |
 | *(UI)* | — | `ShelfUI` | `Sources/ShelfUI/` | `ShelfTheme`, Liquid Glass controls, `ShelfLogos`, `ShelfChromeViews`, `ShelfPermissionViews` |
-| *(App)* | — | `SlopShelfApp` | `Sources/SlopShelfApp/` | The app itself, started by `Sources/Launcher/` or `scripts/Launcher.c` (`AppDelegate`, `ShelfHostContext`, lazy menu bar, tool registration, `--cli`) |
+| *(App)* | — | `SlopShelfApp` | `Sources/SlopShelfApp/` | The app itself, started by `Sources/Launcher/` or `scripts/Launcher.c` (`AppDelegate`, `BuiltInBrain`, `ShelfHostContext`, lazy menu bar, tool registration, `--cli`) |
 | *(Brains)* | — | `SlopWire`, `SlopKit`, `ShelfBrains`, `BrainBridge` | `Sources/<target>/` | Tools that run as their own program: messages, what a tool is written with, the shelf's side, and the bridge for built-in tools |
 | **VidRippr** | `vidrippa` | `VidRippaTool` | `Sources/Tools/VidRippa/` | Hardware-aware video downloader (`yt-dlp` / `ffmpeg`) |
 | **Droppr** | `dropzone` | `DropZoneTool` | `Sources/Tools/DropZone/` | Reference-only file staging tray & multi-file drag-out |
 | **Deletr** | `appcleanse` | `AppCleanseTool` | `Sources/Tools/AppCleanse/` | Deep app uninstaller, Bin reconciliation, Deletion Log |
-| **Sloppr** | `slopper` | `SlopperTool` | `Sources/Tools/Slopper/` | Vibe-coding studio for personal drop-in tools (**DIY Slop**) |
+| **Sloppr** | `slopper` | `SlopperTool` | `Sources/Tools/Slopper/` | Hands tool ideas to a coding agent and keeps your own tools (**DIY Slop**) |
 | **Shortcuttr** | `shortcuts` | `ShortcutsPickerTool` | `Sources/Tools/ShortcutsPicker/` | Searchable/pinnable Apple Shortcuts runner |
 | **Playr (YT)** | `ytmusic` | `YTMusicTool` | `Sources/Tools/YTMusic/` | WebKit YouTube Music player + media keys |
-| *(Tests)* | — | `SlopShelfTests` | `Tests/SlopShelfTests/` | All XCTests (`SlopShelfTests.swift`) |
+| *(Tests)* | — | `SlopShelfTests` | `Tests/SlopShelfTests/` | All XCTests: `SlopShelfTests.swift`, plus one file per brain or subsystem |
 
-Drop-in tools live outside the repo at `~/Library/Application Support/SlopShelf/Tools/`.
+Personal and drop-in tools live outside the repo at `~/Library/Application Support/SlopShelf/Tools/`.
 
 ## 2. Large Files (Search & Read Bounded Ranges, Not Whole)
 
-- `Sources/Tools/AppCleanse/AppCleanseEngine.swift` (~2,100) · `Sources/ShelfUI/ShelfChromeViews.swift` (~1,900)
-- `Sources/ShelfCore/DropInToolRuntime.swift` (~1,850) · `Tests/SlopShelfTests/SlopShelfTests.swift` (~1,700)
+- `Sources/Tools/AppCleanse/AppCleanseEngine.swift` (~2,450) · `Sources/ShelfUI/ShelfChromeViews.swift` (~2,000)
+- `Sources/ShelfCore/DropInToolRuntime.swift` (~2,050) · `Tests/SlopShelfTests/SlopShelfTests.swift` (~2,450)
 - `Sources/ShelfCore/NotchEngine.swift` (~1,300) · `Sources/Tools/Slopper/SlopperView.swift` & `SlopperEngine.swift` (~1,200 each)
-- `Sources/ShelfUI/ShelfPermissionViews.swift` (~1,100) · `Sources/Tools/Slopper/SlopperTool.swift` (~900)
+- `Sources/ShelfUI/ShelfPermissionViews.swift` (~1,100) · `Sources/Tools/VidRippa/VidRippaEngine.swift` (~1,050) · `VidRippaTool.swift` (~1,000) · `Sources/Tools/Slopper/SlopperTool.swift` (~950)
 
 ## 3. Fast Inner-Loop Verification
 
@@ -36,6 +36,7 @@ Drop-in tools live outside the repo at `~/Library/Application Support/SlopShelf/
 ./scripts/verify.sh fast AppCleanse                                                # Hygiene checks + targeted test
 ./scripts/verify.sh full                                                           # Hygiene checks + full swift test
 swift build --target ShelfCore                                                     # Fast targeted compile
+./scripts/trial.sh                                                                 # Separate "Slop Shelf Trial" app to try by hand
 ./scripts/build.sh                                                                 # arm64 release -> dist/SlopShelf.app + .zip
 ```
 

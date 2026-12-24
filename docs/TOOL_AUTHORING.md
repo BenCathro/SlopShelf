@@ -1,13 +1,14 @@
 # Authoring Tools for Slop Shelf
 
-Slop Shelf supports **two** ways to add tools (Hybrid Architecture):
+There are three kinds of tool:
 
-1. **Native Swift Tools** (`Sources/Tools/<Name>/`) — compiled into the app for full 60fps SwiftUI/AppKit power, VideoToolbox, MediaRemote, drag-out sessions, and zero Gatekeeper friction.
-2. **Drop-In GitHub Tools** (`tool.json` + script or WebView) — installed in 1 click from GitHub via the Shelf's **`+`** button with zero recompilation.
+1. **Built-in tools** (`Sources/Tools/<Name>/`): part of the app, each running as its own program (a "brain").
+2. **Personal Swift tools**: made through **Sloppr** and compiled on the user's Mac. Start here for a new tool of your own. Coding agents follow [GUIDE.md](../Resources/SlopKit/GUIDE.md), with Cookr as the worked example.
+3. **Drop-in tools** (`tool.json` + script or web page): the only kind the Slop Store can install for now.
 
 ---
 
-## Path A: Native Swift Tool
+## Path A: Built-In Tool
 
 1. Create `Sources/Tools/MyTool/MyTool.swift` and add a `.target` in `Package.swift`.
 2. Subclass `ShelfTool`:
@@ -26,7 +27,7 @@ public final class MyTool: ShelfTool {
             tagline: "Does something handy",
             symbol: "sparkles",
             category: .utilities,
-            accentColor: .blue
+            accent: .blue
         ))
     }
 
@@ -49,13 +50,14 @@ public final class MyTool: ShelfTool {
 ```
 
 3. Implement lifecycle hooks as needed: `opened(byHand:)`, `keepsOpen`, `hasActiveWork`, `cancelAllWork()`, and update `self.badge` directly (`NotchController` observes all tools' badges automatically).
-4. Register the tool in `Sources/SlopShelfApp/SlopShelfApp.swift` inside `builtInTools`.
-5. Add unit tests in `Tests/SlopShelfTests/`, update the package map in [AGENTS.md](../AGENTS.md) and [CODEBASE_MAP.md](CODEBASE_MAP.md), and verify with `swift test` and `./scripts/build.sh`.
-6. Read [AGENTS.md](../AGENTS.md) and [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) to ensure consistent controls, sizing, cancellation, and logging.
+4. Describe its screen in `MyToolBrain.swift` with a `ToolBrain` (`Sources/BrainBridge/ToolBrain.swift`), using `Row`, `Button` and the rest of SlopKit. `DropprBrain.swift` is a short one to copy. `makeView()` is only drawn when `shelf.useOldTools` is on.
+5. Register it in `Sources/SlopShelfApp/BuiltInBrains.swift` (its entry, `all` and `run`), and add it to `separateTools` in `SlopShelfApp.swift`.
+6. Add unit tests in `Tests/SlopShelfTests/`, update the package map in [AGENTS.md](../AGENTS.md) and [CODEBASE_MAP.md](CODEBASE_MAP.md), and verify with `swift test` and `./scripts/build.sh`.
+7. Read [AGENTS.md](../AGENTS.md) and [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) to ensure consistent controls, sizing, cancellation, and logging.
 
 ---
 
-## Path B: Drop-In GitHub Tool (No Recompile Needed)
+## Path B: Drop-In Tool (No Recompile Needed)
 
 Drop-in tools live in `~/Library/Application Support/SlopShelf/Tools/<tool-id>/` and can be installed directly from a GitHub repo or registry via the **`+`** button in Slop Shelf.
 
